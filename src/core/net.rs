@@ -50,6 +50,7 @@ pub fn list_network_interfaces() -> Vec<NetworkInterfaceInfo> {
         .into_iter()
         .filter_map(|iface| match iface.addr.ip() {
             IpAddr::V4(ip) => {
+                let is_loopback = iface.is_loopback();
                 let lower = iface.name.to_ascii_lowercase();
                 let is_likely_virtual = lower.contains("docker")
                     || lower.contains("wsl")
@@ -60,7 +61,7 @@ pub fn list_network_interfaces() -> Vec<NetworkInterfaceInfo> {
                 Some(NetworkInterfaceInfo {
                     name: iface.name,
                     ip,
-                    is_loopback: iface.is_loopback(),
+                    is_loopback,
                     is_likely_virtual,
                 })
             }
