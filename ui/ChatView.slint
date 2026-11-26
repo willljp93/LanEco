@@ -1,5 +1,5 @@
 import { Button, LineEdit, ScrollView } from "std-widgets.slint";
-import { ChatMessageItem, Theme, FluentIcon, IconButton } from "./theme.slint";
+import { ChatMessageItem, ChatTabItem, Theme, FluentIcon, IconButton } from "./theme.slint";
 import { MessageBubble } from "./MessageBubble.slint";
 
 export component ChatView inherits Rectangle {
@@ -8,6 +8,7 @@ export component ChatView inherits Rectangle {
     in property <string> private-target-id: "";
     in property <string> private-target-nick: "";
     in property <string> selected-peer-id: "";
+    in property <[ChatTabItem]> chat-tabs: [];
     in property <[ChatMessageItem]> messages: [];
     in property <length> chat-font-px: 14px;
     in property <bool> bubble-layout: true;
@@ -17,6 +18,7 @@ export component ChatView inherits Rectangle {
     in-out property <bool> show-mass-compose: false;
     in-out property <bool> show-channel-join: false;
     in-out property <bool> show-details-panel: true;
+    in property <bool> show-sidebar: true;
     in property <int> transfers-count: 0;
     in-out property <int> reply-to-id: 0;
     in-out property <string> reply-to-preview: "";
@@ -36,44 +38,69 @@ export component ChatView inherits Rectangle {
     callback dismiss-firewall-banner();
     callback dismiss-mass-banner();
     callback toggle-details-panel();
+    callback toggle-sidebar();
+    callback select-chat-tab(string, string);
+    callback close-chat-tab(string, string);
+    callback clear-chat-clicked();
+    callback native-emoji-clicked();
+
+    public function scroll-to-bottom() {
+        chat-scroll.viewport-y = Math.min(0px, chat-scroll.visible-height - chat-scroll.viewport-height);
+    }
 
     property <string> join-channel-name: "#equipo";
     property <string> join-channel-pass: "";
     property <string> mass-draft: "";
     property <bool> show-emoji-picker: false;
+    property <int> emoji-category: 0;
     property <bool> show-attach-menu: false;
     property <string> active-file-target: root.private-target-id != "" ? root.private-target-id : root.selected-peer-id;
+    property <bool> is-private-scope: root.private-target-id != "";
+    property <bool> is-main-scope: !root.is-private-scope && root.active-channel == "#Main";
 
     background: Theme.bg-base;
 
     VerticalLayout {
-        // 1) Cabecera limpia y responsiva del chat
+        // 1) Cabecera limpia y responsiva con toggle de sidebar y selector de acciones
         Rectangle {
-            height: 56px;
+            height: 52px;
             background: Theme.bg-base;
 
             HorizontalLayout {
-                padding-left: 16px;
-                padding-right: 14px;
-                spacing: 10px;
+                padding-left: 10px;
+                padding-right: 12px;
+                spacing: 8px;
+
+                VerticalLayout {
+                    alignment: center;
+                    IconButton {
+                        icon-name: "sidebar";
+                        active: root.show-sidebar;
+                        clicked => { root.toggle-sidebar(); }
+                    }
+                }
 
                 VerticalLayout {
                     alignment: center;
                     Rectangle {
-                        width: 34px;
-                        height: 34px;
+                        width: 32px;
+                        height: 32px;
                         border-radius: Theme.radius-md;
-                        background: root.private-target-id != "" ? Theme.own-bubble-bg : Theme.bg-surface;
+                        background: root.is-private-scope ? Theme.private-tint :
+                            root.is-main-scope ? Theme.info-bg : Theme.channel-tint;
                         border-width: 1px;
-                        border-color: Theme.border-subtle;
+                        border-color: root.is-private-scope ? Theme.private-accent :
+                            root.is-main-scope ? Theme.accent : Theme.channel-accent;
 
                         FluentIcon {
                             x: (parent.width - self.width) / 2;
                             y: (parent.height - self.height) / 2;
-                            width: 18px;
-                            height: 18px;
-                            icon-name: root.private-target-id != "" ? "chat" : "hash";
-                            icon-color: Theme.accent;
+                            width: 17px;
+                            height: 17px;
+                            icon-name: root.is-private-scope ? "lock" :
+                                root.is-main-scope ? "globe" : "hash";
+                            icon-color: root.is-private-scope ? Theme.private-accent :
+                                root.is-main-scope ? Theme.accent : Theme.channel-accent;
                         }
                     }
                 }
@@ -83,30 +110,52 @@ export component ChatView inherits Rectangle {
                     alignment: center;
                     spacing: 2px;
 
-                    Text {
-                        text: root.private-target-id != ""
-                            ? root.private-target-nick
-                            : root.active-channel;
-                        color: Theme.text-primary;
-                        font-size: 16px;
-                        font-weight: 700;
-                        overflow: elide;
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Text {
+                            text: root.is-private-scope
+                                ? root.private-target-nick
+                                : root.active-channel;
+                            color: Theme.text-primary;
+                            font-size: 15px;
+                            font-weight: 700;
+                            overflow: elide;
+                            vertical-alignment: center;
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                height: 18px;
+                                border-radius: 4px;
+                                background: root.is-private-scope ? Theme.private-tint :
+                                    root.is-main-scope ? Theme.info-bg : Theme.channel-tint;
+                                border-width: 1px;
+                                border-color: root.is-private-scope ? Theme.private-accent :
+                                    root.is-main-scope ? Theme.accent : Theme.channel-accent;
+                                HorizontalLayout {
+                                    padding-left: 6px;
+                                    padding-right: 6px;
+                                    Text {
+                                        text: root.is-private-scope ? "PRIVADO 1:1" :
+                                            root.is-main-scope ? "GENERAL" : "CANAL";
+                                        color: root.is-private-scope ? Theme.private-accent :
+                                            root.is-main-scope ? Theme.accent : Theme.channel-accent;
+                                        font-size: 10px;
+                                        font-weight: 700;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                        }
+                        Rectangle { horizontal-stretch: 1; }
                     }
                     Text {
-                        text: root.private-target-id != ""
-                            ? "Chat privado cifrado 1 a 1 · Arrastra archivos para enviar"
+                        text: root.is-private-scope
+                            ? "Conversación privada cifrada 1 a 1 · Arrastra archivos para enviar"
                             : root.channel-topic;
                         color: Theme.text-secondary;
-                        font-size: 12px;
+                        font-size: 11px;
                         overflow: elide;
-                    }
-                }
-
-                if root.private-target-id != "": VerticalLayout {
-                    alignment: center;
-                    Button {
-                        text: "Volver a " + root.active-channel;
-                        clicked => { root.exit-private-clicked(); }
                     }
                 }
 
@@ -116,24 +165,158 @@ export component ChatView inherits Rectangle {
                         spacing: 4px;
 
                         IconButton {
+                            icon-name: "trash";
+                            icon-size: 16px;
+                            clicked => { root.clear-chat-clicked(); }
+                        }
+                        IconButton {
                             icon-name: "bell";
+                            icon-size: 17px;
                             clicked => { root.nudge-clicked(); }
                         }
                         IconButton {
                             icon-name: "megaphone";
+                            icon-size: 17px;
                             active: root.show-mass-compose;
                             clicked => { root.show-mass-compose = !root.show-mass-compose; }
                         }
                         IconButton {
                             icon-name: "plus";
+                            icon-size: 17px;
                             active: root.show-channel-join;
                             clicked => { root.show-channel-join = !root.show-channel-join; }
                         }
                         IconButton {
                             icon-name: "panel";
+                            icon-size: 17px;
                             active: root.show-details-panel;
                             badge-text: root.transfers-count > 0 ? ("" + root.transfers-count) : "";
                             clicked => { root.toggle-details-panel(); }
+                        }
+                    }
+                }
+            }
+
+            Rectangle {
+                y: parent.height - 1px;
+                width: parent.width;
+                height: 1px;
+                background: Theme.border-subtle;
+            }
+        }
+
+        // 1.5) Pestañas superiores tipo Material 3 (Primary Tabs) diferenciadas: Main / Canal / Privado
+        Rectangle {
+            height: 44px;
+            background: Theme.bg-sidebar;
+
+            tab-scroll := ScrollView {
+                width: parent.width;
+                height: 44px;
+
+                HorizontalLayout {
+                    height: 44px;
+                    padding-left: 10px;
+                    padding-right: 10px;
+                    spacing: 4px;
+                    alignment: start;
+
+                    for tab in root.chat-tabs: Rectangle {
+                        height: 44px;
+                        min-width: 112px;
+                        background: ((tab.kind == "private" && root.private-target-id == tab.id) || (tab.kind != "private" && root.private-target-id == "" && root.active-channel == tab.id))
+                            ? (tab.kind == "private" ? Theme.private-tint : tab.kind == "main" ? Theme.info-bg : Theme.channel-tint)
+                            : (tab-touch.has-hover ? Theme.bg-hover : transparent);
+
+                        tab-touch := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.select-chat-tab(tab.id, tab.kind); }
+                        }
+
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            padding-right: tab.closable ? 6px : 12px;
+                            spacing: 7px;
+                            alignment: center;
+
+                            VerticalLayout {
+                                alignment: center;
+                                FluentIcon {
+                                    width: 15px;
+                                    height: 15px;
+                                    icon-name: tab.kind == "private" ? "lock" :
+                                        tab.kind == "main" ? "globe" : "hash";
+                                    icon-color: ((tab.kind == "private" && root.private-target-id == tab.id) || (tab.kind != "private" && root.private-target-id == "" && root.active-channel == tab.id))
+                                        ? (tab.kind == "private" ? Theme.private-accent : tab.kind == "main" ? Theme.accent : Theme.channel-accent)
+                                        : Theme.text-secondary;
+                                }
+                            }
+
+                            Text {
+                                text: tab.title;
+                                color: ((tab.kind == "private" && root.private-target-id == tab.id) || (tab.kind != "private" && root.private-target-id == "" && root.active-channel == tab.id))
+                                    ? Theme.text-primary : Theme.text-secondary;
+                                font-size: 12px;
+                                font-weight: ((tab.kind == "private" && root.private-target-id == tab.id) || (tab.kind != "private" && root.private-target-id == "" && root.active-channel == tab.id))
+                                    ? 700 : 500;
+                                vertical-alignment: center;
+                            }
+
+                            if tab.unread > 0: VerticalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    min-width: 18px;
+                                    height: 16px;
+                                    border-radius: 8px;
+                                    background: tab.kind == "private" ? Theme.private-accent :
+                                        tab.kind == "main" ? Theme.accent : Theme.channel-accent;
+                                    HorizontalLayout {
+                                        padding-left: 5px;
+                                        padding-right: 5px;
+                                        Text {
+                                            text: "" + tab.unread;
+                                            color: Theme.accent-fg;
+                                            font-size: 10px;
+                                            font-weight: 700;
+                                            vertical-alignment: center;
+                                            horizontal-alignment: center;
+                                        }
+                                    }
+                                }
+                            }
+
+                            if tab.closable: VerticalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    width: 20px;
+                                    height: 20px;
+                                    border-radius: 10px;
+                                    background: tab-close.has-hover ? Theme.bg-hover : transparent;
+                                    FluentIcon {
+                                        x: (parent.width - self.width) / 2;
+                                        y: (parent.height - self.height) / 2;
+                                        width: 12px;
+                                        height: 12px;
+                                        icon-name: "close";
+                                        icon-color: Theme.text-muted;
+                                    }
+                                    tab-close := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { root.close-chat-tab(tab.id, tab.kind); }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Indicador inferior Material 3 Primary Tab (3px redondeado)
+                        if (tab.kind == "private" && root.private-target-id == tab.id) || (tab.kind != "private" && root.private-target-id == "" && root.active-channel == tab.id): Rectangle {
+                            x: (parent.width - self.width) / 2;
+                            y: parent.height - 3px;
+                            width: Math.max(28px, parent.width - 20px);
+                            height: 3px;
+                            border-radius: 1.5px;
+                            background: tab.kind == "private" ? Theme.private-accent :
+                                tab.kind == "main" ? Theme.accent : Theme.channel-accent;
                         }
                     }
                 }
@@ -296,7 +479,7 @@ export component ChatView inherits Rectangle {
                     alignment: center;
                     FluentIcon {
                         icon-name: "hash";
-                        icon-color: Theme.accent;
+                        icon-color: Theme.channel-accent;
                     }
                 }
                 LineEdit {
@@ -343,7 +526,7 @@ export component ChatView inherits Rectangle {
             }
         }
 
-        // 3) Historial de chat con ScrollView independiente
+        // 3) Historial de chat con ScrollView independiente + auto-scroll
         chat-scroll := ScrollView {
             vertical-stretch: 1;
 
@@ -364,12 +547,14 @@ export component ChatView inherits Rectangle {
                         FluentIcon {
                             width: 34px;
                             height: 34px;
-                            icon-name: "chat";
+                            icon-name: root.is-private-scope ? "lock" : "chat";
                             icon-color: Theme.text-muted;
                         }
                     }
                     Text {
-                        text: "Inicio de la conversación";
+                        text: root.is-private-scope
+                            ? "Chat privado con " + root.private-target-nick
+                            : "Inicio de " + root.active-channel;
                         color: Theme.text-primary;
                         font-size: 15px;
                         font-weight: 600;
@@ -456,7 +641,7 @@ export component ChatView inherits Rectangle {
             }
         }
 
-        // 6) Popovers compactos sobre la barra de entrada (Adjuntos y Emojis)
+        // 6) Popovers sobre la barra de entrada (Adjuntos y Selector completo de Emojis + Win+.)
         if root.show-attach-menu: HorizontalLayout {
             padding-left: 16px;
             padding-right: 16px;
@@ -465,7 +650,7 @@ export component ChatView inherits Rectangle {
             Rectangle {
                 width: 256px;
                 border-radius: Theme.radius-lg;
-                background: Theme.bg-surface;
+                background: Theme.bg-base;
                 border-width: 1px;
                 border-color: Theme.border-strong;
 
@@ -598,30 +783,113 @@ export component ChatView inherits Rectangle {
             padding-bottom: 6px;
 
             Rectangle {
+                width: Math.min(340px, root.width - 32px);
                 border-radius: Theme.radius-lg;
-                background: Theme.bg-surface;
+                background: Theme.bg-base;
                 border-width: 1px;
                 border-color: Theme.border-strong;
 
-                HorizontalLayout {
-                    padding: 6px;
-                    spacing: 4px;
-                    for em in ["👍", "😀", "🎉", "✅", "🔥", "❤️", "😂", "👏", "🚀", "👀"]: Rectangle {
-                        width: 30px;
-                        height: 30px;
-                        border-radius: Theme.radius-sm;
-                        background: em-touch.has-hover ? Theme.bg-hover : transparent;
-                        Text {
-                            text: em;
-                            font-size: 15px;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
+                VerticalLayout {
+                    padding: 8px;
+                    spacing: 8px;
+
+                    // Categorías + botón nativo Windows (Win + .)
+                    HorizontalLayout {
+                        spacing: 4px;
+                        for cat[idx] in ["😀", "👍", "🔥", "💻", "❤️"]: Rectangle {
+                            width: 30px;
+                            height: 26px;
+                            border-radius: Theme.radius-sm;
+                            background: root.emoji-category == idx ? Theme.bg-selected :
+                                (cat-t.has-hover ? Theme.bg-hover : transparent);
+                            Text {
+                                text: cat;
+                                font-size: 14px;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                            cat-t := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.emoji-category = idx; }
+                            }
                         }
-                        em-touch := TouchArea {
-                            mouse-cursor: pointer;
-                            clicked => {
-                                root.draft-text += em;
-                                root.show-emoji-picker = false;
+                        Rectangle { horizontal-stretch: 1; }
+                        Rectangle {
+                            height: 26px;
+                            border-radius: Theme.radius-sm;
+                            background: win-em-touch.has-hover ? Theme.bg-hover : Theme.bg-surface;
+                            border-width: 1px;
+                            border-color: Theme.border-subtle;
+                            HorizontalLayout {
+                                padding-left: 8px;
+                                padding-right: 8px;
+                                Text {
+                                    text: "Windows (Win+.)";
+                                    color: Theme.accent;
+                                    font-size: 11px;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            win-em-touch := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    root.show-emoji-picker = false;
+                                    msg-input.focus();
+                                    root.native-emoji-clicked();
+                                }
+                            }
+                        }
+                    }
+
+                    Rectangle { height: 1px; background: Theme.border-subtle; }
+
+                    for row in (
+                        root.emoji-category == 0 ? [
+                            ["😀", "😃", "😄", "😁", "😅", "😂", "🤣", "😊"],
+                            ["😉", "😍", "🥰", "😘", "😎", "🤩", "🥳", "🤔"],
+                            ["😐", "😮", "😢", "😭", "😤", "😡", "🤯", "😴"]
+                        ] :
+                        root.emoji-category == 1 ? [
+                            ["👍", "👎", "👏", "🙌", "🤝", "🙏", "💪", "✌️"],
+                            ["👌", "🤞", "🤟", "👋", "🤚", "🖐️", "☝️", "👇"],
+                            ["👀", "🗣️", "🫂", "🫡", "🫶", "💯", "✨", "🎉"]
+                        ] :
+                        root.emoji-category == 2 ? [
+                            ["🔥", "⚡", "🌟", "💥", "🌈", "☀️", "🌙", "❄️"],
+                            ["✅", "❌", "⚠️", "🚨", "🔒", "🔓", "🛡️", "🔔"],
+                            ["🚀", "🛸", "🏁", "🎯", "🏆", "🥇", "💎", "💡"]
+                        ] :
+                        root.emoji-category == 3 ? [
+                            ["💻", "🖥️", "⌨️", "🖱️", "📱", "📡", "🔌", "🔋"],
+                            ["📁", "📂", "📄", "📎", "📌", "📝", "📦", "🗜️"],
+                            ["🔍", "🔧", "⚙️", "🧪", "📊", "📈", "🕒", "🌐"]
+                        ] : [
+                            ["❤️", "🧡", "💛", "💚", "💙", "💜", "🖤", "🤍"],
+                            ["💬", "💭", "🗯️", "📢", "📣", "🎵", "🎶", "☕"],
+                            ["🍕", "🍔", "🍿", "🎂", "🍺", "🥤", "🍀", "🎵"]
+                        ]
+                    ): HorizontalLayout {
+                        spacing: 4px;
+                        alignment: space-between;
+                        for em in row: Rectangle {
+                            width: 34px;
+                            height: 32px;
+                            border-radius: Theme.radius-sm;
+                            background: em-touch.has-hover ? Theme.bg-hover : transparent;
+                            Text {
+                                text: em;
+                                font-size: 17px;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                            em-touch := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    root.draft-text += em;
+                                    root.show-emoji-picker = false;
+                                    msg-input.focus();
+                                }
                             }
                         }
                     }
@@ -630,7 +898,7 @@ export component ChatView inherits Rectangle {
             Rectangle { horizontal-stretch: 1; }
         }
 
-        // 7) Barra de entrada limpia, responsiva y sin cajas dobles
+        // 7) Barra de entrada limpia con indicador explícito del destino actual
         HorizontalLayout {
             padding-left: 14px;
             padding-right: 14px;
@@ -642,7 +910,9 @@ export component ChatView inherits Rectangle {
                 border-radius: Theme.radius-lg;
                 background: Theme.bg-input;
                 border-width: 1px;
-                border-color: msg-input.has-focus ? Theme.accent : Theme.border-subtle;
+                border-color: msg-input.has-focus
+                    ? (root.is-private-scope ? Theme.private-accent : root.is-main-scope ? Theme.accent : Theme.channel-accent)
+                    : Theme.border-subtle;
 
                 HorizontalLayout {
                     padding-left: 8px;
@@ -684,9 +954,9 @@ export component ChatView inherits Rectangle {
                             x: 4px;
                             y: 8px;
                             width: parent.width - 8px;
-                            text: root.private-target-id != ""
-                                ? "Mensaje privado para " + root.private-target-nick + "..."
-                                : "Escribe en " + root.active-channel + " (Enter envía, Shift+Enter salto)...";
+                            text: root.is-private-scope
+                                ? "Mensaje PRIVADO para " + root.private-target-nick + " (Enter envía)..."
+                                : "Mensaje para " + root.active-channel + " (Enter envía, Shift+Enter salto)...";
                             color: Theme.text-muted;
                             font-size: root.chat-font-px;
                             overflow: elide;

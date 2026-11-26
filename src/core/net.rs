@@ -1166,6 +1166,11 @@ async fn connect_and_handshake(
         return Err(anyhow!("Ignorando conexión hacia nuestro propio PeerId"));
     }
 
+    if state.peers.read().await.contains_key(&ack.peer_id) {
+        conn.close(0u32.into(), b"already-connected");
+        return Ok(());
+    }
+
     verify_tls_binding(
         ack.peer_id,
         &ack.ed25519_pubkey,
@@ -1323,7 +1328,7 @@ async fn run_peer_session(
     let peer_trust = info.trust;
     let (out_tx, mut out_rx) = mpsc::channel::<WireEnvelope>(256);
 
-    {
+    let replaced_existing = {
         let mut peers = state.peers.write().await;
         if let Some(prev) = peers.insert(
             peer_id,
@@ -1334,11 +1339,19 @@ async fn run_peer_session(
             },
         ) {
             prev.connection.close(0u32.into(), b"replaced");
+            true
+        } else {
+            false
         }
-    }
+    };
 
-    info!(peer = %peer_id.short_hex(), nick = %info.nickname, addr = %info.remote_addr, "Par P2P conectado");
-    state.emit(NetEvent::PeerConnected(info)).await;
+    if replaced_existing {
+        debug!(peer = %peer_id.short_hex(), nick = %info.nickname, addr = %info.remote_addr, "Sesión P2P reemplazada");
+        state.emit(NetEvent::PeerUpdated(info)).await;
+    } else {
+        info!(peer = %peer_id.short_hex(), nick = %info.nickname, addr = %info.remote_addr, "Par P2P conectado");
+        state.emit(NetEvent::PeerConnected(info)).await;
+    }
 
     let uni_conn = conn.clone();
     let uni_state = state.clone();
@@ -1594,21 +1607,26 @@ async fn run_peer_session(
     };
 
     uni_task.abort();
-    {
+    let removed_current = {
         let mut peers = state.peers.write().await;
         if let Some(current) = peers.get(&peer_id)
             && current.connection.stable_id() == conn.stable_id()
         {
             peers.remove(&peer_id);
+            true
+        } else {
+            false
         }
-    }
+    };
     conn.close(0u32.into(), b"bye");
-    state
-        .emit(NetEvent::PeerDisconnected {
-            peer_id,
-            reason: disconnect_reason,
-        })
-        .await;
+    if removed_current {
+        state
+            .emit(NetEvent::PeerDisconnected {
+                peer_id,
+                reason: disconnect_reason,
+            })
+            .await;
+    }
 
     Ok(())
 }

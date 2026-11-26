@@ -184,8 +184,9 @@ mod win32_impl {
     use windows::Win32::System::SystemInformation::GetTickCount;
     use windows::Win32::System::Threading::CreateMutexW;
     use windows::Win32::UI::Input::KeyboardAndMouse::{
-        GetLastInputInfo, HOT_KEY_MODIFIERS, LASTINPUTINFO, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT,
-        MOD_SHIFT, RegisterHotKey, UnregisterHotKey,
+        GetLastInputInfo, HOT_KEY_MODIFIERS, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS,
+        KEYBDINPUT, KEYEVENTF_KEYUP, LASTINPUTINFO, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT,
+        RegisterHotKey, SendInput, UnregisterHotKey, VIRTUAL_KEY, VK_LWIN, VK_OEM_PERIOD,
     };
     use windows::Win32::UI::Shell::{
         DragAcceptFiles, DragFinish, DragQueryFileW, HDROP, ShellExecuteW,
@@ -567,6 +568,33 @@ mod win32_impl {
                 }
             });
     }
+
+    pub fn open_native_emoji_picker() {
+        let make_key = |vk: VIRTUAL_KEY, flags: KEYBD_EVENT_FLAGS| -> INPUT {
+            INPUT {
+                r#type: INPUT_KEYBOARD,
+                Anonymous: INPUT_0 {
+                    ki: KEYBDINPUT {
+                        wVk: vk,
+                        wScan: 0,
+                        dwFlags: flags,
+                        time: 0,
+                        dwExtraInfo: 0,
+                    },
+                },
+            }
+        };
+        let inputs = [
+            make_key(VK_LWIN, Default::default()),
+            make_key(VK_OEM_PERIOD, Default::default()),
+            make_key(VK_OEM_PERIOD, KEYEVENTF_KEYUP),
+            make_key(VK_LWIN, KEYEVENTF_KEYUP),
+        ];
+        // SAFETY: Array de eventos INPUT válidos en pila para abrir el selector nativo Win+. de Windows.
+        unsafe {
+            let _ = SendInput(&inputs, size_of::<INPUT>() as i32);
+        }
+    }
 }
 
 #[cfg(not(windows))]
@@ -600,11 +628,12 @@ mod win32_impl {
     }
     pub fn enable_drag_drop_by_title(_title: &str) {}
     pub fn start_system_event_listener(_hotkey_spec: String, _tx: Sender<WinSystemEvent>) {}
+    pub fn open_native_emoji_picker() {}
 }
 
 pub use win32_impl::{
     acquire_profile_mutex, attach_or_alloc_console, enable_drag_drop_by_title,
     flash_taskbar_by_title, idle_seconds, is_firewall_rule_present, open_external_url,
-    request_firewall_rule_uac, set_windows_startup, shake_window_by_title, show_toast_notification,
-    start_system_event_listener,
+    open_native_emoji_picker, request_firewall_rule_uac, set_windows_startup,
+    shake_window_by_title, show_toast_notification, start_system_event_listener,
 };

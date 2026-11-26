@@ -21,9 +21,9 @@ use platform::tray::{TrayAction, TrayController};
 use platform::windows::{
     WinSystemEvent, acquire_profile_mutex, attach_or_alloc_console, copy_text_to_clipboard,
     enable_drag_drop_by_title, flash_taskbar_by_title, idle_seconds, is_firewall_rule_present,
-    open_external_url, request_firewall_rule_uac, resolve_profile_paths,
-    save_clipboard_image_to_temp, set_windows_startup, shake_window_by_title,
-    show_toast_notification, start_system_event_listener,
+    open_external_url, open_native_emoji_picker, request_firewall_rule_uac,
+    resolve_profile_paths, save_clipboard_image_to_temp, set_windows_startup,
+    shake_window_by_title, show_toast_notification, start_system_event_listener,
 };
 use slint::{CloseRequestResponse, ComponentHandle, Model, ModelRc, VecModel};
 use std::collections::HashMap;
@@ -268,6 +268,16 @@ fn summarize_privacy(cfg: &AppConfig) -> (String, String) {
     (trusted, blocked)
 }
 
+fn scroll_chat_to_bottom(ui: &MainWindow) {
+    ui.invoke_scroll_chat_to_bottom();
+    let ui_weak = ui.as_weak();
+    slint::Timer::single_shot(Duration::from_millis(24), move || {
+        if let Some(u) = ui_weak.upgrade() {
+            u.invoke_scroll_chat_to_bottom();
+        }
+    });
+}
+
 fn push_chat_item(ui: &MainWindow, item: ChatMessageItem) {
     if let Some(model) = ui
         .get_messages()
@@ -275,6 +285,7 @@ fn push_chat_item(ui: &MainWindow, item: ChatMessageItem) {
         .downcast_ref::<VecModel<ChatMessageItem>>()
     {
         model.push(item);
+        scroll_chat_to_bottom(ui);
     }
 }
 
@@ -309,6 +320,159 @@ fn ensure_channel_listed(ui: &MainWindow, channel: &str) {
         }
         model.push(channel.into());
     }
+}
+
+fn ensure_chat_tab(ui: &MainWindow, id: &str, title: &str, kind: &str) {
+    if let Some(model) = ui
+        .get_chat_tabs()
+        .as_any()
+        .downcast_ref::<VecModel<ChatTabItem>>()
+    {
+        for i in 0..model.row_count() {
+            if let Some(mut row) = model.row_data(i)
+                && row.id.as_str() == id
+                && row.kind.as_str() == kind
+            {
+                if row.title.as_str() != title && !title.is_empty() {
+                    row.title = title.into();
+                    model.set_row_data(i, row);
+                }
+                return;
+            }
+        }
+        model.push(ChatTabItem {
+            id: id.into(),
+            title: title.into(),
+            kind: kind.into(),
+            unread: 0,
+            closable: kind != "main",
+        });
+    }
+}
+
+fn reset_tab_unread(ui: &MainWindow, id: &str, kind: &str) {
+    if let Some(model) = ui
+        .get_chat_tabs()
+        .as_any()
+        .downcast_ref::<VecModel<ChatTabItem>>()
+    {
+        for i in 0..model.row_count() {
+            if let Some(mut row) = model.row_data(i)
+                && row.id.as_str() == id
+                && row.kind.as_str() == kind
+            {
+                if row.unread != 0 {
+                    row.unread = 0;
+                    model.set_row_data(i, row);
+                }
+                return;
+            }
+        }
+    }
+}
+
+fn increment_tab_unread(ui: &MainWindow, id: &str, kind: &str) {
+    if let Some(model) = ui
+        .get_chat_tabs()
+        .as_any()
+        .downcast_ref::<VecModel<ChatTabItem>>()
+    {
+        for i in 0..model.row_count() {
+            if let Some(mut row) = model.row_data(i)
+                && row.id.as_str() == id
+                && row.kind.as_str() == kind
+            {
+                row.unread = row.unread.saturating_add(1);
+                model.set_row_data(i, row);
+                return;
+            }
+        }
+    }
+}
+
+fn remove_chat_tab(ui: &MainWindow, id: &str, kind: &str) {
+    if kind == "main" || id == "#Main" {
+        return;
+    }
+    if let Some(model) = ui
+        .get_chat_tabs()
+        .as_any()
+        .downcast_ref::<VecModel<ChatTabItem>>()
+    {
+        for i in 0..model.row_count() {
+            if let Some(row) = model.row_data(i)
+                && row.id.as_str() == id
+                && row.kind.as_str() == kind
+            {
+                model.remove(i);
+                return;
+            }
+        }
+    }
+}
+
+fn find_tab_title(ui: &MainWindow, id: &str, kind: &str) -> String {
+    if let Some(model) = ui
+        .get_chat_tabs()
+        .as_any()
+        .downcast_ref::<VecModel<ChatTabItem>>()
+    {
+        for i in 0..model.row_count() {
+            if let Some(row) = model.row_data(i)
+                && row.id.as_str() == id
+                && row.kind.as_str() == kind
+            {
+                return row.title.to_string();
+            }
+        }
+    }
+    if let Some(peers) = ui.get_peers().as_any().downcast_ref::<VecModel<PeerItem>>() {
+        for i in 0..peers.row_count() {
+            if let Some(p) = peers.row_data(i)
+                && p.peer_id.as_str() == id
+            {
+                return p.nickname.to_string();
+            }
+        }
+    }
+    id.to_string()
+}
+
+fn load_scope_messages(
+    ui: &MainWindow,
+    hist: &HistoryStore,
+    local_short: &str,
+    scope_type: &str,
+    scope_name: &str,
+) {
+    if let Some(model) = ui
+        .get_messages()
+        .as_any()
+        .downcast_ref::<VecModel<ChatMessageItem>>()
+    {
+        model.clear();
+        let show_ts = ui.get_settings().show_timestamps;
+        if let Ok(saved) = hist.load_recent(scope_type, scope_name, 100) {
+            for m in saved {
+                let url = extract_first_url(&m.body);
+                let is_own = !m.is_system && m.sender_peer_id == local_short;
+                model.push(ChatMessageItem {
+                    msg_id: 0,
+                    sender: m.sender_nick.into(),
+                    timestamp: if show_ts {
+                        format_hms_from_ms(m.timestamp_unix_ms).into()
+                    } else {
+                        "".into()
+                    },
+                    text: m.body.into(),
+                    link_url: url.into(),
+                    is_system: m.is_system,
+                    is_own,
+                });
+            }
+        }
+    }
+    scroll_chat_to_bottom(ui);
 }
 
 fn upsert_transfer(ui: &MainWindow, item: TransferItem) {
@@ -482,6 +646,13 @@ fn run() -> Result<()> {
     }
 
     let channels_model = Rc::new(VecModel::from(vec![slint::SharedString::from("#Main")]));
+    let chat_tabs_model = Rc::new(VecModel::from(vec![ChatTabItem {
+        id: "#Main".into(),
+        title: "#Main".into(),
+        kind: "main".into(),
+        unread: 0,
+        closable: false,
+    }]));
     let peers_model = Rc::new(VecModel::<PeerItem>::default());
     let messages_model = Rc::new(VecModel::<ChatMessageItem>::default());
     let transfers_model = Rc::new(VecModel::<TransferItem>::default());
@@ -504,9 +675,18 @@ fn run() -> Result<()> {
     }
 
     main_window.set_channels(ModelRc::from(channels_model));
+    main_window.set_chat_tabs(ModelRc::from(chat_tabs_model));
     main_window.set_peers(ModelRc::from(peers_model));
     main_window.set_messages(ModelRc::from(messages_model));
     main_window.set_transfers(ModelRc::from(transfers_model));
+    {
+        let ui_weak_scroll = main_window.as_weak();
+        slint::Timer::single_shot(Duration::from_millis(120), move || {
+            if let Some(ui) = ui_weak_scroll.upgrade() {
+                ui.invoke_scroll_chat_to_bottom();
+            }
+        });
+    }
 
     let shared_config = Arc::new(Mutex::new(config.clone()));
     let peer_directory: Arc<Mutex<HashMap<String, PeerDirEntry>>> =
@@ -952,33 +1132,15 @@ fn run() -> Result<()> {
             };
 
             if let Some(ui) = ui_weak.upgrade() {
+                let kind = if channel == "#Main" { "main" } else { "channel" };
                 ensure_channel_listed(&ui, &channel);
+                ensure_chat_tab(&ui, &channel, &channel, kind);
+                reset_tab_unread(&ui, &channel, kind);
+                ui.set_private_target_id("".into());
+                ui.set_private_target_nick("".into());
                 ui.set_active_channel(channel.clone().into());
-                if let Some(model) = ui
-                    .get_messages()
-                    .as_any()
-                    .downcast_ref::<VecModel<ChatMessageItem>>()
-                {
-                    model.clear();
-                }
-                if let Ok(saved) = hist.load_recent("channel", &channel, 100) {
-                    for m in saved {
-                        let url = extract_first_url(&m.body);
-                        let is_own = !m.is_system && m.sender_peer_id == local_short_join;
-                        push_chat_item(
-                            &ui,
-                            ChatMessageItem {
-                                msg_id: 0,
-                                sender: m.sender_nick.into(),
-                                timestamp: format_hms_from_ms(m.timestamp_unix_ms).into(),
-                                text: m.body.into(),
-                                link_url: url.into(),
-                                is_system: m.is_system,
-                                is_own,
-                            },
-                        );
-                    }
-                }
+                ui.set_typing_hint("".into());
+                load_scope_messages(&ui, &hist, &local_short_join, "channel", &channel);
                 let enc_note = if pass_opt.is_some() {
                     " (canal cifrado con ChaCha20-Poly1305)"
                 } else {
@@ -996,6 +1158,121 @@ fn run() -> Result<()> {
                     })
                     .await;
             });
+        });
+    }
+
+    {
+        let ui_weak = main_window.as_weak();
+        let hist = history.clone();
+        let local_short_tab = identity.peer_id().short_hex();
+        main_window.on_select_chat_tab_clicked(move |tab_id, kind| {
+            let Some(ui) = ui_weak.upgrade() else {
+                return;
+            };
+            let id_str = tab_id.to_string();
+            let kind_str = kind.to_string();
+            ui.set_typing_hint("".into());
+            if kind_str == "private" {
+                let title = find_tab_title(&ui, &id_str, "private");
+                ensure_chat_tab(&ui, &id_str, &title, "private");
+                reset_tab_unread(&ui, &id_str, "private");
+                ui.set_private_target_id(id_str.clone().into());
+                ui.set_private_target_nick(title.into());
+                load_scope_messages(&ui, &hist, &local_short_tab, "private", &id_str);
+            } else {
+                let ch_kind = if id_str == "#Main" { "main" } else { "channel" };
+                ensure_channel_listed(&ui, &id_str);
+                ensure_chat_tab(&ui, &id_str, &id_str, ch_kind);
+                reset_tab_unread(&ui, &id_str, ch_kind);
+                ui.set_private_target_id("".into());
+                ui.set_private_target_nick("".into());
+                ui.set_active_channel(id_str.clone().into());
+                load_scope_messages(&ui, &hist, &local_short_tab, "channel", &id_str);
+            }
+        });
+    }
+
+    {
+        let ui_weak = main_window.as_weak();
+        let hist = history.clone();
+        let local_short_close = identity.peer_id().short_hex();
+        main_window.on_close_chat_tab_clicked(move |tab_id, kind| {
+            let Some(ui) = ui_weak.upgrade() else {
+                return;
+            };
+            let id_str = tab_id.to_string();
+            let kind_str = kind.to_string();
+            if kind_str == "main" || id_str == "#Main" {
+                return;
+            }
+            let was_active = if kind_str == "private" {
+                ui.get_private_target_id().as_str() == id_str
+            } else {
+                ui.get_private_target_id().is_empty()
+                    && ui.get_active_channel().as_str() == id_str
+            };
+            remove_chat_tab(&ui, &id_str, &kind_str);
+            if was_active {
+                reset_tab_unread(&ui, "#Main", "main");
+                ui.set_private_target_id("".into());
+                ui.set_private_target_nick("".into());
+                ui.set_active_channel("#Main".into());
+                ui.set_typing_hint("".into());
+                load_scope_messages(&ui, &hist, &local_short_close, "channel", "#Main");
+            }
+        });
+    }
+
+    {
+        let ui_weak = main_window.as_weak();
+        let hist = history.clone();
+        let local_short_dm = identity.peer_id().short_hex();
+        main_window.on_open_private_clicked(move |pid, pnick| {
+            let Some(ui) = ui_weak.upgrade() else {
+                return;
+            };
+            let id_str = pid.to_string();
+            let nick_str = if pnick.is_empty() {
+                find_tab_title(&ui, &id_str, "private")
+            } else {
+                pnick.to_string()
+            };
+            ensure_chat_tab(&ui, &id_str, &nick_str, "private");
+            reset_tab_unread(&ui, &id_str, "private");
+            ui.set_private_target_id(id_str.clone().into());
+            ui.set_private_target_nick(nick_str.into());
+            ui.set_typing_hint("".into());
+            load_scope_messages(&ui, &hist, &local_short_dm, "private", &id_str);
+        });
+    }
+
+    {
+        let ui_weak = main_window.as_weak();
+        let hist = history.clone();
+        main_window.on_clear_chat_clicked(move || {
+            let Some(ui) = ui_weak.upgrade() else {
+                return;
+            };
+            if let Some(model) = ui
+                .get_messages()
+                .as_any()
+                .downcast_ref::<VecModel<ChatMessageItem>>()
+            {
+                model.clear();
+            }
+            let priv_id = ui.get_private_target_id().to_string();
+            let active_ch = ui.get_active_channel().to_string();
+            if !priv_id.is_empty() {
+                let _ = hist.clear_scope("private", &priv_id);
+            } else {
+                let _ = hist.clear_scope("channel", &active_ch);
+            }
+        });
+    }
+
+    {
+        main_window.on_native_emoji_clicked(move || {
+            open_native_emoji_picker();
         });
     }
 
@@ -1550,34 +1827,51 @@ fn run() -> Result<()> {
                     };
                     let url = extract_first_url(&final_text);
 
-                    if !private_id.is_empty()
-                        && let Some(target_peer) = dir_chat
+                    if !private_id.is_empty() {
+                        if let Some(target_peer) = dir_chat
                             .lock()
                             .ok()
                             .and_then(|g| g.get(&private_id).map(|e| e.peer_id))
-                    {
-                        push_chat_item(
-                            &ui,
-                            ChatMessageItem {
-                                msg_id: 0,
-                                sender: format!("[Privado -> {private_nick}]").into(),
-                                timestamp: ts_str,
-                                text: final_text.clone().into(),
-                                link_url: url.into(),
+                        {
+                            ensure_chat_tab(&ui, &private_id, &private_nick, "private");
+                            push_chat_item(
+                                &ui,
+                                ChatMessageItem {
+                                    msg_id: 0,
+                                    sender: my_nick.clone().into(),
+                                    timestamp: ts_str,
+                                    text: final_text.clone().into(),
+                                    link_url: url.into(),
+                                    is_system: false,
+                                    is_own: true,
+                                },
+                            );
+                            let _ = hist.insert_message(&StoredMessage {
+                                scope_type: "private".to_string(),
+                                scope_name: private_id.clone(),
+                                sender_peer_id: local_short.clone(),
+                                sender_nick: my_nick,
+                                body: final_text.clone(),
                                 is_system: false,
-                                is_own: true,
-                            },
-                        );
-                        let h = handle.clone();
-                        rt_handle.spawn(async move {
-                            let _ = h
-                                .send_command(NetCommand::SendPrivateMessage {
-                                    target_peer,
-                                    text: final_text,
-                                    reply_to_msg_id,
-                                })
-                                .await;
-                        });
+                                timestamp_unix_ms: now_ms,
+                            });
+                            let h = handle.clone();
+                            rt_handle.spawn(async move {
+                                let _ = h
+                                    .send_command(NetCommand::SendPrivateMessage {
+                                        target_peer,
+                                        text: final_text,
+                                        reply_to_msg_id,
+                                    })
+                                    .await;
+                            });
+                        } else {
+                            system_chat(
+                                &ui,
+                                "Privado",
+                                format!("{private_nick} no está conectado en este momento."),
+                            );
+                        }
                         return;
                     }
 
@@ -1629,11 +1923,11 @@ fn run() -> Result<()> {
                         });
                     }
                     IrcCommand::PrivateMsg { target, text } => {
-                        let mut resolved_peer = dir_chat
+                        let mut resolved = dir_chat
                             .lock()
                             .ok()
-                            .and_then(|g| g.get(&target).map(|e| e.peer_id));
-                        if resolved_peer.is_none()
+                            .and_then(|g| g.get(&target).map(|e| (e.peer_id, e.nickname.clone())));
+                        if resolved.is_none()
                             && let Some(peers_model) =
                                 ui.get_peers().as_any().downcast_ref::<VecModel<PeerItem>>()
                         {
@@ -1641,28 +1935,52 @@ fn run() -> Result<()> {
                                 if let Some(row) = peers_model.row_data(i)
                                     && row.nickname.as_str().eq_ignore_ascii_case(&target)
                                 {
-                                    resolved_peer = dir_chat
-                                        .lock()
-                                        .ok()
-                                        .and_then(|g| g.get(row.peer_id.as_str()).map(|e| e.peer_id));
+                                    resolved = dir_chat.lock().ok().and_then(|g| {
+                                        g.get(row.peer_id.as_str())
+                                            .map(|e| (e.peer_id, e.nickname.clone()))
+                                    });
                                     break;
                                 }
                             }
                         }
-                        if let Some(target_peer) = resolved_peer {
-                            let url = extract_first_url(&text);
-                            push_chat_item(
-                                &ui,
-                                ChatMessageItem {
-                                    msg_id: 0,
-                                    sender: format!("[Privado -> {target}]").into(),
-                                    timestamp: ts_str,
-                                    text: text.clone().into(),
-                                    link_url: url.into(),
-                                    is_system: false,
-                                    is_own: true,
-                                },
-                            );
+                        if let Some((target_peer, target_nick)) = resolved {
+                            let target_short = target_peer.short_hex();
+                            ensure_chat_tab(&ui, &target_short, &target_nick, "private");
+                            let _ = hist.insert_message(&StoredMessage {
+                                scope_type: "private".to_string(),
+                                scope_name: target_short.clone(),
+                                sender_peer_id: local_short.clone(),
+                                sender_nick: my_nick.clone(),
+                                body: text.clone(),
+                                is_system: false,
+                                timestamp_unix_ms: now_ms,
+                            });
+                            if private_id == target_short {
+                                let url = extract_first_url(&text);
+                                push_chat_item(
+                                    &ui,
+                                    ChatMessageItem {
+                                        msg_id: 0,
+                                        sender: my_nick.into(),
+                                        timestamp: ts_str,
+                                        text: text.clone().into(),
+                                        link_url: url.into(),
+                                        is_system: false,
+                                        is_own: true,
+                                    },
+                                );
+                            } else {
+                                reset_tab_unread(&ui, &target_short, "private");
+                                ui.set_private_target_id(target_short.clone().into());
+                                ui.set_private_target_nick(target_nick.into());
+                                load_scope_messages(
+                                    &ui,
+                                    &hist,
+                                    &local_short,
+                                    "private",
+                                    &target_short,
+                                );
+                            }
                             let h = handle.clone();
                             rt_handle.spawn(async move {
                                 let _ = h
@@ -1714,17 +2032,18 @@ fn run() -> Result<()> {
                         });
                     }
                     IrcCommand::Join { channel, password } => {
+                        let ch_kind = if channel == "#Main" {
+                            "main"
+                        } else {
+                            "channel"
+                        };
                         ensure_channel_listed(&ui, &channel);
+                        ensure_chat_tab(&ui, &channel, &channel, ch_kind);
+                        reset_tab_unread(&ui, &channel, ch_kind);
                         ui.set_private_target_id("".into());
                         ui.set_private_target_nick("".into());
                         ui.set_active_channel(channel.clone().into());
-                        if let Some(model) = ui
-                            .get_messages()
-                            .as_any()
-                            .downcast_ref::<VecModel<ChatMessageItem>>()
-                        {
-                            model.clear();
-                        }
+                        load_scope_messages(&ui, &hist, &local_short, "channel", &channel);
                         let h = handle.clone();
                         rt_handle.spawn(async move {
                             let _ = h
@@ -1740,7 +2059,11 @@ fn run() -> Result<()> {
                         {
                             model.clear();
                         }
-                        let _ = hist.clear_scope("channel", &active_channel);
+                        if !private_id.is_empty() {
+                            let _ = hist.clear_scope("private", &private_id);
+                        } else {
+                            let _ = hist.clear_scope("channel", &active_channel);
+                        }
                     }
                     IrcCommand::Whois { target } => {
                         if let Some(peers_model) =
@@ -1999,6 +2322,23 @@ fn run() -> Result<()> {
                     is_system: false,
                     timestamp_unix_ms,
                 });
+            } else if let NetEvent::PrivateMessage {
+                ref from_peer,
+                ref from_nick,
+                ref text,
+                timestamp_unix_ms,
+                ..
+            } = ev
+            {
+                let _ = hist_events.insert_message(&StoredMessage {
+                    scope_type: "private".to_string(),
+                    scope_name: from_peer.short_hex(),
+                    sender_peer_id: from_peer.short_hex(),
+                    sender_nick: from_nick.clone(),
+                    body: text.clone(),
+                    is_system: false,
+                    timestamp_unix_ms,
+                });
             }
 
             if let NetEvent::PeerConnected(ref p) = ev
@@ -2145,10 +2485,10 @@ fn run() -> Result<()> {
                         );
                     }
                     NetEvent::PeerUpdated(peer) => {
+                        let short = peer.peer_id.short_hex();
                         if let Some(model) =
                             ui.get_peers().as_any().downcast_ref::<VecModel<PeerItem>>()
                         {
-                            let short = peer.peer_id.short_hex();
                             for i in 0..model.row_count() {
                                 if let Some(row) = model.row_data(i)
                                     && row.peer_id.as_str() == short
@@ -2156,14 +2496,33 @@ fn run() -> Result<()> {
                                     model.set_row_data(
                                         i,
                                         PeerItem {
-                                            peer_id: short.into(),
-                                            nickname: peer.nickname.into(),
+                                            peer_id: short.clone().into(),
+                                            nickname: peer.nickname.clone().into(),
                                             addr: peer.remote_addr.to_string().into(),
                                             trust: peer.trust.label().into(),
                                             status: status_label(peer.status).into(),
                                             status_message: peer.status_message.into(),
                                         },
                                     );
+                                    break;
+                                }
+                            }
+                        }
+                        if ui.get_private_target_id().as_str() == short {
+                            ui.set_private_target_nick(peer.nickname.clone().into());
+                        }
+                        if let Some(tabs) = ui
+                            .get_chat_tabs()
+                            .as_any()
+                            .downcast_ref::<VecModel<ChatTabItem>>()
+                        {
+                            for i in 0..tabs.row_count() {
+                                if let Some(mut row) = tabs.row_data(i)
+                                    && row.kind.as_str() == "private"
+                                    && row.id.as_str() == short
+                                {
+                                    row.title = peer.nickname.into();
+                                    tabs.set_row_data(i, row);
                                     break;
                                 }
                             }
@@ -2198,7 +2557,16 @@ fn run() -> Result<()> {
                         timestamp_unix_ms,
                         ..
                     } => {
-                        if ui.get_active_channel().as_str() == channel {
+                        let ch_kind = if channel == "#Main" {
+                            "main"
+                        } else {
+                            "channel"
+                        };
+                        ensure_channel_listed(&ui, &channel);
+                        ensure_chat_tab(&ui, &channel, &channel, ch_kind);
+                        if ui.get_private_target_id().is_empty()
+                            && ui.get_active_channel().as_str() == channel
+                        {
                             let show_ts = ui.get_settings().show_timestamps;
                             let display_text = if let Some(rid) = reply_to_msg_id {
                                 format!("[Resp #{rid}] {text}")
@@ -2222,6 +2590,8 @@ fn run() -> Result<()> {
                                     is_own: false,
                                 },
                             );
+                        } else {
+                            increment_tab_unread(&ui, &channel, ch_kind);
                         }
                     }
                     NetEvent::PrivateMessage {
@@ -2232,31 +2602,35 @@ fn run() -> Result<()> {
                         reply_to_msg_id,
                         timestamp_unix_ms,
                     } => {
-                        let show_ts = ui.get_settings().show_timestamps;
-                        let display_text = if let Some(rid) = reply_to_msg_id {
-                            format!("[Resp #{rid}] {text}")
-                        } else {
-                            text
-                        };
-                        let url = extract_first_url(&display_text);
-                        let sender_label =
-                            format!("[Privado] {from_nick} ({})", from_peer.short_hex());
-                        push_chat_item(
-                            &ui,
-                            ChatMessageItem {
-                                msg_id: msg_id as i32,
-                                sender: sender_label.into(),
-                                timestamp: if show_ts {
-                                    format_hms_from_ms(timestamp_unix_ms).into()
-                                } else {
-                                    "".into()
+                        let short = from_peer.short_hex();
+                        ensure_chat_tab(&ui, &short, &from_nick, "private");
+                        if ui.get_private_target_id().as_str() == short {
+                            let show_ts = ui.get_settings().show_timestamps;
+                            let display_text = if let Some(rid) = reply_to_msg_id {
+                                format!("[Resp #{rid}] {text}")
+                            } else {
+                                text
+                            };
+                            let url = extract_first_url(&display_text);
+                            push_chat_item(
+                                &ui,
+                                ChatMessageItem {
+                                    msg_id: msg_id as i32,
+                                    sender: from_nick.into(),
+                                    timestamp: if show_ts {
+                                        format_hms_from_ms(timestamp_unix_ms).into()
+                                    } else {
+                                        "".into()
+                                    },
+                                    text: display_text.into(),
+                                    link_url: url.into(),
+                                    is_system: false,
+                                    is_own: false,
                                 },
-                                text: display_text.into(),
-                                link_url: url.into(),
-                                is_system: false,
-                                is_own: false,
-                            },
-                        );
+                            );
+                        } else {
+                            increment_tab_unread(&ui, &short, "private");
+                        }
                     }
                     NetEvent::ChannelTopicChanged {
                         channel,

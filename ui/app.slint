@@ -10,13 +10,14 @@ import {
 import {
     PeerItem,
     ChatMessageItem,
+    ChatTabItem,
     TransferItem,
     SettingsData,
     Theme,
     FluentIcon,
     IconButton,
 } from "./theme.slint";
-export { PeerItem, ChatMessageItem, TransferItem, SettingsData }
+export { PeerItem, ChatMessageItem, ChatTabItem, TransferItem, SettingsData }
 import { Sidebar } from "./Sidebar.slint";
 import { ChatView } from "./ChatView.slint";
 import { TransferPanel } from "./TransferPanel.slint";
@@ -47,6 +48,7 @@ export component MainWindow inherits Window {
     in-out property <length> chat-font-px: 14px;
     in-out property <bool> bubble-layout: true;
     in property <[PeerItem]> peers: [];
+    in property <[ChatTabItem]> chat-tabs: [];
     in property <[ChatMessageItem]> messages: [];
     in property <[TransferItem]> transfers: [];
     in-out property <SettingsData> settings;
@@ -63,6 +65,11 @@ export component MainWindow inherits Window {
     callback nudge-clicked();
     callback mass-clicked(string);
     callback join-channel-clicked(string, string);
+    callback select-chat-tab-clicked(string, string);
+    callback close-chat-tab-clicked(string, string);
+    callback open-private-clicked(string, string);
+    callback clear-chat-clicked();
+    callback native-emoji-clicked();
     callback open-url-clicked(string);
     callback copy-peer-id-clicked();
     callback attach-files-clicked(string);
@@ -82,6 +89,10 @@ export component MainWindow inherits Window {
     callback block-peer-clicked(string);
     callback clear-trusted-clicked();
     callback clear-blocked-clicked();
+
+    public function scroll-chat-to-bottom() {
+        chat-view.scroll-to-bottom();
+    }
 
     property <ColorScheme> os-color-scheme: ColorScheme.light;
 
@@ -104,6 +115,9 @@ export component MainWindow inherits Window {
     property <string> selected-peer-nick: "";
     property <string> context-peer-id: "";
     property <string> context-peer-nick: "";
+    property <bool> user-hid-sidebar: false;
+    property <bool> sidebar-forced-open: false;
+    property <bool> effective-show-sidebar: root.width < 840px ? root.sidebar-forced-open : !root.user-hid-sidebar;
 
     title: root.window-title-text;
     icon: @image-url("../assets/icon.png");
@@ -111,13 +125,13 @@ export component MainWindow inherits Window {
     background: Theme.bg-base;
     preferred-width: 1180px;
     preferred-height: 760px;
-    min-width: 680px;
-    min-height: 500px;
+    min-width: 600px;
+    min-height: 480px;
 
-    // Vista Principal (3 columnas Fluent con panel derecho colapsable)
+    // Vista Principal (3 columnas Fluent con sidebar auto-ocultable y panel derecho colapsable)
     if !root.show-settings: HorizontalLayout {
-        Sidebar {
-            sidebar-width: root.width < 880px ? 204px : 248px;
+        if root.effective-show-sidebar: Sidebar {
+            sidebar-width: root.width < 940px ? 204px : 248px;
             nickname: root.nickname;
             status-index <=> root.status-index;
             status-message <=> root.status-message;
@@ -130,22 +144,27 @@ export component MainWindow inherits Window {
 
             status-changed(idx, msg) => { root.status-changed(idx, msg); }
             channel-selected(ch) => {
-                root.private-target-id = "";
-                root.private-target-nick = "";
-                root.join-channel-clicked(ch, "");
+                root.select-chat-tab-clicked(ch, ch == "#Main" ? "main" : "channel");
             }
             open-join-channel => {
                 root.show-channel-join = !root.show-channel-join;
             }
             exit-private-clicked => {
-                root.private-target-id = "";
-                root.private-target-nick = "";
+                root.select-chat-tab-clicked(root.active-channel, root.active-channel == "#Main" ? "main" : "channel");
             }
             peer-selected(pid, pnick) => {
                 root.selected-peer-id = pid;
                 root.selected-peer-nick = pnick;
                 root.details-tab = 0;
                 root.show-details-panel = true;
+            }
+            peer-double-clicked(pid, pnick) => {
+                root.selected-peer-id = pid;
+                root.selected-peer-nick = pnick;
+                root.open-private-clicked(pid, pnick);
+                if (root.width < 840px) {
+                    root.sidebar-forced-open = false;
+                }
             }
             peer-context-requested(pid, pnick) => {
                 root.selected-peer-id = pid;
@@ -157,13 +176,14 @@ export component MainWindow inherits Window {
             open-settings-clicked => { root.show-settings = true; }
         }
 
-        ChatView {
+        chat-view := ChatView {
             horizontal-stretch: 1;
             active-channel: root.active-channel;
             channel-topic: root.channel-topic;
             private-target-id: root.private-target-id;
             private-target-nick: root.private-target-nick;
             selected-peer-id: root.selected-peer-id;
+            chat-tabs: root.chat-tabs;
             messages: root.messages;
             chat-font-px: root.chat-font-px;
             bubble-layout: root.bubble-layout;
@@ -173,6 +193,7 @@ export component MainWindow inherits Window {
             show-mass-compose <=> root.show-mass-compose;
             show-channel-join <=> root.show-channel-join;
             show-details-panel: root.show-details-panel;
+            show-sidebar: root.effective-show-sidebar;
             transfers-count: root.transfers.length;
             reply-to-id <=> root.reply-to-id;
             reply-to-preview <=> root.reply-to-preview;
@@ -183,13 +204,22 @@ export component MainWindow inherits Window {
             nudge-clicked => { root.nudge-clicked(); }
             mass-clicked(txt) => { root.mass-clicked(txt); }
             join-channel-clicked(ch, pass) => {
-                root.private-target-id = "";
-                root.private-target-nick = "";
                 root.join-channel-clicked(ch, pass);
             }
             exit-private-clicked => {
-                root.private-target-id = "";
-                root.private-target-nick = "";
+                root.select-chat-tab-clicked(root.active-channel, root.active-channel == "#Main" ? "main" : "channel");
+            }
+            select-chat-tab(id, kind) => {
+                root.select-chat-tab-clicked(id, kind);
+            }
+            close-chat-tab(id, kind) => {
+                root.close-chat-tab-clicked(id, kind);
+            }
+            clear-chat-clicked => {
+                root.clear-chat-clicked();
+            }
+            native-emoji-clicked => {
+                root.native-emoji-clicked();
             }
             open-url-clicked(url) => { root.open-url-clicked(url); }
             attach-files-clicked(pid) => { root.attach-files-clicked(pid); }
@@ -200,6 +230,13 @@ export component MainWindow inherits Window {
             dismiss-mass-banner => { root.dismiss-mass-banner(); }
             toggle-details-panel => {
                 root.show-details-panel = !root.show-details-panel;
+            }
+            toggle-sidebar => {
+                if (root.width < 840px) {
+                    root.sidebar-forced-open = !root.sidebar-forced-open;
+                } else {
+                    root.user-hid-sidebar = !root.user-hid-sidebar;
+                }
             }
         }
 
@@ -219,11 +256,9 @@ export component MainWindow inherits Window {
             close-requested => { root.show-details-panel = false; }
             toggle-private(pid, pnick) => {
                 if (root.private-target-id == pid) {
-                    root.private-target-id = "";
-                    root.private-target-nick = "";
+                    root.select-chat-tab-clicked(root.active-channel, root.active-channel == "#Main" ? "main" : "channel");
                 } else {
-                    root.private-target-id = pid;
-                    root.private-target-nick = pnick;
+                    root.open-private-clicked(pid, pnick);
                 }
             }
             pin-peer-clicked(pid) => { root.pin-peer-clicked(pid); }
@@ -306,11 +341,9 @@ export component MainWindow inherits Window {
                         mouse-cursor: pointer;
                         clicked => {
                             if (root.private-target-id == root.context-peer-id) {
-                                root.private-target-id = "";
-                                root.private-target-nick = "";
+                                root.select-chat-tab-clicked(root.active-channel, root.active-channel == "#Main" ? "main" : "channel");
                             } else {
-                                root.private-target-id = root.context-peer-id;
-                                root.private-target-nick = root.context-peer-nick;
+                                root.open-private-clicked(root.context-peer-id, root.context-peer-nick);
                             }
                             root.context-peer-id = "";
                         }

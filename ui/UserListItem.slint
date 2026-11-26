@@ -5,6 +5,7 @@ export component UserListItem inherits Rectangle {
     in property <bool> is-selected: false;
     in property <bool> is-dm-active: false;
     callback clicked();
+    callback double-clicked();
     callback context-requested(string, string);
 
     height: 52px;
@@ -20,6 +21,7 @@ export component UserListItem inherits Rectangle {
     row-touch := TouchArea {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
+        double-clicked => { root.double-clicked(); }
         pointer-event(event) => {
             if (event.kind == PointerEventKind.up && event.button == PointerEventButton.right) {
                 root.context-requested(root.peer.peer-id, root.peer.nickname);
