@@ -1,0 +1,357 @@
+import { ScrollView, ComboBox, LineEdit } from "std-widgets.slint";
+import { PeerItem, Theme, FluentIcon, IconButton } from "./theme.slint";
+import { UserListItem } from "./UserListItem.slint";
+
+export component Sidebar inherits Rectangle {
+    in property <string> nickname: "Usuario";
+    in-out property <int> status-index: 0;
+    in-out property <string> status-message: "";
+    in property <[string]> channels: ["#Main"];
+    in property <string> active-channel: "#Main";
+    in property <string> private-target-id: "";
+    in property <string> private-target-nick: "";
+    in property <[PeerItem]> peers: [];
+    in property <string> selected-peer-id: "";
+
+    callback status-changed(int, string);
+    callback channel-selected(string);
+    callback open-join-channel();
+    callback exit-private-clicked();
+    callback peer-selected(string, string);
+    callback peer-context-requested(string, string);
+    callback rediscover-clicked();
+    callback open-settings-clicked();
+
+    width: 256px;
+    background: Theme.bg-sidebar;
+
+    HorizontalLayout {
+        VerticalLayout {
+            horizontal-stretch: 1;
+            padding: 12px;
+            spacing: 12px;
+
+            // Cabecera de marca + configuración
+            HorizontalLayout {
+                spacing: 8px;
+                VerticalLayout {
+                    alignment: center;
+                    Image {
+                        source: @image-url("../assets/icon.png");
+                        width: 22px;
+                        height: 22px;
+                    }
+                }
+                Text {
+                    text: "LanEco";
+                    color: Theme.text-primary;
+                    font-size: 16px;
+                    font-weight: 700;
+                    horizontal-stretch: 1;
+                    vertical-alignment: center;
+                }
+                IconButton {
+                    width: 30px;
+                    height: 30px;
+                    icon-size: 16px;
+                    icon-name: "settings";
+                    clicked => { root.open-settings-clicked(); }
+                }
+            }
+
+            // Tarjeta de perfil del usuario actual
+            Rectangle {
+                border-radius: Theme.radius-lg;
+                background: Theme.bg-surface;
+                border-width: 1px;
+                border-color: Theme.border-subtle;
+
+                VerticalLayout {
+                    padding: 10px;
+                    spacing: 8px;
+
+                    HorizontalLayout {
+                        spacing: 10px;
+
+                        // Avatar + indicador de estado propio
+                        VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 36px;
+                                height: 36px;
+
+                                Rectangle {
+                                    width: 36px;
+                                    height: 36px;
+                                    border-radius: 18px;
+                                    background: Theme.accent;
+                                    FluentIcon {
+                                        x: (parent.width - self.width) / 2;
+                                        y: (parent.height - self.height) / 2;
+                                        width: 18px;
+                                        height: 18px;
+                                        icon-name: "user";
+                                        icon-color: Theme.accent-fg;
+                                    }
+                                }
+
+                                Rectangle {
+                                    x: 24px;
+                                    y: 24px;
+                                    width: 12px;
+                                    height: 12px;
+                                    border-radius: 6px;
+                                    border-width: 2px;
+                                    border-color: Theme.bg-surface;
+                                    background:
+                                        root.status-index == 0 ? Theme.status-online :
+                                        root.status-index == 1 ? Theme.status-away :
+                                        root.status-index == 2 ? Theme.status-dnd :
+                                        Theme.status-offline;
+                                }
+
+                                TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        root.status-index = Math.mod(root.status-index + 1, 4);
+                                        root.status-changed(root.status-index, root.status-message);
+                                    }
+                                }
+                            }
+                        }
+
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 2px;
+                            Text {
+                                text: root.nickname;
+                                color: Theme.text-primary;
+                                font-size: 14px;
+                                font-weight: 700;
+                                overflow: elide;
+                            }
+                            ComboBox {
+                                height: 26px;
+                                model: ["Disponible", "Ausente", "No molestar", "Invisible"];
+                                current-index <=> root.status-index;
+                                selected => {
+                                    root.status-changed(root.status-index, root.status-message);
+                                }
+                            }
+                        }
+                    }
+
+                    LineEdit {
+                        height: 28px;
+                        font-size: 12px;
+                        placeholder-text: "Estado rápido...";
+                        text <=> root.status-message;
+                        accepted(val) => { root.status-changed(root.status-index, val); }
+                    }
+                }
+            }
+
+            // Sección: Canales
+            VerticalLayout {
+                spacing: 4px;
+
+                HorizontalLayout {
+                    padding-left: 4px;
+                    padding-right: 2px;
+                    Text {
+                        text: "CANALES";
+                        color: Theme.text-muted;
+                        font-size: 11px;
+                        font-weight: 700;
+                        letter-spacing: 0.6px;
+                        horizontal-stretch: 1;
+                        vertical-alignment: center;
+                    }
+                    IconButton {
+                        width: 24px;
+                        height: 24px;
+                        icon-size: 15px;
+                        icon-name: "plus";
+                        clicked => { root.open-join-channel(); }
+                    }
+                }
+
+                for ch in root.channels: Rectangle {
+                    height: 34px;
+                    border-radius: Theme.radius-md;
+                    background: (ch == root.active-channel && root.private-target-id == "")
+                        ? Theme.bg-selected
+                        : (ch-touch.has-hover ? Theme.bg-hover : transparent);
+
+                    animate background { duration: 100ms; }
+
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        spacing: 8px;
+
+                        if ch == root.active-channel && root.private-target-id == "": VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 3px;
+                                height: 16px;
+                                border-radius: 1.5px;
+                                background: Theme.accent;
+                            }
+                        }
+
+                        VerticalLayout {
+                            alignment: center;
+                            FluentIcon {
+                                width: 15px;
+                                height: 15px;
+                                icon-name: "hash";
+                                icon-color: (ch == root.active-channel && root.private-target-id == "")
+                                    ? Theme.accent : Theme.text-secondary;
+                            }
+                        }
+
+                        Text {
+                            text: ch;
+                            color: (ch == root.active-channel && root.private-target-id == "")
+                                ? Theme.text-primary : Theme.text-secondary;
+                            font-size: 13px;
+                            font-weight: (ch == root.active-channel && root.private-target-id == "") ? 600 : 500;
+                            overflow: elide;
+                            horizontal-stretch: 1;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    ch-touch := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.channel-selected(ch); }
+                    }
+                }
+
+                if root.private-target-id != "": Rectangle {
+                    height: 34px;
+                    border-radius: Theme.radius-md;
+                    background: Theme.own-bubble-bg;
+                    border-width: 1px;
+                    border-color: Theme.own-bubble-border;
+
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 4px;
+                        spacing: 6px;
+                        VerticalLayout {
+                            alignment: center;
+                            FluentIcon {
+                                width: 14px;
+                                height: 14px;
+                                icon-name: "chat";
+                                icon-color: Theme.accent;
+                            }
+                        }
+                        Text {
+                            text: "Privado · " + root.private-target-nick;
+                            color: Theme.text-primary;
+                            font-size: 12px;
+                            font-weight: 600;
+                            overflow: elide;
+                            horizontal-stretch: 1;
+                            vertical-alignment: center;
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            IconButton {
+                                width: 24px;
+                                height: 24px;
+                                icon-size: 13px;
+                                icon-name: "close";
+                                clicked => { root.exit-private-clicked(); }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Sección: Usuarios en Red (scroll independiente)
+            VerticalLayout {
+                vertical-stretch: 1;
+                spacing: 6px;
+
+                HorizontalLayout {
+                    padding-left: 4px;
+                    padding-right: 2px;
+                    Text {
+                        text: "USUARIOS EN RED (" + root.peers.length + ")";
+                        color: Theme.text-muted;
+                        font-size: 11px;
+                        font-weight: 700;
+                        letter-spacing: 0.6px;
+                        horizontal-stretch: 1;
+                        vertical-alignment: center;
+                    }
+                    IconButton {
+                        width: 24px;
+                        height: 24px;
+                        icon-size: 14px;
+                        icon-name: "refresh";
+                        clicked => { root.rediscover-clicked(); }
+                    }
+                }
+
+                if root.peers.length == 0: Rectangle {
+                    height: 74px;
+                    border-radius: Theme.radius-md;
+                    background: Theme.bg-surface;
+                    border-width: 1px;
+                    border-color: Theme.border-subtle;
+                    VerticalLayout {
+                        padding: 12px;
+                        alignment: center;
+                        spacing: 4px;
+                        Text {
+                            text: "Buscando nodos en LAN...";
+                            color: Theme.text-secondary;
+                            font-size: 12px;
+                            font-weight: 600;
+                            horizontal-alignment: center;
+                        }
+                        Text {
+                            text: "mDNS / Multicast activo";
+                            color: Theme.text-muted;
+                            font-size: 11px;
+                            horizontal-alignment: center;
+                        }
+                    }
+                }
+
+                if root.peers.length > 0: peer-scroll := ScrollView {
+                    vertical-stretch: 1;
+
+                    VerticalLayout {
+                        width: peer-scroll.visible-width;
+                        spacing: 3px;
+                        alignment: start;
+
+                        for peer in root.peers: UserListItem {
+                            peer: peer;
+                            is-selected: root.selected-peer-id == peer.peer-id;
+                            is-dm-active: root.private-target-id == peer.peer-id;
+                            clicked => {
+                                root.peer-selected(peer.peer-id, peer.nickname);
+                            }
+                            context-requested(pid, pnick) => {
+                                root.peer-context-requested(pid, pnick);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Separador vertical sutil
+        Rectangle {
+            width: 1px;
+            background: Theme.border-subtle;
+        }
+    }
+}

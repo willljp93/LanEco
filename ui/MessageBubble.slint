@@ -1,0 +1,241 @@
+import { ChatMessageItem, Theme, FluentIcon } from "./theme.slint";
+
+export component MessageBubble inherits Rectangle {
+    in property <ChatMessageItem> msg;
+    in property <length> font-px: 14px;
+    in property <bool> bubble-layout: true;
+    callback reply-clicked(int, string);
+    callback open-url-clicked(string);
+
+    background: transparent;
+
+    // 1) Mensajes de sistema: centrados, discretos y separados visualmente del chat
+    if root.msg.is-system: HorizontalLayout {
+        padding-top: 6px;
+        padding-bottom: 6px;
+        padding-left: 16px;
+        padding-right: 16px;
+        spacing: 10px;
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            Rectangle {
+                height: 1px;
+                background: Theme.border-subtle;
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 6px;
+            Text {
+                text: root.msg.timestamp != "" ? root.msg.timestamp + " · " + root.msg.text : root.msg.text;
+                color: Theme.text-muted;
+                font-size: 12px;
+                wrap: word-wrap;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            if root.msg.link-url != "": VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    height: 22px;
+                    border-radius: Theme.radius-sm;
+                    background: sys-url-touch.has-hover ? Theme.bg-hover : Theme.bg-surface;
+                    border-width: 1px;
+                    border-color: Theme.border-subtle;
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        spacing: 4px;
+                        VerticalLayout {
+                            alignment: center;
+                            FluentIcon {
+                                width: 12px;
+                                height: 12px;
+                                icon-name: "link";
+                                icon-color: Theme.accent;
+                            }
+                        }
+                        Text {
+                            text: "Abrir";
+                            color: Theme.accent;
+                            font-size: 11px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+                    }
+                    sys-url-touch := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.open-url-clicked(root.msg.link-url); }
+                    }
+                }
+            }
+        }
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            Rectangle {
+                height: 1px;
+                background: Theme.border-subtle;
+            }
+        }
+    }
+
+    // 2) Mensajes de usuario: propios a la derecha, otros a la izquierda
+    if !root.msg.is-system: HorizontalLayout {
+        padding-top: root.bubble-layout ? 4px : 2px;
+        padding-bottom: root.bubble-layout ? 4px : 2px;
+        padding-left: 8px;
+        padding-right: 8px;
+        spacing: 8px;
+
+        // Empuja a la derecha los mensajes propios
+        if root.msg.is-own: Rectangle { horizontal-stretch: 1; min-width: 48px; }
+
+        // Avatar discreto a la izquierda para mensajes recibidos
+        if !root.msg.is-own: VerticalLayout {
+            alignment: start;
+            padding-top: 2px;
+            Rectangle {
+                width: 30px;
+                height: 30px;
+                border-radius: 15px;
+                background: Theme.bg-surface;
+                border-width: 1px;
+                border-color: Theme.border-subtle;
+
+                FluentIcon {
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    width: 16px;
+                    height: 16px;
+                    icon-name: "user";
+                    icon-color: Theme.accent;
+                }
+            }
+        }
+
+        // Tarjeta / fila de mensaje
+        bubble-rect := Rectangle {
+            max-width: 620px;
+            border-radius: root.bubble-layout ? Theme.radius-lg : Theme.radius-md;
+            background: !root.bubble-layout
+                ? (msg-hover.has-hover ? Theme.bg-surface : transparent)
+                : (root.msg.is-own ? Theme.own-bubble-bg : Theme.bg-surface);
+            border-width: root.bubble-layout ? 1px : 0px;
+            border-color: root.msg.is-own ? Theme.own-bubble-border : Theme.border-subtle;
+
+            animate background { duration: 100ms; }
+
+            msg-hover := TouchArea {
+                mouse-cursor: root.msg.msg-id > 0 ? pointer : default;
+                clicked => {
+                    if (root.msg.msg-id > 0) {
+                        root.reply-clicked(root.msg.msg-id, root.msg.sender + ": " + root.msg.text);
+                    }
+                }
+            }
+
+            VerticalLayout {
+                padding-left: 12px;
+                padding-right: 12px;
+                padding-top: 8px;
+                padding-bottom: 8px;
+                spacing: 4px;
+
+                // Cabecera del mensaje: remitente + timestamp a un lado + acción responder
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text {
+                        text: root.msg.sender;
+                        color: root.msg.is-own ? Theme.accent : Theme.text-primary;
+                        font-size: 12px;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
+                    if root.msg.timestamp != "": Text {
+                        text: root.msg.timestamp;
+                        color: Theme.text-muted;
+                        font-size: 11px;
+                        vertical-alignment: center;
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    if root.msg.msg-id > 0 && (msg-hover.has-hover || reply-touch.has-hover): Rectangle {
+                        width: 22px;
+                        height: 20px;
+                        border-radius: Theme.radius-sm;
+                        background: reply-touch.has-hover ? Theme.bg-hover : transparent;
+                        FluentIcon {
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            width: 13px;
+                            height: 13px;
+                            icon-name: "reply";
+                            icon-color: Theme.text-secondary;
+                        }
+                        reply-touch := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.reply-clicked(root.msg.msg-id, root.msg.sender + ": " + root.msg.text);
+                            }
+                        }
+                    }
+                }
+
+                // Cuerpo del mensaje legible
+                Text {
+                    text: root.msg.text;
+                    color: Theme.text-primary;
+                    font-size: root.font-px;
+                    font-weight: 400;
+                    wrap: word-wrap;
+                }
+
+                // Enlace URL clicable si existe
+                if root.msg.link-url != "": HorizontalLayout {
+                    padding-top: 4px;
+                    Rectangle {
+                        height: 26px;
+                        border-radius: Theme.radius-sm;
+                        background: url-touch.has-hover ? Theme.bg-hover : Theme.bg-surface-alt;
+                        border-width: 1px;
+                        border-color: Theme.border-subtle;
+                        HorizontalLayout {
+                            padding-left: 8px;
+                            padding-right: 10px;
+                            spacing: 6px;
+                            VerticalLayout {
+                                alignment: center;
+                                FluentIcon {
+                                    width: 14px;
+                                    height: 14px;
+                                    icon-name: "link";
+                                    icon-color: Theme.accent;
+                                }
+                            }
+                            Text {
+                                text: root.msg.link-url;
+                                color: Theme.accent;
+                                font-size: 12px;
+                                font-weight: 600;
+                                overflow: elide;
+                                max-width: 320px;
+                                vertical-alignment: center;
+                            }
+                        }
+                        url-touch := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.open-url-clicked(root.msg.link-url); }
+                        }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+            }
+        }
+
+        // Empuja a la izquierda los mensajes recibidos
+        if !root.msg.is-own: Rectangle { horizontal-stretch: 1; min-width: 48px; }
+    }
+}

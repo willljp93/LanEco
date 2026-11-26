@@ -302,8 +302,26 @@ fn system_chat(ui: &MainWindow, sender: &str, text: String) {
             text: text.into(),
             link_url: url.into(),
             is_system: true,
+            is_own: false,
         },
     );
+}
+
+fn ensure_channel_listed(ui: &MainWindow, channel: &str) {
+    if let Some(model) = ui
+        .get_channels()
+        .as_any()
+        .downcast_ref::<VecModel<slint::SharedString>>()
+    {
+        for i in 0..model.row_count() {
+            if let Some(existing) = model.row_data(i)
+                && existing.as_str() == channel
+            {
+                return;
+            }
+        }
+        model.push(channel.into());
+    }
 }
 
 fn upsert_transfer(ui: &MainWindow, item: TransferItem) {
@@ -476,13 +494,16 @@ fn run() -> Result<()> {
         main_window.set_show_firewall_banner(true);
     }
 
+    let channels_model = Rc::new(VecModel::from(vec![slint::SharedString::from("#Main")]));
     let peers_model = Rc::new(VecModel::<PeerItem>::default());
     let messages_model = Rc::new(VecModel::<ChatMessageItem>::default());
     let transfers_model = Rc::new(VecModel::<TransferItem>::default());
+    let local_short_init = identity.peer_id().short_hex();
 
     if let Ok(saved) = history.load_recent("channel", "#Main", 100) {
         for m in saved {
             let url = extract_first_url(&m.body);
+            let is_own = !m.is_system && m.sender_peer_id == local_short_init;
             messages_model.push(ChatMessageItem {
                 msg_id: 0,
                 sender: m.sender_nick.into(),
@@ -490,10 +511,12 @@ fn run() -> Result<()> {
                 text: m.body.into(),
                 link_url: url.into(),
                 is_system: m.is_system,
+                is_own,
             });
         }
     }
 
+    main_window.set_channels(ModelRc::from(channels_model));
     main_window.set_peers(ModelRc::from(peers_model));
     main_window.set_messages(ModelRc::from(messages_model));
     main_window.set_transfers(ModelRc::from(transfers_model));
@@ -927,6 +950,7 @@ fn run() -> Result<()> {
         let rt_h = rt.handle().clone();
         let ui_weak = main_window.as_weak();
         let hist = history.clone();
+        let local_short_join = identity.peer_id().short_hex();
         main_window.on_join_channel_clicked(move |raw_ch, raw_pass| {
             let trimmed = raw_ch.trim();
             if trimmed.is_empty() {
@@ -944,6 +968,7 @@ fn run() -> Result<()> {
             };
 
             if let Some(ui) = ui_weak.upgrade() {
+                ensure_channel_listed(&ui, &channel);
                 ui.set_active_channel(channel.clone().into());
                 if let Some(model) = ui
                     .get_messages()
@@ -955,6 +980,7 @@ fn run() -> Result<()> {
                 if let Ok(saved) = hist.load_recent("channel", &channel, 100) {
                     for m in saved {
                         let url = extract_first_url(&m.body);
+                        let is_own = !m.is_system && m.sender_peer_id == local_short_join;
                         push_chat_item(
                             &ui,
                             ChatMessageItem {
@@ -964,6 +990,7 @@ fn run() -> Result<()> {
                                 text: m.body.into(),
                                 link_url: url.into(),
                                 is_system: m.is_system,
+                                is_own,
                             },
                         );
                     }
@@ -1554,6 +1581,7 @@ fn run() -> Result<()> {
                                 text: final_text.clone().into(),
                                 link_url: url.into(),
                                 is_system: false,
+                                is_own: true,
                             },
                         );
                         let h = handle.clone();
@@ -1578,6 +1606,7 @@ fn run() -> Result<()> {
                             text: final_text.clone().into(),
                             link_url: url.into(),
                             is_system: false,
+                            is_own: true,
                         },
                     );
                     let _ = hist.insert_message(&StoredMessage {
@@ -1647,6 +1676,7 @@ fn run() -> Result<()> {
                                     text: text.clone().into(),
                                     link_url: url.into(),
                                     is_system: false,
+                                    is_own: true,
                                 },
                             );
                             let h = handle.clone();
@@ -1700,6 +1730,7 @@ fn run() -> Result<()> {
                         });
                     }
                     IrcCommand::Join { channel, password } => {
+                        ensure_channel_listed(&ui, &channel);
                         ui.set_private_target_id("".into());
                         ui.set_private_target_nick("".into());
                         ui.set_active_channel(channel.clone().into());
@@ -2204,6 +2235,7 @@ fn run() -> Result<()> {
                                     text: display_text.into(),
                                     link_url: url.into(),
                                     is_system: false,
+                                    is_own: false,
                                 },
                             );
                         }
@@ -2238,6 +2270,7 @@ fn run() -> Result<()> {
                                 text: display_text.into(),
                                 link_url: url.into(),
                                 is_system: false,
+                                is_own: false,
                             },
                         );
                     }
@@ -2309,6 +2342,8 @@ fn run() -> Result<()> {
                                 is_active: auto_accepted,
                             },
                         );
+                        ui.set_details_tab(1);
+                        ui.set_show_details_panel(true);
                     }
                     NetEvent::FileTransferProgress {
                         transfer_id,

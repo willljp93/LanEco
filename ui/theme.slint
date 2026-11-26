@@ -1,0 +1,215 @@
+import { Palette } from "std-widgets.slint";
+
+export struct PeerItem {
+    peer-id: string,
+    nickname: string,
+    addr: string,
+    trust: string,
+    status: string,
+    status-message: string,
+}
+
+export struct ChatMessageItem {
+    msg-id: int,
+    sender: string,
+    timestamp: string,
+    text: string,
+    link-url: string,
+    is-system: bool,
+    is-own: bool,
+}
+
+export struct TransferItem {
+    transfer-id: int,
+    title: string,
+    progress-percent: int,
+    status-text: string,
+    pending-decision: bool,
+    is-paused: bool,
+    is-active: bool,
+}
+
+export struct SettingsData {
+    nickname: string,
+    language-index: int,
+    launch-startup: bool,
+    start-minimized: bool,
+    close-to-tray: bool,
+    check-firewall: bool,
+    global-hotkey: string,
+    quic-port: string,
+    discovery-port: string,
+    enable-mdns: bool,
+    enable-multicast: bool,
+    multicast-group: string,
+    enable-broadcast: bool,
+    preferred-nic: string,
+    static-peers-csv: string,
+    peer-timeout-secs: string,
+    enable-toast: bool,
+    respect-dnd: bool,
+    allow-mass-popups: bool,
+    mute-all: bool,
+    nudge-cooldown-secs: string,
+    snd-public-enabled: bool,
+    snd-public-wav: string,
+    snd-private-enabled: bool,
+    snd-private-wav: string,
+    snd-file-enabled: bool,
+    snd-file-wav: string,
+    snd-presence-enabled: bool,
+    snd-presence-wav: string,
+    snd-nudge-enabled: bool,
+    snd-nudge-wav: string,
+    snd-mass-enabled: bool,
+    snd-mass-wav: string,
+    save-history: bool,
+    ephemeral-mode: bool,
+    send-typing: bool,
+    auto-away-minutes: string,
+    download-dir: string,
+    accept-policy-index: int,
+    auto-accept-max-mb: string,
+    bw-limit-kbps: string,
+    conflict-policy-index: int,
+    theme-index: int,
+    font-size: string,
+    show-timestamps: bool,
+    layout-index: int,
+}
+
+export global Theme {
+    out property <bool> is-dark: Palette.color-scheme == ColorScheme.dark;
+
+    // Paleta Windows 11 Fluent Design
+    out property <color> bg-base: is-dark ? #202020 : #F3F3F3;
+    out property <color> bg-sidebar: is-dark ? #252526 : #EAEAEA;
+    out property <color> bg-surface: is-dark ? #2D2D2D : #FFFFFF;
+    out property <color> bg-surface-alt: is-dark ? #323234 : #F9F9F9;
+    out property <color> bg-hover: is-dark ? #363638 : #E2E2E4;
+    out property <color> bg-selected: is-dark ? #3B3B3E : #DCE8F6;
+    out property <color> bg-input: is-dark ? #2B2B2D : #FFFFFF;
+    out property <color> border-subtle: is-dark ? #38383A : #DFDFDF;
+    out property <color> border-strong: is-dark ? #4A4A4E : #C7C7CC;
+
+    out property <color> text-primary: is-dark ? #F5F5F5 : #1A1A1A;
+    out property <color> text-secondary: is-dark ? #A6A6AD : #5E5E64;
+    out property <color> text-muted: is-dark ? #7A7A82 : #8A8A91;
+
+    // Acento nativo Windows (Azure Blue por defecto si Palette no define otro)
+    out property <color> accent: Palette.accent-background;
+    out property <color> accent-fg: Palette.accent-foreground;
+    out property <color> own-bubble-bg: is-dark ? #143652 : #E5F1FB;
+    out property <color> own-bubble-border: is-dark ? #1E4E75 : #B8D8F5;
+
+    // Estados semánticos
+    out property <color> status-online: #22C55E;
+    out property <color> status-away: #F59E0B;
+    out property <color> status-dnd: #EF4444;
+    out property <color> status-offline: #71717A;
+    out property <color> warning-bg: is-dark ? #3B2E16 : #FFF4CE;
+    out property <color> warning-border: is-dark ? #6B501B : #F59E0B;
+    out property <color> danger-bg: is-dark ? #421C1E : #FDE7E9;
+    out property <color> danger-fg: is-dark ? #FCA5A5 : #B91C1C;
+    out property <color> info-bg: is-dark ? #1B3044 : #EFF6FC;
+
+    // Espaciados y radios estándar Fluent
+    out property <length> radius-sm: 4px;
+    out property <length> radius-md: 6px;
+    out property <length> radius-lg: 8px;
+}
+
+export component FluentIcon inherits Path {
+    in property <string> icon-name: "info";
+    in property <color> icon-color: Theme.text-primary;
+    width: 18px;
+    height: 18px;
+    viewbox-x: 0;
+    viewbox-y: 0;
+    viewbox-width: 24;
+    viewbox-height: 24;
+    fill: root.icon-color;
+    commands:
+        root.icon-name == "user" ? "M12 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4zm0 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4z" :
+        root.icon-name == "hash" ? "M10 3L8.75 8H4v2h4.25l-1 4H3v2h3.75L5.5 21h2l1.25-5h4.5L12 21h2l1.25-5H20v-2h-4.25l1-4H21V8h-3.75L18.5 3h-2l-1.25 5h-4.5L12 3h-2zm.25 7h4.5l-1 4h-4.5l1-4z" :
+        root.icon-name == "plus" ? "M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z" :
+        root.icon-name == "send" ? "M2.01 21L23 12 2.01 3 2 10l15 2-15 2z" :
+        root.icon-name == "attach" ? "M16.5 6v11.5c0 2.21-1.79 4-4 4s-4-1.79-4-4V5c0-1.38 1.12-2.5 2.5-2.5s2.5 1.12 2.5 2.5v10.5c0 .55-.45 1-1 1s-1-.45-1-1V6H10v9.5c0 1.38 1.12 2.5 2.5 2.5s2.5-1.12 2.5-2.5V5c0-2.21-1.79-4-4-4S7 2.79 7 5v12.5c0 3.04 2.46 5.5 5.5 5.5s5.5-2.46 5.5-5.5V6h-1.5z" :
+        root.icon-name == "emoji" ? "M11.99 2C6.47 2 2 6.48 2 12s4.47 10 9.99 10C17.52 22 22 17.52 22 12S17.52 2 11.99 2zM12 20c-4.42 0-8-3.58-8-8s3.58-8 8-8 8 3.58 8 8-3.58 8-8 8zm3.5-9c.83 0 1.5-.67 1.5-1.5S16.33 8 15.5 8 14 8.67 14 9.5s.67 1.5 1.5 1.5zm-7 0c.83 0 1.5-.67 1.5-1.5S9.33 8 8.5 8 7 8.67 7 9.5 7.67 11 8.5 11zm3.5 6.5c2.33 0 4.31-1.46 5.11-3.5H6.89c.8 2.04 2.78 3.5 5.11 3.5z" :
+        root.icon-name == "settings" ? "M19.14 12.94c.04-.31.06-.63.06-.94 0-.31-.02-.63-.06-.94l2.03-1.58c.18-.14.23-.41.12-.61l-1.92-3.32c-.12-.22-.37-.29-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54c-.04-.24-.24-.41-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.04.31-.06.63-.06.94s.02.63.06.94l-2.03 1.58c-.18.14-.23.41-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z" :
+        root.icon-name == "refresh" ? "M17.65 6.35C16.2 4.9 14.21 4 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08c-.82 2.33-3.04 4-5.65 4-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z" :
+        root.icon-name == "bell" ? "M12 22c1.1 0 2-.9 2-2h-4c0 1.1.89 2 2 2zm6-6v-5c0-3.07-1.64-5.64-4.5-6.32V4c0-.83-.67-1.5-1.5-1.5s-1.5.67-1.5 1.5v.68C7.63 5.36 6 7.92 6 11v5l-2 2v1h16v-1l-2-2z" :
+        root.icon-name == "megaphone" ? "M18 11v2h4v-2h-4zm-2 6.61c.96.71 2.21 1.65 3.2 2.39.4-.53.8-1.07 1.2-1.6-.99-.74-2.24-1.68-3.2-2.4-.4.54-.8 1.08-1.2 1.61zM20.4 5.6c-.4-.53-.8-1.07-1.2-1.6-.99.74-2.24 1.68-3.2 2.4.4.53.8 1.07 1.2 1.6.96-.72 2.21-1.65 3.2-2.4zM4 9c-1.1 0-2 .9-2 2v2c0 1.1.9 2 2 2h1v4h2v-4h1l5 3V6L8 9H4zm11.5 3c0-1.33-.58-2.53-1.5-3.35v6.69c.92-.81 1.5-2.01 1.5-3.34z" :
+        root.icon-name == "panel" ? "M19 3H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm-5 16H5V5h9v14zm5 0h-3V5h3v14z" :
+        root.icon-name == "shield" ? "M12 1L3 5v6c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V5l-9-4zm-1 14l-3.5-3.5 1.41-1.41L11 12.17l4.59-4.58L17 9l-6 6z" :
+        root.icon-name == "block" ? "M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zM4 12c0-4.42 3.58-8 8-8 1.85 0 3.55.63 4.9 1.69L5.69 16.9C4.63 15.55 4 13.85 4 12zm8 8c-1.85 0-3.55-.63-4.9-1.69L18.31 7.1C19.37 8.45 20 10.15 20 12c0 4.42-3.58 8-8 8z" :
+        root.icon-name == "chat" ? "M20 2H4c-1.1 0-2 .9-2 2v18l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm0 14H5.17L4 17.17V4h16v12z" :
+        root.icon-name == "close" ? "M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z" :
+        root.icon-name == "folder" ? "M10 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z" :
+        root.icon-name == "file" ? "M14 2H6c-1.1 0-1.99.9-1.99 2L4 20c0 1.1.89 2 1.99 2H18c1.1 0 2-.9 2-2V8l-6-6zm2 16H8v-2h8v2zm0-4H8v-2h8v2zm-3-5V3.5L18.5 9H13z" :
+        root.icon-name == "image" ? "M21 19V5c0-1.1-.9-2-2-2H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2zM8.5 13.5l2.5 3.01L14.5 12l4.5 6H5l3.5-4.5z" :
+        root.icon-name == "link" ? "M3.9 12c0-1.71 1.39-3.1 3.1-3.1h4V7H7c-2.76 0-5 2.24-5 5s2.24 5 5 5h4v-1.9H7c-1.71 0-3.1-1.39-3.1-3.1zM8 13h8v-2H8v2zm9-6h-4v1.9h4c1.71 0 3.1 1.39 3.1 3.1s-1.39 3.1-3.1 3.1h-4V17h4c2.76 0 5-2.24 5-5s-2.24-5-5-5z" :
+        root.icon-name == "copy" ? "M16 1H4c-1.1 0-2 .9-2 2v14h2V3h12V1zm3 4H8c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h11c1.1 0 2-.9 2-2V7c0-1.1-.9-2-2-2zm0 16H8V7h11v14z" :
+        root.icon-name == "reply" ? "M10 9V5l-7 7 7 7v-4.1c5 0 8.5 1.6 11 5.1-1-5-4-10-11-11z" :
+        root.icon-name == "dots" ? "M12 8c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm0 2c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0 6c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2z" :
+        root.icon-name == "transfer" ? "M6.99 11L3 15l3.99 4v-3H14v-2H6.99v-3zM21 9l-3.99-4v3H10v2h7.01v3L21 9z" :
+        root.icon-name == "arrow-left" ? "M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z" :
+        "M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-6h2v6zm0-8h-2V7h2v2z";
+}
+
+export component IconButton inherits Rectangle {
+    in property <string> icon-name: "info";
+    in property <bool> active: false;
+    in property <bool> primary: false;
+    in property <bool> enabled: true;
+    in property <string> badge-text: "";
+    in property <length> icon-size: 18px;
+    callback clicked();
+
+    width: 34px;
+    height: 34px;
+    border-radius: Theme.radius-md;
+    background: !root.enabled ? transparent :
+        root.primary ? Theme.accent :
+        touch.pressed ? Theme.bg-selected :
+        touch.has-hover ? Theme.bg-hover :
+        root.active ? Theme.bg-selected : transparent;
+    border-width: root.active && !root.primary ? 1px : 0px;
+    border-color: Theme.border-strong;
+    opacity: root.enabled ? 1.0 : 0.4;
+
+    animate background { duration: 120ms; }
+
+    FluentIcon {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: root.icon-size;
+        height: root.icon-size;
+        icon-name: root.icon-name;
+        icon-color: root.primary ? Theme.accent-fg :
+            root.active ? Theme.accent : Theme.text-primary;
+    }
+
+    if root.badge-text != "": Rectangle {
+        x: parent.width - self.width - 2px;
+        y: 2px;
+        min-width: 15px;
+        height: 15px;
+        border-radius: 7.5px;
+        background: Theme.accent;
+        Text {
+            text: root.badge-text;
+            color: Theme.accent-fg;
+            font-size: 9px;
+            font-weight: 700;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+}

@@ -1,0 +1,500 @@
+import { ScrollView, Button } from "std-widgets.slint";
+import { PeerItem, TransferItem, Theme, FluentIcon, IconButton } from "./theme.slint";
+
+export component TransferPanel inherits Rectangle {
+    in property <bool> is-open: true;
+    in-out property <int> active-tab: 0; // 0 = Detalles, 1 = Transferencias
+    in property <[TransferItem]> transfers: [];
+    in property <[PeerItem]> peers: [];
+    in property <string> selected-peer-id: "";
+    in property <string> private-target-id: "";
+    in property <string> nickname: "Usuario";
+    in property <string> local-peer-short: "";
+    in property <int> quic-port: 45555;
+    in property <string> active-profile: "default";
+
+    callback close-requested();
+    callback toggle-private(string, string);
+    callback pin-peer-clicked(string);
+    callback block-peer-clicked(string);
+    callback copy-peer-id-clicked();
+    callback transfer-accept(int);
+    callback transfer-reject(int);
+    callback transfer-toggle-pause(int);
+    callback transfer-cancel(int);
+
+    clip: true;
+    background: Theme.bg-sidebar;
+    border-width: root.is-open ? 1px : 0px;
+    border-color: Theme.border-subtle;
+
+    states [
+        open when root.is-open : {
+            width: 300px;
+            opacity: 1.0;
+        }
+        closed when !root.is-open : {
+            width: 0px;
+            opacity: 0.0;
+        }
+    ]
+
+    animate width, opacity {
+        duration: 160ms;
+        easing: ease-out;
+    }
+
+    if root.width > 40px: VerticalLayout {
+        width: 300px;
+        height: 100%;
+        padding: 12px;
+        spacing: 12px;
+
+        // Cabecera con pestañas segmentadas Fluent
+        HorizontalLayout {
+            spacing: 8px;
+
+            Rectangle {
+                horizontal-stretch: 1;
+                height: 34px;
+                border-radius: Theme.radius-md;
+                background: Theme.bg-base;
+                border-width: 1px;
+                border-color: Theme.border-subtle;
+
+                HorizontalLayout {
+                    padding: 3px;
+                    spacing: 3px;
+
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        border-radius: Theme.radius-sm;
+                        background: root.active-tab == 0 ? Theme.bg-surface : transparent;
+                        Text {
+                            text: "Detalles";
+                            color: root.active-tab == 0 ? Theme.text-primary : Theme.text-secondary;
+                            font-size: 12px;
+                            font-weight: root.active-tab == 0 ? 600 : 500;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.active-tab = 0; }
+                        }
+                    }
+
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        border-radius: Theme.radius-sm;
+                        background: root.active-tab == 1 ? Theme.bg-surface : transparent;
+                        Text {
+                            text: "Transferencias (" + root.transfers.length + ")";
+                            color: root.active-tab == 1 ? Theme.text-primary : Theme.text-secondary;
+                            font-size: 12px;
+                            font-weight: root.active-tab == 1 ? 600 : 500;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.active-tab = 1; }
+                        }
+                    }
+                }
+            }
+
+            IconButton {
+                icon-name: "close";
+                icon-size: 16px;
+                clicked => { root.close-requested(); }
+            }
+        }
+
+        // Pestaña 0: Detalles del usuario seleccionado + nodo local
+        if root.active-tab == 0: detail-scroll := ScrollView {
+            vertical-stretch: 1;
+
+            VerticalLayout {
+                width: detail-scroll.visible-width;
+                spacing: 12px;
+                alignment: start;
+
+                if root.selected-peer-id == "": Rectangle {
+                    border-radius: Theme.radius-lg;
+                    background: Theme.bg-surface;
+                    border-width: 1px;
+                    border-color: Theme.border-subtle;
+                    VerticalLayout {
+                        padding: 16px;
+                        spacing: 8px;
+                        HorizontalLayout {
+                            alignment: center;
+                            FluentIcon {
+                                width: 28px;
+                                height: 28px;
+                                icon-name: "user";
+                                icon-color: Theme.text-muted;
+                            }
+                        }
+                        Text {
+                            text: "Selecciona un usuario";
+                            color: Theme.text-primary;
+                            font-size: 13px;
+                            font-weight: 600;
+                            horizontal-alignment: center;
+                        }
+                        Text {
+                            text: "Haz clic en cualquier contacto de la red para ver su IP, PeerId, estado de confianza TOFU y acciones rápidas.";
+                            color: Theme.text-secondary;
+                            font-size: 12px;
+                            wrap: word-wrap;
+                            horizontal-alignment: center;
+                        }
+                    }
+                }
+
+                for peer in root.peers: VerticalLayout {
+                    if peer.peer-id == root.selected-peer-id: VerticalLayout {
+                        spacing: 12px;
+
+                        // Tarjeta de perfil del par
+                        Rectangle {
+                            border-radius: Theme.radius-lg;
+                            background: Theme.bg-surface;
+                            border-width: 1px;
+                            border-color: Theme.border-subtle;
+
+                            VerticalLayout {
+                                padding: 14px;
+                                spacing: 12px;
+
+                                HorizontalLayout {
+                                    spacing: 12px;
+                                    Rectangle {
+                                        width: 44px;
+                                        height: 44px;
+                                        border-radius: 22px;
+                                        background: Theme.bg-selected;
+                                        border-width: 1px;
+                                        border-color: Theme.border-strong;
+
+                                        FluentIcon {
+                                            x: (parent.width - self.width) / 2;
+                                            y: (parent.height - self.height) / 2;
+                                            width: 22px;
+                                            height: 22px;
+                                            icon-name: "user";
+                                            icon-color: Theme.accent;
+                                        }
+
+                                        Rectangle {
+                                            x: 31px;
+                                            y: 31px;
+                                            width: 12px;
+                                            height: 12px;
+                                            border-radius: 6px;
+                                            border-width: 2px;
+                                            border-color: Theme.bg-surface;
+                                            background:
+                                                peer.status == "Disponible" ? Theme.status-online :
+                                                peer.status == "Ausente" ? Theme.status-away :
+                                                peer.status == "Ocupado" ? Theme.status-dnd :
+                                                Theme.status-offline;
+                                        }
+                                    }
+
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        alignment: center;
+                                        spacing: 2px;
+                                        Text {
+                                            text: peer.nickname;
+                                            color: Theme.text-primary;
+                                            font-size: 15px;
+                                            font-weight: 700;
+                                            overflow: elide;
+                                        }
+                                        Text {
+                                            text: peer.status + (peer.status-message != "" ? " · " + peer.status-message : "");
+                                            color: Theme.text-secondary;
+                                            font-size: 12px;
+                                            wrap: word-wrap;
+                                        }
+                                    }
+                                }
+
+                                // Metadata técnica ordenada
+                                Rectangle {
+                                    border-radius: Theme.radius-md;
+                                    background: Theme.bg-base;
+                                    border-width: 1px;
+                                    border-color: Theme.border-subtle;
+
+                                    VerticalLayout {
+                                        padding: 10px;
+                                        spacing: 6px;
+                                        Text {
+                                            text: "Peer ID (Huella)";
+                                            color: Theme.text-muted;
+                                            font-size: 11px;
+                                            font-weight: 600;
+                                        }
+                                        Text {
+                                            text: peer.peer-id;
+                                            color: Theme.text-primary;
+                                            font-size: 12px;
+                                            wrap: word-wrap;
+                                        }
+                                        Rectangle { height: 1px; background: Theme.border-subtle; }
+                                        Text {
+                                            text: "Dirección Red / QUIC";
+                                            color: Theme.text-muted;
+                                            font-size: 11px;
+                                            font-weight: 600;
+                                        }
+                                        Text {
+                                            text: peer.addr;
+                                            color: Theme.text-primary;
+                                            font-size: 12px;
+                                            wrap: word-wrap;
+                                        }
+                                        Rectangle { height: 1px; background: Theme.border-subtle; }
+                                        Text {
+                                            text: "Confianza";
+                                            color: Theme.text-muted;
+                                            font-size: 11px;
+                                            font-weight: 600;
+                                        }
+                                        Text {
+                                            text: peer.trust;
+                                            color: peer.trust == "Verificado (TOFU)" ? Theme.status-online : Theme.text-primary;
+                                            font-size: 12px;
+                                            font-weight: 600;
+                                        }
+                                    }
+                                }
+
+                                // Acciones contextuales del par
+                                VerticalLayout {
+                                    spacing: 6px;
+                                    Button {
+                                        text: root.private-target-id == peer.peer-id ? "Cerrar chat privado" : "Abrir chat privado";
+                                        primary: root.private-target-id != peer.peer-id;
+                                        clicked => { root.toggle-private(peer.peer-id, peer.nickname); }
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 6px;
+                                        Button {
+                                            horizontal-stretch: 1;
+                                            text: "Fijar TOFU";
+                                            clicked => { root.pin-peer-clicked(peer.peer-id); }
+                                        }
+                                        Button {
+                                            horizontal-stretch: 1;
+                                            text: "Bloquear";
+                                            clicked => { root.block-peer-clicked(peer.peer-id); }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Tarjeta de Identidad del Nodo Local
+                Rectangle {
+                    border-radius: Theme.radius-lg;
+                    background: Theme.bg-surface;
+                    border-width: 1px;
+                    border-color: Theme.border-subtle;
+
+                    VerticalLayout {
+                        padding: 12px;
+                        spacing: 8px;
+
+                        HorizontalLayout {
+                            spacing: 6px;
+                            VerticalLayout {
+                                alignment: center;
+                                FluentIcon {
+                                    width: 15px;
+                                    height: 15px;
+                                    icon-name: "shield";
+                                    icon-color: Theme.accent;
+                                }
+                            }
+                            Text {
+                                text: "Tu nodo local (" + root.nickname + ")";
+                                color: Theme.text-primary;
+                                font-size: 12px;
+                                font-weight: 700;
+                                horizontal-stretch: 1;
+                                overflow: elide;
+                                vertical-alignment: center;
+                            }
+                            IconButton {
+                                width: 26px;
+                                height: 26px;
+                                icon-size: 14px;
+                                icon-name: "copy";
+                                clicked => { root.copy-peer-id-clicked(); }
+                            }
+                        }
+
+                        Text {
+                            text: "Perfil: " + root.active-profile + " · Puerto QUIC: " + root.quic-port;
+                            color: Theme.text-secondary;
+                            font-size: 12px;
+                            wrap: word-wrap;
+                        }
+                        Text {
+                            text: "PeerId: " + root.local-peer-short;
+                            color: Theme.text-muted;
+                            font-size: 11px;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+            }
+        }
+
+        // Pestaña 1: Lista de Transferencias
+        if root.active-tab == 1: transfer-scroll := ScrollView {
+            vertical-stretch: 1;
+
+            VerticalLayout {
+                width: transfer-scroll.visible-width;
+                spacing: 8px;
+                alignment: start;
+
+                if root.transfers.length == 0: Rectangle {
+                    border-radius: Theme.radius-lg;
+                    background: Theme.bg-surface;
+                    border-width: 1px;
+                    border-color: Theme.border-subtle;
+
+                    VerticalLayout {
+                        padding: 18px;
+                        spacing: 8px;
+                        HorizontalLayout {
+                            alignment: center;
+                            FluentIcon {
+                                width: 28px;
+                                height: 28px;
+                                icon-name: "transfer";
+                                icon-color: Theme.text-muted;
+                            }
+                        }
+                        Text {
+                            text: "Sin transferencias";
+                            color: Theme.text-primary;
+                            font-size: 13px;
+                            font-weight: 600;
+                            horizontal-alignment: center;
+                        }
+                        Text {
+                            text: "Arrastra archivos sobre la ventana o usa el botón de clip en el chat para enviar archivos o carpetas.";
+                            color: Theme.text-secondary;
+                            font-size: 12px;
+                            wrap: word-wrap;
+                            horizontal-alignment: center;
+                        }
+                    }
+                }
+
+                for tr in root.transfers: Rectangle {
+                    border-radius: Theme.radius-lg;
+                    background: Theme.bg-surface;
+                    border-width: 1px;
+                    border-color: tr.pending-decision ? Theme.accent : Theme.border-subtle;
+
+                    VerticalLayout {
+                        padding: 12px;
+                        spacing: 8px;
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            VerticalLayout {
+                                alignment: start;
+                                padding-top: 2px;
+                                FluentIcon {
+                                    width: 16px;
+                                    height: 16px;
+                                    icon-name: "file";
+                                    icon-color: Theme.accent;
+                                }
+                            }
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 2px;
+                                Text {
+                                    text: tr.title;
+                                    color: Theme.text-primary;
+                                    font-size: 13px;
+                                    font-weight: 600;
+                                    wrap: word-wrap;
+                                }
+                                Text {
+                                    text: tr.status-text;
+                                    color: Theme.text-secondary;
+                                    font-size: 11px;
+                                    wrap: word-wrap;
+                                }
+                            }
+                            Text {
+                                text: tr.progress-percent + "%";
+                                color: Theme.text-primary;
+                                font-size: 12px;
+                                font-weight: 700;
+                            }
+                        }
+
+                        // Barra de progreso Fluent
+                        Rectangle {
+                            height: 6px;
+                            border-radius: 3px;
+                            background: Theme.bg-base;
+                            clip: true;
+
+                            Rectangle {
+                                x: 0px;
+                                y: 0px;
+                                height: parent.height;
+                                width: parent.width * Math.max(0, Math.min(100, tr.progress-percent)) / 100;
+                                border-radius: 3px;
+                                background: tr.is-paused ? Theme.status-away : Theme.accent;
+                                animate width { duration: 140ms; }
+                            }
+                        }
+
+                        if tr.pending-decision || tr.is-active: HorizontalLayout {
+                            spacing: 6px;
+                            if tr.pending-decision: Button {
+                                horizontal-stretch: 1;
+                                text: "Aceptar";
+                                primary: true;
+                                clicked => { root.transfer-accept(tr.transfer-id); }
+                            }
+                            if tr.pending-decision: Button {
+                                horizontal-stretch: 1;
+                                text: "Rechazar";
+                                clicked => { root.transfer-reject(tr.transfer-id); }
+                            }
+                            if tr.is-active: Button {
+                                horizontal-stretch: 1;
+                                text: tr.is-paused ? "Reanudar" : "Pausar";
+                                clicked => { root.transfer-toggle-pause(tr.transfer-id); }
+                            }
+                            if tr.is-active: Button {
+                                horizontal-stretch: 1;
+                                text: "Cancelar";
+                                clicked => { root.transfer-cancel(tr.transfer-id); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

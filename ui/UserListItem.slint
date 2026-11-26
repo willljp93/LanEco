@@ -1,0 +1,143 @@
+import { PeerItem, Theme, FluentIcon } from "./theme.slint";
+
+export component UserListItem inherits Rectangle {
+    in property <PeerItem> peer;
+    in property <bool> is-selected: false;
+    in property <bool> is-dm-active: false;
+    callback clicked();
+    callback context-requested(string, string);
+
+    height: 52px;
+    border-radius: Theme.radius-md;
+    background: root.is-dm-active ? Theme.own-bubble-bg :
+        root.is-selected ? Theme.bg-selected :
+        row-touch.has-hover ? Theme.bg-hover : transparent;
+    border-width: (root.is-selected || root.is-dm-active) ? 1px : 0px;
+    border-color: root.is-dm-active ? Theme.accent : Theme.border-subtle;
+
+    animate background { duration: 110ms; }
+
+    row-touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.up && event.button == PointerEventButton.right) {
+                root.context-requested(root.peer.peer-id, root.peer.nickname);
+            }
+        }
+    }
+
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 6px;
+        padding-top: 6px;
+        padding-bottom: 6px;
+        spacing: 10px;
+
+        // Avatar circular + punto de estado
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 34px;
+                height: 34px;
+
+                Rectangle {
+                    width: 34px;
+                    height: 34px;
+                    border-radius: 17px;
+                    background: root.is-dm-active ? Theme.accent : Theme.bg-surface;
+                    border-width: 1px;
+                    border-color: Theme.border-strong;
+
+                    FluentIcon {
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        width: 18px;
+                        height: 18px;
+                        icon-name: "user";
+                        icon-color: root.is-dm-active ? Theme.accent-fg : Theme.text-secondary;
+                    }
+                }
+
+                // Indicador visual de estado (Verde/Amarillo/Rojo/Gris)
+                Rectangle {
+                    x: 23px;
+                    y: 23px;
+                    width: 11px;
+                    height: 11px;
+                    border-radius: 5.5px;
+                    border-width: 2px;
+                    border-color: Theme.bg-sidebar;
+                    background:
+                        root.peer.status == "Disponible" ? Theme.status-online :
+                        root.peer.status == "Ausente" ? Theme.status-away :
+                        root.peer.status == "Ocupado" ? Theme.status-dnd :
+                        Theme.status-offline;
+                }
+            }
+        }
+
+        // Nombre + subestado (sin metadata técnica ruidosa)
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+
+            HorizontalLayout {
+                spacing: 4px;
+                Text {
+                    text: root.peer.nickname;
+                    color: Theme.text-primary;
+                    font-size: 13px;
+                    font-weight: 600;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                    vertical-alignment: center;
+                }
+                if root.peer.trust == "Verificado (TOFU)": VerticalLayout {
+                    alignment: center;
+                    FluentIcon {
+                        width: 13px;
+                        height: 13px;
+                        icon-name: "shield";
+                        icon-color: Theme.status-online;
+                    }
+                }
+            }
+
+            Text {
+                text: root.peer.status-message != "" ? root.peer.status-message : root.peer.status;
+                color: Theme.text-secondary;
+                font-size: 11px;
+                overflow: elide;
+            }
+        }
+
+        // Botón discreto contextual al pasar el cursor o seleccionar
+        if row-touch.has-hover || root.is-selected || menu-touch.has-hover: VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 26px;
+                height: 26px;
+                border-radius: Theme.radius-sm;
+                background: menu-touch.has-hover ? Theme.bg-surface : transparent;
+
+                FluentIcon {
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    width: 15px;
+                    height: 15px;
+                    icon-name: "dots";
+                    icon-color: Theme.text-secondary;
+                }
+
+                menu-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        root.context-requested(root.peer.peer-id, root.peer.nickname);
+                    }
+                }
+            }
+        }
+    }
+}
