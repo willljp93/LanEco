@@ -306,6 +306,7 @@ pub async fn write_verified_part_chunk(
 
     let mut file = tokio::fs::OpenOptions::new()
         .create(true)
+        .truncate(false)
         .write(true)
         .read(true)
         .open(part_path)

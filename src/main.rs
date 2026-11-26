@@ -2210,7 +2210,7 @@ fn run() -> Result<()> {
                     }
                     NetEvent::PrivateMessage {
                         msg_id,
-                        from_peer: _,
+                        from_peer,
                         from_nick,
                         text,
                         reply_to_msg_id,
@@ -2223,11 +2223,13 @@ fn run() -> Result<()> {
                             text
                         };
                         let url = extract_first_url(&display_text);
+                        let sender_label =
+                            format!("[Privado] {from_nick} ({})", from_peer.short_hex());
                         push_chat_item(
                             &ui,
                             ChatMessageItem {
                                 msg_id: msg_id as i32,
-                                sender: format!("[Privado] {from_nick}").into(),
+                                sender: sender_label.into(),
                                 timestamp: if show_ts {
                                     format_hms_from_ms(timestamp_unix_ms).into()
                                 } else {
@@ -2315,11 +2317,11 @@ fn run() -> Result<()> {
                         total_bytes,
                         outbound,
                     } => {
-                        let pct = if total_bytes == 0 {
-                            100
-                        } else {
-                            ((bytes_transferred.saturating_mul(100)) / total_bytes).min(100) as i32
-                        };
+                        let pct = bytes_transferred
+                            .saturating_mul(100)
+                            .checked_div(total_bytes)
+                            .unwrap_or(100)
+                            .min(100) as i32;
                         upsert_transfer(
                             &ui,
                             TransferItem {
