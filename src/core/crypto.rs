@@ -33,8 +33,8 @@ impl NodeIdentity {
     pub fn load_or_generate(profile_dir: &Path) -> Result<Self> {
         let key_path = profile_dir.join("identity.key");
         let signing_key = if key_path.exists() {
-            let bytes = fs::read(&key_path)
-                .with_context(|| format!("No se pudo leer {:?}", key_path))?;
+            let bytes =
+                fs::read(&key_path).with_context(|| format!("No se pudo leer {:?}", key_path))?;
             if bytes.len() != 32 {
                 return Err(anyhow!(
                     "Archivo de identidad corrupto {:?} (longitud {}, esperada 32)",
@@ -150,11 +150,7 @@ pub fn evaluate_peer_trust(
     }
 
     let pubkey_hex = bytes_to_hex(pubkey);
-    if let Some(entry) = privacy
-        .trusted_peers
-        .iter()
-        .find(|t| t.peer_id == peer_hex)
-    {
+    if let Some(entry) = privacy.trusted_peers.iter().find(|t| t.peer_id == peer_hex) {
         if entry.public_key_hex.eq_ignore_ascii_case(&pubkey_hex) {
             TofuDecision::VerifiedPinned
         } else {
@@ -353,13 +349,8 @@ mod tests {
         let fake_cert_hash = [0xAB; 32];
         let sig = id.sign_tls_binding(&fake_cert_hash);
 
-        verify_tls_binding(
-            id.peer_id(),
-            &id.public_key_bytes(),
-            &fake_cert_hash,
-            &sig,
-        )
-        .expect("firma válida debe verificarse");
+        verify_tls_binding(id.peer_id(), &id.public_key_bytes(), &fake_cert_hash, &sig)
+            .expect("firma válida debe verificarse");
 
         let wrong_hash = [0xCD; 32];
         assert!(

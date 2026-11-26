@@ -113,7 +113,9 @@ pub fn sanitize_relative_path(raw: &str) -> Result<PathBuf> {
             .iter()
             .any(|r| r.eq_ignore_ascii_case(stem))
         {
-            return Err(anyhow!("Nombre reservado de Windows rechazado: '{segment}'"));
+            return Err(anyhow!(
+                "Nombre reservado de Windows rechazado: '{segment}'"
+            ));
         }
 
         clean.push(segment);
@@ -168,7 +170,10 @@ pub fn resolve_safe_destination(
                     return Ok(Some(next));
                 }
             }
-            Err(anyhow!("Demasiados archivos duplicados para {:?}", candidate))
+            Err(anyhow!(
+                "Demasiados archivos duplicados para {:?}",
+                candidate
+            ))
         }
     }
 }
@@ -329,7 +334,10 @@ mod tests {
         assert!(sanitize_relative_path("trailing_dot.").is_err());
 
         let ok = sanitize_relative_path("proyecto/docs/manual.pdf").expect("ruta válida");
-        assert_eq!(ok, PathBuf::from("proyecto").join("docs").join("manual.pdf"));
+        assert_eq!(
+            ok,
+            PathBuf::from("proyecto").join("docs").join("manual.pdf")
+        );
     }
 
     #[tokio::test]

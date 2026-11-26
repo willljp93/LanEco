@@ -192,8 +192,7 @@ fn to_settings_data(cfg: &AppConfig, downloads_fallback: &std::path::Path) -> Se
         snd_nudge_enabled: cfg.notifications.sounds.nudge.enabled,
         snd_nudge_wav: path_to_string(&cfg.notifications.sounds.nudge.custom_wav_path).into(),
         snd_mass_enabled: cfg.notifications.sounds.mass_message.enabled,
-        snd_mass_wav: path_to_string(&cfg.notifications.sounds.mass_message.custom_wav_path)
-            .into(),
+        snd_mass_wav: path_to_string(&cfg.notifications.sounds.mass_message.custom_wav_path).into(),
         save_history: cfg.privacy.save_history,
         ephemeral_mode: cfg.privacy.ephemeral_mode,
         send_typing: cfg.privacy.send_typing_indicator,
@@ -490,8 +489,9 @@ fn run() -> Result<()> {
     let peer_directory: Arc<Mutex<HashMap<String, PeerDirEntry>>> =
         Arc::new(Mutex::new(HashMap::new()));
     let current_status = Arc::new(Mutex::new(PresenceStatus::Available));
-    let is_window_visible =
-        Arc::new(AtomicBool::new(!(args.minimized || config.general.start_minimized)));
+    let is_window_visible = Arc::new(AtomicBool::new(
+        !(args.minimized || config.general.start_minimized),
+    ));
     let unread_count = Arc::new(AtomicUsize::new(0));
     let last_outbound_nudge = Arc::new(Mutex::new(None::<Instant>));
     let last_typing_sent = Arc::new(Mutex::new(None::<Instant>));
@@ -870,9 +870,7 @@ fn run() -> Result<()> {
                 return;
             }
             let is_typing = !val.is_empty();
-            if is_typing
-                && let Ok(mut guard) = last_t.lock()
-            {
+            if is_typing && let Ok(mut guard) = last_t.lock() {
                 let now = Instant::now();
                 if let Some(prev) = *guard
                     && now.duration_since(prev) < Duration::from_secs(2)
@@ -892,7 +890,10 @@ fn run() -> Result<()> {
                     .and_then(|g| g.get(&priv_id).map(|e| e.peer_id));
                 (tp, ChatScope::Private)
             } else {
-                (None, ChatScope::Channel(ui.get_active_channel().to_string()))
+                (
+                    None,
+                    ChatScope::Channel(ui.get_active_channel().to_string()),
+                )
             };
             let hc = h.clone();
             rt_h.spawn(async move {
@@ -1391,7 +1392,10 @@ fn run() -> Result<()> {
                 system_chat(
                     &ui,
                     "Seguridad",
-                    format!("Par {} ({short_id}) agregado a la lista de bloqueados.", entry.nickname),
+                    format!(
+                        "Par {} ({short_id}) agregado a la lista de bloqueados.",
+                        entry.nickname
+                    ),
                 );
             }
         });
@@ -2089,10 +2093,8 @@ fn run() -> Result<()> {
                         );
                     }
                     NetEvent::PeerConnected(peer) => {
-                        if let Some(model) = ui
-                            .get_peers()
-                            .as_any()
-                            .downcast_ref::<VecModel<PeerItem>>()
+                        if let Some(model) =
+                            ui.get_peers().as_any().downcast_ref::<VecModel<PeerItem>>()
                         {
                             model.push(PeerItem {
                                 peer_id: peer.peer_id.short_hex().into(),
@@ -2110,10 +2112,8 @@ fn run() -> Result<()> {
                         );
                     }
                     NetEvent::PeerUpdated(peer) => {
-                        if let Some(model) = ui
-                            .get_peers()
-                            .as_any()
-                            .downcast_ref::<VecModel<PeerItem>>()
+                        if let Some(model) =
+                            ui.get_peers().as_any().downcast_ref::<VecModel<PeerItem>>()
                         {
                             let short = peer.peer_id.short_hex();
                             for i in 0..model.row_count() {
@@ -2137,10 +2137,8 @@ fn run() -> Result<()> {
                         }
                     }
                     NetEvent::PeerDisconnected { peer_id, reason } => {
-                        if let Some(model) = ui
-                            .get_peers()
-                            .as_any()
-                            .downcast_ref::<VecModel<PeerItem>>()
+                        if let Some(model) =
+                            ui.get_peers().as_any().downcast_ref::<VecModel<PeerItem>>()
                         {
                             let short = peer_id.short_hex();
                             for i in 0..model.row_count() {

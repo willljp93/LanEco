@@ -411,7 +411,8 @@ impl P2pEngine {
             let udp_state = state.clone();
             let udp_endpoint = endpoint.clone();
             tokio::spawn(async move {
-                if let Err(err) = run_udp_discovery(udp_state.clone(), udp_endpoint, beacon_rx).await
+                if let Err(err) =
+                    run_udp_discovery(udp_state.clone(), udp_endpoint, beacon_rx).await
                 {
                     warn!(error = %err, "Descubrimiento UDP detenido");
                     udp_state
@@ -947,12 +948,19 @@ async fn handle_inbound_file_stream(
                     let pending = inbound
                         .get(&chunk.transfer_id)
                         .filter(|p| p.peer_id == peer_id)
-                        .ok_or_else(|| anyhow!("Transferencia no autorizada {}", chunk.transfer_id))?;
+                        .ok_or_else(|| {
+                            anyhow!("Transferencia no autorizada {}", chunk.transfer_id)
+                        })?;
                     offer_opt = Some(pending.offer.clone());
                 }
 
                 let transfer_id = active_transfer_id.unwrap_or(chunk.transfer_id);
-                if let Some(ctrl) = state.transfer_controls.read().await.get(&transfer_id).cloned()
+                if let Some(ctrl) = state
+                    .transfer_controls
+                    .read()
+                    .await
+                    .get(&transfer_id)
+                    .cloned()
                     && ctrl.is_cancelled()
                 {
                     return Err(anyhow!("Transferencia cancelada localmente"));
@@ -1762,7 +1770,10 @@ fn start_mdns_discovery(state: Arc<SharedState>, endpoint: Endpoint) -> Option<S
     };
 
     let proto_str = PROTOCOL_VERSION.to_string();
-    let props = [("peer_id", peer_hex.as_str()), ("proto", proto_str.as_str())];
+    let props = [
+        ("peer_id", peer_hex.as_str()),
+        ("proto", proto_str.as_str()),
+    ];
 
     if let Ok(mut svc) = ServiceInfo::new(
         MDNS_SERVICE_TYPE,

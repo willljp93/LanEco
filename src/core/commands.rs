@@ -65,9 +65,7 @@ pub fn parse_chat_input(raw: &str) -> ParsedInput {
             let target = args.next().unwrap_or("").trim();
             let text = args.next().map(str::trim).unwrap_or("");
             if target.is_empty() || text.is_empty() {
-                ParsedInput::InvalidCommand(
-                    "Uso: /msg <usuario_o_peer_id> <mensaje>".to_string(),
-                )
+                ParsedInput::InvalidCommand("Uso: /msg <usuario_o_peer_id> <mensaje>".to_string())
             } else {
                 ParsedInput::Command(IrcCommand::PrivateMsg {
                     target: target.to_string(),
@@ -97,9 +95,7 @@ pub fn parse_chat_input(raw: &str) -> ParsedInput {
             let mut args = rest.splitn(2, char::is_whitespace);
             let ch = args.next().unwrap_or("").trim();
             if ch.is_empty() {
-                return ParsedInput::InvalidCommand(
-                    "Uso: /join <#canal> [contraseña]".to_string(),
-                );
+                return ParsedInput::InvalidCommand("Uso: /join <#canal> [contraseña]".to_string());
             }
             let normalized = if ch.starts_with('#') {
                 ch.to_string()

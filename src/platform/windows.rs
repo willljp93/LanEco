@@ -289,15 +289,17 @@ mod win32_impl {
             }
             let wide: Vec<u16> = cmd.encode_utf16().chain(std::iter::once(0)).collect();
             // SAFETY: Slice de bytes alineado al tamaño exacto de la cadena UTF-16 terminada en nulo.
-            let byte_slice = unsafe {
-                std::slice::from_raw_parts(wide.as_ptr().cast::<u8>(), wide.len() * 2)
-            };
+            let byte_slice =
+                unsafe { std::slice::from_raw_parts(wide.as_ptr().cast::<u8>(), wide.len() * 2) };
             let err =
                 unsafe { RegSetValueExW(hkey, &value_name, Some(0), REG_SZ, Some(byte_slice)) };
             if err == ERROR_SUCCESS {
                 Ok(())
             } else {
-                Err(anyhow!("Error escribiendo valor Run en registro: {:?}", err))
+                Err(anyhow!(
+                    "Error escribiendo valor Run en registro: {:?}",
+                    err
+                ))
             }
         } else {
             // SAFETY: Elimina la entrada si existe.
@@ -336,16 +338,8 @@ mod win32_impl {
         let params_w = HSTRING::from(&params);
 
         // SAFETY: ShellExecuteW invoca elevación UAC estándar de Windows.
-        let hinst = unsafe {
-            ShellExecuteW(
-                None,
-                w!("runas"),
-                w!("netsh.exe"),
-                &params_w,
-                None,
-                SW_HIDE,
-            )
-        };
+        let hinst =
+            unsafe { ShellExecuteW(None, w!("runas"), w!("netsh.exe"), &params_w, None, SW_HIDE) };
 
         if (hinst.0 as isize) <= 32 {
             return Err(anyhow!(
@@ -414,16 +408,7 @@ mod win32_impl {
             return Err(anyhow!("Solo se permiten enlaces http:// o https://"));
         }
         let url_w = HSTRING::from(trimmed);
-        let hinst = unsafe {
-            ShellExecuteW(
-                None,
-                w!("open"),
-                &url_w,
-                None,
-                None,
-                SW_SHOWNORMAL,
-            )
-        };
+        let hinst = unsafe { ShellExecuteW(None, w!("open"), &url_w, None, None, SW_SHOWNORMAL) };
         if (hinst.0 as isize) <= 32 {
             return Err(anyhow!("No se pudo abrir el enlace externo"));
         }
@@ -482,12 +467,8 @@ mod win32_impl {
             let new_proc = drag_drop_wnd_proc as *const () as isize;
             let prev = SetWindowLongPtrW(hwnd, GWLP_WNDPROC, new_proc);
             if prev != 0 && prev != new_proc {
-                let _ = PREV_MAIN_WNDPROC.compare_exchange(
-                    0,
-                    prev,
-                    Ordering::SeqCst,
-                    Ordering::SeqCst,
-                );
+                let _ =
+                    PREV_MAIN_WNDPROC.compare_exchange(0, prev, Ordering::SeqCst, Ordering::SeqCst);
             }
         }
     }
@@ -624,6 +605,6 @@ mod win32_impl {
 pub use win32_impl::{
     acquire_profile_mutex, attach_or_alloc_console, enable_drag_drop_by_title,
     flash_taskbar_by_title, idle_seconds, is_firewall_rule_present, open_external_url,
-    request_firewall_rule_uac, set_windows_startup, shake_window_by_title,
-    show_toast_notification, start_system_event_listener,
+    request_firewall_rule_uac, set_windows_startup, shake_window_by_title, show_toast_notification,
+    start_system_event_listener,
 };
