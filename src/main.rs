@@ -21,9 +21,9 @@ use platform::tray::{TrayAction, TrayController};
 use platform::windows::{
     WinSystemEvent, acquire_profile_mutex, attach_or_alloc_console, copy_text_to_clipboard,
     enable_drag_drop_by_title, flash_taskbar_by_title, idle_seconds, is_firewall_rule_present,
-    open_external_url, open_native_emoji_picker, request_firewall_rule_uac,
-    resolve_profile_paths, save_clipboard_image_to_temp, set_windows_startup,
-    shake_window_by_title, show_toast_notification, start_system_event_listener,
+    open_external_url, open_native_emoji_picker, request_firewall_rule_uac, resolve_profile_paths,
+    save_clipboard_image_to_temp, set_windows_startup, shake_window_by_title,
+    show_toast_notification, start_system_event_listener,
 };
 use slint::{CloseRequestResponse, ComponentHandle, Model, ModelRc, VecModel};
 use std::collections::HashMap;
@@ -1132,7 +1132,11 @@ fn run() -> Result<()> {
             };
 
             if let Some(ui) = ui_weak.upgrade() {
-                let kind = if channel == "#Main" { "main" } else { "channel" };
+                let kind = if channel == "#Main" {
+                    "main"
+                } else {
+                    "channel"
+                };
                 ensure_channel_listed(&ui, &channel);
                 ensure_chat_tab(&ui, &channel, &channel, kind);
                 reset_tab_unread(&ui, &channel, kind);
@@ -1208,8 +1212,7 @@ fn run() -> Result<()> {
             let was_active = if kind_str == "private" {
                 ui.get_private_target_id().as_str() == id_str
             } else {
-                ui.get_private_target_id().is_empty()
-                    && ui.get_active_channel().as_str() == id_str
+                ui.get_private_target_id().is_empty() && ui.get_active_channel().as_str() == id_str
             };
             remove_chat_tab(&ui, &id_str, &kind_str);
             if was_active {
