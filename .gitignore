@@ -1,0 +1,36 @@
+# Compilación Rust / Cargo
+/target/
+**/*.rs.bk
+*.pdb
+
+# Perfiles, datos locales, historial y logs de pruebas
+/profiles/
+/data/
+*.log
+*.log.*
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+portable.flag
+
+# Empaquetado y artefactos locales
+/dist/
+/installer/output/
+*.exe
+!scripts/*.exe
+*.zip
+
+# Node / entorno auxiliar
+node_modules/
+build/
+coverage/
+.env*
+!.env.example
+
+# IDEs y sistema
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
+Desktop.ini

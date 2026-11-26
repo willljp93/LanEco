@@ -1,0 +1,61 @@
+name: CI Windows Build
+
+on:
+  push:
+    branches: [ main, dev ]
+  pull_request:
+    branches: [ main, dev ]
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+  SLINT_STYLE: fluent
+
+jobs:
+  build-and-package:
+    name: Build, Lint, Test & Package (Windows x64)
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable
+          targets: x86_64-pc-windows-msvc
+          components: rustfmt, clippy
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Run tests
+        run: cargo test --workspace
+
+      - name: Build release binary
+        run: cargo build --release --target x86_64-pc-windows-msvc
+
+      - name: Package portable test bundle
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item "target/x86_64-pc-windows-msvc/release/laneco.exe" "dist/laneco.exe"
+          Copy-Item "scripts/PROBAR_DOS_NODOS.bat" "dist/PROBAR_DOS_NODOS.bat"
+          Copy-Item "README.md" "dist/README.md"
+          New-Item -ItemType File -Force -Path "dist/portable.flag" | Out-Null
+
+      - name: Upload test artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: laneco-win64-test-bundle
+          path: dist/
+          retention-days: 14

@@ -1,0 +1,300 @@
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct AppConfig {
+    pub general: GeneralConfig,
+    pub network: NetworkConfig,
+    pub notifications: NotificationsConfig,
+    pub privacy: PrivacyConfig,
+    pub transfers: TransfersConfig,
+    pub appearance: AppearanceConfig,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GeneralConfig {
+    pub nickname: String,
+    pub launch_on_windows_startup: bool,
+    pub start_minimized: bool,
+    pub close_to_tray: bool,
+    #[allow(dead_code)]
+    pub language: AppLanguage,
+    pub check_firewall_on_startup: bool,
+    pub global_hotkey: String,
+}
+
+impl Default for GeneralConfig {
+    fn default() -> Self {
+        Self {
+            nickname: crate::platform::windows::default_windows_nickname(),
+            launch_on_windows_startup: false,
+            start_minimized: false,
+            close_to_tray: true,
+            language: AppLanguage::Es,
+            check_firewall_on_startup: true,
+            global_hotkey: "Ctrl+Alt+V".to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum AppLanguage {
+    #[default]
+    Es,
+    En,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NetworkConfig {
+    pub quic_port: u16,
+    pub enable_mdns: bool,
+    pub enable_multicast: bool,
+    pub multicast_group: String,
+    pub discovery_port: u16,
+    pub enable_broadcast_fallback: bool,
+    pub preferred_interface: Option<String>,
+    pub static_peers: Vec<String>,
+    pub heartbeat_interval_secs: u64,
+    pub peer_timeout_secs: u64,
+}
+
+impl Default for NetworkConfig {
+    fn default() -> Self {
+        Self {
+            quic_port: 45555,
+            enable_mdns: true,
+            enable_multicast: true,
+            multicast_group: "239.255.77.88".to_string(),
+            discovery_port: 45554,
+            enable_broadcast_fallback: true,
+            preferred_interface: None,
+            static_peers: Vec::new(),
+            heartbeat_interval_secs: 5,
+            peer_timeout_secs: 18,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NotificationsConfig {
+    pub enable_toast: bool,
+    pub respect_windows_dnd: bool,
+    pub allow_mass_message_popups: bool,
+    pub mute_all: bool,
+    #[allow(dead_code)]
+    pub nudge_cooldown_secs: u64,
+    pub sounds: SoundEventsConfig,
+}
+
+impl Default for NotificationsConfig {
+    fn default() -> Self {
+        Self {
+            enable_toast: true,
+            respect_windows_dnd: true,
+            allow_mass_message_popups: true,
+            mute_all: false,
+            nudge_cooldown_secs: 15,
+            sounds: SoundEventsConfig::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SoundEventsConfig {
+    pub public_message: SoundRule,
+    pub private_message: SoundRule,
+    pub file_transfer: SoundRule,
+    pub peer_presence: SoundRule,
+    pub nudge: SoundRule,
+    pub mass_message: SoundRule,
+}
+
+impl Default for SoundEventsConfig {
+    fn default() -> Self {
+        Self {
+            public_message: SoundRule::enabled_default(),
+            private_message: SoundRule::enabled_default(),
+            file_transfer: SoundRule::enabled_default(),
+            peer_presence: SoundRule {
+                enabled: false,
+                custom_wav_path: None,
+            },
+            nudge: SoundRule::enabled_default(),
+            mass_message: SoundRule::enabled_default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct SoundRule {
+    pub enabled: bool,
+    pub custom_wav_path: Option<PathBuf>,
+}
+
+impl SoundRule {
+    fn enabled_default() -> Self {
+        Self {
+            enabled: true,
+            custom_wav_path: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PrivacyConfig {
+    pub save_history: bool,
+    pub max_history_messages: usize,
+    pub ephemeral_mode: bool,
+    pub send_typing_indicator: bool,
+    pub auto_away_minutes: u32,
+    pub trusted_peers: Vec<TrustedPeerEntry>,
+    pub blocked_peer_ids: Vec<String>,
+}
+
+impl Default for PrivacyConfig {
+    fn default() -> Self {
+        Self {
+            save_history: true,
+            max_history_messages: 5_000,
+            ephemeral_mode: false,
+            send_typing_indicator: true,
+            auto_away_minutes: 10,
+            trusted_peers: Vec::new(),
+            blocked_peer_ids: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TrustedPeerEntry {
+    pub peer_id: String,
+    pub public_key_hex: String,
+    #[allow(dead_code)]
+    pub alias: Option<String>,
+    #[allow(dead_code)]
+    pub verified_at_unix: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TransfersConfig {
+    pub download_dir: Option<PathBuf>,
+    pub accept_policy: TransferAcceptPolicy,
+    pub auto_accept_max_mb: u64,
+    pub bandwidth_limit_kbps: Option<u32>,
+    pub conflict_policy: FileConflictPolicy,
+}
+
+impl Default for TransfersConfig {
+    fn default() -> Self {
+        Self {
+            download_dir: None,
+            accept_policy: TransferAcceptPolicy::AskAlways,
+            auto_accept_max_mb: 10,
+            bandwidth_limit_kbps: None,
+            conflict_policy: FileConflictPolicy::Rename,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum TransferAcceptPolicy {
+    #[default]
+    AskAlways,
+    AutoAcceptTrusted,
+    AutoAcceptBelowLimit,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum FileConflictPolicy {
+    #[default]
+    Rename,
+    Overwrite,
+    Skip,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppearanceConfig {
+    pub theme: ThemeMode,
+    pub chat_font_size: u8,
+    pub show_timestamps: bool,
+    #[allow(dead_code)]
+    pub message_layout: MessageLayout,
+}
+
+impl Default for AppearanceConfig {
+    fn default() -> Self {
+        Self {
+            theme: ThemeMode::System,
+            chat_font_size: 14,
+            show_timestamps: true,
+            message_layout: MessageLayout::Compact,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemeMode {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum MessageLayout {
+    #[default]
+    Compact,
+    Bubbles,
+}
+
+impl AppConfig {
+    /// Carga `config.toml` o crea uno nuevo con valores por defecto si no existe.
+    pub fn load_or_create(path: &Path, default_downloads_dir: &Path) -> Result<Self> {
+        if path.exists() {
+            let content = fs::read_to_string(path)
+                .with_context(|| format!("No se pudo leer configuración en {:?}", path))?;
+            let mut cfg: AppConfig = toml::from_str(&content)
+                .with_context(|| format!("Error parseando TOML en {:?}", path))?;
+            if cfg.transfers.download_dir.is_none() {
+                cfg.transfers.download_dir = Some(default_downloads_dir.to_path_buf());
+            }
+            Ok(cfg)
+        } else {
+            let mut cfg = AppConfig::default();
+            cfg.transfers.download_dir = Some(default_downloads_dir.to_path_buf());
+            cfg.save(path)?;
+            Ok(cfg)
+        }
+    }
+
+    /// Guardado atómico en disco (escribe archivo temporal y reemplaza).
+    pub fn save(&self, path: &Path) -> Result<()> {
+        let serialized = toml::to_string_pretty(self)
+            .context("No se pudo serializar AppConfig a formato TOML")?;
+        let tmp_path = path.with_extension("toml.tmp");
+        fs::write(&tmp_path, serialized)
+            .with_context(|| format!("Error escribiendo archivo temporal {:?}", tmp_path))?;
+        if path.exists() {
+            let _ = fs::remove_file(path);
+        }
+        fs::rename(&tmp_path, path)
+            .with_context(|| format!("Error renombrando {:?} a {:?}", tmp_path, path))?;
+        Ok(())
+    }
+}

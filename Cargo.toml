@@ -1,0 +1,80 @@
+[package]
+name = "laneco"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+authors = ["LanEco Contributors"]
+description = "Cliente de mensajería y transferencia de archivos P2P para LAN/VLAN en Windows"
+build = "build.rs"
+
+[dependencies]
+# UI nativa Windows (Fluent)
+slint = "1.15"
+
+# Runtime asíncrono y transporte QUIC
+tokio = { version = "1.44", features = ["full"] }
+quinn = "0.11"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+rustls-pki-types = "1"
+rcgen = "0.14"
+
+# Descubrimiento de red e interfaces (NIC)
+mdns-sd = "0.17"
+socket2 = "0.6"
+if-addrs = "0.15"
+
+# Criptografía e integridad
+ed25519-dalek = { version = "2.2", features = ["rand_core", "pkcs8"] }
+blake3 = "1.8"
+chacha20poly1305 = "0.10"
+argon2 = "0.5"
+rand = "0.8"
+
+# Serialización, configuración, CLI, logs y almacenamiento
+serde = { version = "1.0", features = ["derive"] }
+postcard = { version = "1.1", features = ["alloc"] }
+toml = "0.8"
+clap = { version = "4.5", features = ["derive"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+tracing-appender = "0.2"
+bytes = "1.10"
+anyhow = "1.0"
+thiserror = "2.0"
+rusqlite = { version = "0.35", features = ["bundled"] }
+
+# Audio, System Tray, Portapapeles y Diálogos Nativos
+tray-icon = "0.21"
+muda = "0.17"
+rodio = { version = "0.20", default-features = false, features = ["wav"] }
+arboard = "3.7"
+rfd = "0.17"
+
+# APIs nativas Win32 / WinRT
+[target.'cfg(windows)'.dependencies]
+tauri-winrt-notification = "0.8"
+windows = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_System_Console",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Power",
+    "Win32_System_Registry",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[build-dependencies]
+slint-build = "1.15"
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"

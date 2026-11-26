@@ -1,0 +1,6 @@
+{
+  "name": "LanEco",
+  "description": "Cliente nativo de mensajería y transferencia de archivos P2P para LAN/VLAN en Windows 10/11",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
