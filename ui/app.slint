@@ -8,6 +8,7 @@ import {
     CheckBox,
     ComboBox,
     TabWidget,
+    ScrollView,
     Palette,
 } from "std-widgets.slint";
 
@@ -17,12 +18,15 @@ export struct PeerItem {
     addr: string,
     trust: string,
     status: string,
+    status-message: string,
 }
 
 export struct ChatMessageItem {
+    msg-id: int,
     sender: string,
     timestamp: string,
     text: string,
+    link-url: string,
     is-system: bool,
 }
 
@@ -38,31 +42,51 @@ export struct TransferItem {
 
 export struct SettingsData {
     nickname: string,
+    language-index: int,
     launch-startup: bool,
     start-minimized: bool,
     close-to-tray: bool,
+    check-firewall: bool,
     global-hotkey: string,
     quic-port: string,
+    discovery-port: string,
     enable-mdns: bool,
     enable-multicast: bool,
     multicast-group: string,
     enable-broadcast: bool,
     preferred-nic: string,
     static-peers-csv: string,
+    peer-timeout-secs: string,
     enable-toast: bool,
     respect-dnd: bool,
     allow-mass-popups: bool,
     mute-all: bool,
+    nudge-cooldown-secs: string,
+    snd-public-enabled: bool,
+    snd-public-wav: string,
+    snd-private-enabled: bool,
+    snd-private-wav: string,
+    snd-file-enabled: bool,
+    snd-file-wav: string,
+    snd-presence-enabled: bool,
+    snd-presence-wav: string,
+    snd-nudge-enabled: bool,
+    snd-nudge-wav: string,
+    snd-mass-enabled: bool,
+    snd-mass-wav: string,
     save-history: bool,
     ephemeral-mode: bool,
     send-typing: bool,
     auto-away-minutes: string,
     download-dir: string,
+    accept-policy-index: int,
     auto-accept-max-mb: string,
     bw-limit-kbps: string,
+    conflict-policy-index: int,
     theme-index: int,
     font-size: string,
     show-timestamps: bool,
+    layout-index: int,
 }
 
 export component MainWindow inherits Window {
@@ -70,26 +94,42 @@ export component MainWindow inherits Window {
     in property <string> local-peer-short: "";
     in property <string> local-peer-full: "";
     in-out property <string> nickname: "Usuario";
+    in-out property <string> status-message: "";
     in property <int> quic-port: 45555;
     in property <string> active-profile: "default";
     in property <string> storage-info: "";
-    in property <string> active-channel: "#Main";
+    in-out property <string> active-channel: "#Main";
     in property <string> channel-topic: "Canal general P2P";
+    in-out property <string> private-target-id: "";
+    in-out property <string> private-target-nick: "";
+    in-out property <int> reply-to-id: 0;
+    in-out property <string> reply-to-preview: "";
     in property <string> typing-hint: "";
     in property <string> mass-banner: "";
     in-out property <bool> show-firewall-banner: false;
     in-out property <int> status-index: 0;
     in property <string> available-nics-text: "";
+    in property <string> trusted-peers-summary: "Ninguno";
+    in property <string> blocked-peers-summary: "Ninguno";
+    in-out property <length> chat-font-px: 14px;
+    in-out property <bool> bubble-layout: false;
     in property <[PeerItem]> peers: [];
     in property <[ChatMessageItem]> messages: [];
     in property <[TransferItem]> transfers: [];
     in-out property <SettingsData> settings;
     in-out property <bool> show-settings: false;
+    in-out property <bool> show-channel-join: false;
+    in-out property <bool> show-mass-compose: false;
 
     callback send-input(string);
-    callback status-changed(int);
+    callback typing-edited(string);
+    callback status-changed(int, string);
     callback rediscover-clicked();
     callback nudge-clicked();
+    callback mass-clicked(string);
+    callback join-channel-clicked(string, string);
+    callback open-url-clicked(string);
+    callback copy-peer-id-clicked();
     callback attach-files-clicked(string);
     callback attach-folder-clicked(string);
     callback paste-screenshot-clicked(string);
@@ -101,9 +141,12 @@ export component MainWindow inherits Window {
     callback transfer-toggle-pause(int);
     callback transfer-cancel(int);
     callback browse-download-dir();
+    callback browse-sound-wav(int);
     callback save-settings(SettingsData);
     callback pin-peer-clicked(string);
     callback block-peer-clicked(string);
+    callback clear-trusted-clicked();
+    callback clear-blocked-clicked();
 
     public function apply-theme-mode(mode-idx: int) {
         if (mode-idx == 1) {
@@ -117,13 +160,17 @@ export component MainWindow inherits Window {
 
     property <string> draft-text: "";
     property <string> selected-peer-id: "";
+    property <string> selected-peer-nick: "";
+    property <string> join-channel-name: "#equipo";
+    property <string> join-channel-pass: "";
+    property <string> mass-draft: "";
 
     title: root.window-title-text;
     icon: @image-url("../assets/icon.png");
-    preferred-width: 1040px;
-    preferred-height: 700px;
-    min-width: 760px;
-    min-height: 540px;
+    preferred-width: 1080px;
+    preferred-height: 730px;
+    min-width: 780px;
+    min-height: 560px;
 
     VerticalBox {
         padding: 12px;
@@ -144,13 +191,19 @@ export component MainWindow inherits Window {
                 vertical-alignment: center;
             }
             ComboBox {
-                width: 140px;
+                width: 135px;
                 model: ["Disponible", "Ausente", "No molestar", "Invisible"];
                 current-index <=> root.status-index;
-                selected => { root.status-changed(root.status-index); }
+                selected => { root.status-changed(root.status-index, root.status-message); }
+            }
+            LineEdit {
+                width: 150px;
+                placeholder-text: "Estado rápido...";
+                text <=> root.status-message;
+                accepted(val) => { root.status-changed(root.status-index, val); }
             }
             Text {
-                text: "[" + root.local-peer-short + " · " + root.active-profile + " · :" + root.quic-port + "]";
+                text: "[" + root.local-peer-short + " · :" + root.quic-port + "]";
                 font-size: 12px;
                 vertical-alignment: center;
             }
@@ -160,6 +213,10 @@ export component MainWindow inherits Window {
                 clicked => { root.nudge-clicked(); }
             }
             Button {
+                text: "Aviso Masivo";
+                clicked => { root.show-mass-compose = !root.show-mass-compose; }
+            }
+            Button {
                 text: "Redescubrir";
                 clicked => { root.rediscover-clicked(); }
             }
@@ -167,6 +224,39 @@ export component MainWindow inherits Window {
                 text: root.show-settings ? "Volver al Chat" : "Configuración";
                 primary: root.show-settings;
                 clicked => { root.show-settings = !root.show-settings; }
+            }
+        }
+
+        // Composer rápido de Mensaje Masivo
+        if root.show-mass-compose: HorizontalBox {
+            spacing: 8px;
+            Text { text: "Aviso prioritario a todos:"; font-weight: 600; vertical-alignment: center; }
+            LineEdit {
+                horizontal-stretch: 1;
+                placeholder-text: "Escribe el anuncio urgente...";
+                text <=> root.mass-draft;
+                accepted(val) => {
+                    if (val != "") {
+                        root.mass-clicked(val);
+                        root.mass-draft = "";
+                        root.show-mass-compose = false;
+                    }
+                }
+            }
+            Button {
+                text: "Enviar Aviso";
+                primary: true;
+                clicked => {
+                    if (root.mass-draft != "") {
+                        root.mass-clicked(root.mass-draft);
+                        root.mass-draft = "";
+                        root.show-mass-compose = false;
+                    }
+                }
+            }
+            Button {
+                text: "Cancelar";
+                clicked => { root.show-mass-compose = false; }
             }
         }
 
@@ -207,110 +297,223 @@ export component MainWindow inherits Window {
         }
 
         // Vista de Configuración completa vs Vista Principal
-        if root.show-settings: TabWidget {
+        if root.show-settings: VerticalBox {
             vertical-stretch: 1;
+            spacing: 8px;
 
-            Tab {
-                title: "General";
-                VerticalBox {
-                    spacing: 8px;
-                    HorizontalBox {
-                        Text { text: "Nickname:"; width: 170px; vertical-alignment: center; }
-                        LineEdit { text <=> root.settings.nickname; horizontal-stretch: 1; }
-                    }
-                    CheckBox { text: "Iniciar con Windows (HKCU)"; checked <=> root.settings.launch-startup; }
-                    CheckBox { text: "Iniciar minimizado en bandeja"; checked <=> root.settings.start-minimized; }
-                    CheckBox { text: "Cerrar a la bandeja (no salir con X)"; checked <=> root.settings.close-to-tray; }
-                    HorizontalBox {
-                        Text { text: "Atajo global:"; width: 170px; vertical-alignment: center; }
-                        LineEdit { text <=> root.settings.global-hotkey; horizontal-stretch: 1; }
-                    }
-                    Text { text: "Perfil activo: " + root.active-profile + " | " + root.storage-info; wrap: word-wrap; }
-                    Text { text: "Huella pública completa (PeerId): " + root.local-peer-full; wrap: word-wrap; font-size: 11px; }
-                }
-            }
+            TabWidget {
+                vertical-stretch: 1;
 
-            Tab {
-                title: "Red P2P";
-                VerticalBox {
-                    spacing: 8px;
-                    HorizontalBox {
-                        Text { text: "Puerto QUIC/UDP:"; width: 170px; vertical-alignment: center; }
-                        LineEdit { text <=> root.settings.quic-port; horizontal-stretch: 1; }
-                    }
-                    CheckBox { text: "Habilitar mDNS (DNS-SD)"; checked <=> root.settings.enable-mdns; }
-                    CheckBox { text: "Habilitar UDP Multicast"; checked <=> root.settings.enable-multicast; }
-                    HorizontalBox {
-                        Text { text: "Grupo Multicast:"; width: 170px; vertical-alignment: center; }
-                        LineEdit { text <=> root.settings.multicast-group; horizontal-stretch: 1; }
-                    }
-                    CheckBox { text: "Broadcast fallback"; checked <=> root.settings.enable-broadcast; }
-                    HorizontalBox {
-                        Text { text: "Interfaz preferida (NIC):"; width: 170px; vertical-alignment: center; }
-                        LineEdit { text <=> root.settings.preferred-nic; placeholder-text: "Vacío = automática (ignora Docker/WSL)"; horizontal-stretch: 1; }
-                    }
-                    Text { text: "NICs detectadas: " + root.available-nics-text; wrap: word-wrap; font-size: 11px; }
-                    HorizontalBox {
-                        Text { text: "Pares estáticos (IP:Puerto, coma):"; width: 220px; vertical-alignment: center; }
-                        LineEdit { text <=> root.settings.static-peers-csv; horizontal-stretch: 1; }
-                    }
-                }
-            }
-
-            Tab {
-                title: "Notificaciones y Privacidad";
-                VerticalBox {
-                    spacing: 8px;
-                    CheckBox { text: "Notificaciones Toast de Windows 10/11"; checked <=> root.settings.enable-toast; }
-                    CheckBox { text: "Respetar No Molestar (DND)"; checked <=> root.settings.respect-dnd; }
-                    CheckBox { text: "Permitir popups de mensajes masivos"; checked <=> root.settings.allow-mass-popups; }
-                    CheckBox { text: "Silenciar todos los sonidos"; checked <=> root.settings.mute-all; }
-                    CheckBox { text: "Guardar historial local (SQLite)"; checked <=> root.settings.save-history; }
-                    CheckBox { text: "Modo efímero / incógnito (sin persistencia)"; checked <=> root.settings.ephemeral-mode; }
-                    CheckBox { text: "Enviar indicador 'está escribiendo...'"; checked <=> root.settings.send-typing; }
-                    HorizontalBox {
-                        Text { text: "Auto-Away (minutos inactivo):"; width: 200px; vertical-alignment: center; }
-                        LineEdit { text <=> root.settings.auto-away-minutes; horizontal-stretch: 1; }
-                    }
-                }
-            }
-
-            Tab {
-                title: "Transferencias y Apariencia";
-                VerticalBox {
-                    spacing: 8px;
-                    HorizontalBox {
-                        Text { text: "Carpeta de descargas:"; width: 170px; vertical-alignment: center; }
-                        LineEdit { text <=> root.settings.download-dir; horizontal-stretch: 1; }
-                        Button { text: "Examinar..."; clicked => { root.browse-download-dir(); } }
-                    }
-                    HorizontalBox {
-                        Text { text: "Auto-aceptar <= (MB):"; width: 170px; vertical-alignment: center; }
-                        LineEdit { text <=> root.settings.auto-accept-max-mb; horizontal-stretch: 1; }
-                    }
-                    HorizontalBox {
-                        Text { text: "Límite velocidad (KB/s, vacío=sin límite):"; width: 240px; vertical-alignment: center; }
-                        LineEdit { text <=> root.settings.bw-limit-kbps; horizontal-stretch: 1; }
-                    }
-                    HorizontalBox {
-                        Text { text: "Tema de interfaz:"; width: 170px; vertical-alignment: center; }
-                        ComboBox {
-                            model: ["Sistema (Windows)", "Claro", "Oscuro"];
-                            current-index <=> root.settings.theme-index;
-                        }
-                    }
-                    CheckBox { text: "Mostrar marcas de tiempo en chat"; checked <=> root.settings.show-timestamps; }
-                    HorizontalBox {
-                        Rectangle { horizontal-stretch: 1; }
-                        Button {
-                            text: "Guardar cambios en config.toml";
-                            primary: true;
-                            clicked => {
-                                root.save-settings(root.settings);
-                                root.apply-theme-mode(root.settings.theme-index);
-                                root.show-settings = false;
+                Tab {
+                    title: "General";
+                    ScrollView {
+                        VerticalBox {
+                            spacing: 8px;
+                            HorizontalBox {
+                                Text { text: "Nickname:"; width: 190px; vertical-alignment: center; }
+                                LineEdit { text <=> root.settings.nickname; horizontal-stretch: 1; }
+                            }
+                            HorizontalBox {
+                                Text { text: "Idioma / Language:"; width: 190px; vertical-alignment: center; }
+                                ComboBox {
+                                    model: ["Español", "English"];
+                                    current-index <=> root.settings.language-index;
+                                }
+                            }
+                            CheckBox { text: "Iniciar con Windows (HKCU)"; checked <=> root.settings.launch-startup; }
+                            CheckBox { text: "Iniciar minimizado en bandeja"; checked <=> root.settings.start-minimized; }
+                            CheckBox { text: "Cerrar a la bandeja (no salir con X)"; checked <=> root.settings.close-to-tray; }
+                            CheckBox { text: "Comprobar regla de Firewall al iniciar"; checked <=> root.settings.check-firewall; }
+                            HorizontalBox {
+                                Text { text: "Atajo global (Hotkey):"; width: 190px; vertical-alignment: center; }
+                                LineEdit { text <=> root.settings.global-hotkey; horizontal-stretch: 1; }
+                            }
+                            Text { text: "Perfil activo: " + root.active-profile + " | " + root.storage-info; wrap: word-wrap; }
+                            HorizontalBox {
+                                spacing: 8px;
+                                Text { text: "PeerId público: " + root.local-peer-full; wrap: word-wrap; font-size: 11px; horizontal-stretch: 1; vertical-alignment: center; }
+                                Button { text: "Copiar PeerId"; clicked => { root.copy-peer-id-clicked(); } }
                             }
                         }
+                    }
+                }
+
+                Tab {
+                    title: "Red P2P";
+                    ScrollView {
+                        VerticalBox {
+                            spacing: 8px;
+                            HorizontalBox {
+                                Text { text: "Puerto QUIC/UDP:"; width: 200px; vertical-alignment: center; }
+                                LineEdit { text <=> root.settings.quic-port; horizontal-stretch: 1; }
+                            }
+                            HorizontalBox {
+                                Text { text: "Puerto descubrimiento UDP:"; width: 200px; vertical-alignment: center; }
+                                LineEdit { text <=> root.settings.discovery-port; horizontal-stretch: 1; }
+                            }
+                            CheckBox { text: "Habilitar mDNS (DNS-SD)"; checked <=> root.settings.enable-mdns; }
+                            CheckBox { text: "Habilitar UDP Multicast"; checked <=> root.settings.enable-multicast; }
+                            HorizontalBox {
+                                Text { text: "Grupo Multicast:"; width: 200px; vertical-alignment: center; }
+                                LineEdit { text <=> root.settings.multicast-group; horizontal-stretch: 1; }
+                            }
+                            CheckBox { text: "Broadcast fallback"; checked <=> root.settings.enable-broadcast; }
+                            HorizontalBox {
+                                Text { text: "Interfaz preferida (NIC):"; width: 200px; vertical-alignment: center; }
+                                LineEdit { text <=> root.settings.preferred-nic; placeholder-text: "Vacío = automática (ignora Docker/WSL)"; horizontal-stretch: 1; }
+                            }
+                            Text { text: "NICs detectadas: " + root.available-nics-text; wrap: word-wrap; font-size: 11px; }
+                            HorizontalBox {
+                                Text { text: "Pares estáticos (IP:Puerto, coma):"; width: 220px; vertical-alignment: center; }
+                                LineEdit { text <=> root.settings.static-peers-csv; horizontal-stretch: 1; }
+                            }
+                            HorizontalBox {
+                                Text { text: "Timeout de desconexión (seg):"; width: 220px; vertical-alignment: center; }
+                                LineEdit { text <=> root.settings.peer-timeout-secs; horizontal-stretch: 1; }
+                            }
+                        }
+                    }
+                }
+
+                Tab {
+                    title: "Notificaciones y Sonidos";
+                    ScrollView {
+                        VerticalBox {
+                            spacing: 6px;
+                            CheckBox { text: "Notificaciones Toast de Windows 10/11"; checked <=> root.settings.enable-toast; }
+                            CheckBox { text: "Respetar No Molestar (DND)"; checked <=> root.settings.respect-dnd; }
+                            CheckBox { text: "Permitir popups de mensajes masivos"; checked <=> root.settings.allow-mass-popups; }
+                            CheckBox { text: "Silenciar todos los sonidos"; checked <=> root.settings.mute-all; }
+                            HorizontalBox {
+                                Text { text: "Cooldown anti-spam de zumbido (seg):"; width: 240px; vertical-alignment: center; }
+                                LineEdit { text <=> root.settings.nudge-cooldown-secs; horizontal-stretch: 1; }
+                            }
+                            HorizontalBox {
+                                CheckBox { text: "Sonido msg público"; width: 170px; checked <=> root.settings.snd-public-enabled; }
+                                LineEdit { text <=> root.settings.snd-public-wav; placeholder-text: "WAV embebido por defecto"; horizontal-stretch: 1; }
+                                Button { text: "WAV..."; clicked => { root.browse-sound-wav(0); } }
+                            }
+                            HorizontalBox {
+                                CheckBox { text: "Sonido msg privado"; width: 170px; checked <=> root.settings.snd-private-enabled; }
+                                LineEdit { text <=> root.settings.snd-private-wav; placeholder-text: "WAV embebido por defecto"; horizontal-stretch: 1; }
+                                Button { text: "WAV..."; clicked => { root.browse-sound-wav(1); } }
+                            }
+                            HorizontalBox {
+                                CheckBox { text: "Sonido archivo"; width: 170px; checked <=> root.settings.snd-file-enabled; }
+                                LineEdit { text <=> root.settings.snd-file-wav; placeholder-text: "WAV embebido por defecto"; horizontal-stretch: 1; }
+                                Button { text: "WAV..."; clicked => { root.browse-sound-wav(2); } }
+                            }
+                            HorizontalBox {
+                                CheckBox { text: "Sonido conexión/desc."; width: 170px; checked <=> root.settings.snd-presence-enabled; }
+                                LineEdit { text <=> root.settings.snd-presence-wav; placeholder-text: "WAV embebido por defecto"; horizontal-stretch: 1; }
+                                Button { text: "WAV..."; clicked => { root.browse-sound-wav(3); } }
+                            }
+                            HorizontalBox {
+                                CheckBox { text: "Sonido zumbido"; width: 170px; checked <=> root.settings.snd-nudge-enabled; }
+                                LineEdit { text <=> root.settings.snd-nudge-wav; placeholder-text: "WAV embebido por defecto"; horizontal-stretch: 1; }
+                                Button { text: "WAV..."; clicked => { root.browse-sound-wav(4); } }
+                            }
+                            HorizontalBox {
+                                CheckBox { text: "Sonido aviso masivo"; width: 170px; checked <=> root.settings.snd-mass-enabled; }
+                                LineEdit { text <=> root.settings.snd-mass-wav; placeholder-text: "WAV embebido por defecto"; horizontal-stretch: 1; }
+                                Button { text: "WAV..."; clicked => { root.browse-sound-wav(5); } }
+                            }
+                        }
+                    }
+                }
+
+                Tab {
+                    title: "Privacidad y Seguridad";
+                    ScrollView {
+                        VerticalBox {
+                            spacing: 8px;
+                            CheckBox { text: "Guardar historial local (SQLite)"; checked <=> root.settings.save-history; }
+                            CheckBox { text: "Modo efímero / incógnito (sin persistencia)"; checked <=> root.settings.ephemeral-mode; }
+                            CheckBox { text: "Enviar indicador 'está escribiendo...'"; checked <=> root.settings.send-typing; }
+                            HorizontalBox {
+                                Text { text: "Auto-Away (minutos inactivo, 0=off):"; width: 240px; vertical-alignment: center; }
+                                LineEdit { text <=> root.settings.auto-away-minutes; horizontal-stretch: 1; }
+                            }
+                            HorizontalBox {
+                                spacing: 8px;
+                                Text { text: "Contactos verificados (TOFU): " + root.trusted-peers-summary; wrap: word-wrap; horizontal-stretch: 1; vertical-alignment: center; }
+                                Button { text: "Limpiar verificados"; clicked => { root.clear-trusted-clicked(); } }
+                            }
+                            HorizontalBox {
+                                spacing: 8px;
+                                Text { text: "Pares bloqueados: " + root.blocked-peers-summary; wrap: word-wrap; horizontal-stretch: 1; vertical-alignment: center; }
+                                Button { text: "Desbloquear todos"; clicked => { root.clear-blocked-clicked(); } }
+                            }
+                        }
+                    }
+                }
+
+                Tab {
+                    title: "Transferencias y Apariencia";
+                    ScrollView {
+                        VerticalBox {
+                            spacing: 8px;
+                            HorizontalBox {
+                                Text { text: "Carpeta de descargas:"; width: 200px; vertical-alignment: center; }
+                                LineEdit { text <=> root.settings.download-dir; horizontal-stretch: 1; }
+                                Button { text: "Examinar..."; clicked => { root.browse-download-dir(); } }
+                            }
+                            HorizontalBox {
+                                Text { text: "Política de aceptación:"; width: 200px; vertical-alignment: center; }
+                                ComboBox {
+                                    model: ["Preguntar siempre", "Auto-aceptar contactos verificados", "Auto-aceptar menores al límite MB"];
+                                    current-index <=> root.settings.accept-policy-index;
+                                }
+                            }
+                            HorizontalBox {
+                                Text { text: "Auto-aceptar <= (MB):"; width: 200px; vertical-alignment: center; }
+                                LineEdit { text <=> root.settings.auto-accept-max-mb; horizontal-stretch: 1; }
+                            }
+                            HorizontalBox {
+                                Text { text: "Límite velocidad (KB/s, vacío=sin límite):"; width: 250px; vertical-alignment: center; }
+                                LineEdit { text <=> root.settings.bw-limit-kbps; horizontal-stretch: 1; }
+                            }
+                            HorizontalBox {
+                                Text { text: "Si archivo ya existe:"; width: 200px; vertical-alignment: center; }
+                                ComboBox {
+                                    model: ["Renombrar automáticamente", "Sobrescribir", "Omitir"];
+                                    current-index <=> root.settings.conflict-policy-index;
+                                }
+                            }
+                            HorizontalBox {
+                                Text { text: "Tema de interfaz:"; width: 200px; vertical-alignment: center; }
+                                ComboBox {
+                                    model: ["Sistema (Windows)", "Claro", "Oscuro"];
+                                    current-index <=> root.settings.theme-index;
+                                }
+                            }
+                            HorizontalBox {
+                                Text { text: "Estilo de mensajes:"; width: 200px; vertical-alignment: center; }
+                                ComboBox {
+                                    model: ["Compacto", "Burbujas"];
+                                    current-index <=> root.settings.layout-index;
+                                }
+                            }
+                            HorizontalBox {
+                                Text { text: "Tamaño de fuente (px):"; width: 200px; vertical-alignment: center; }
+                                LineEdit { text <=> root.settings.font-size; horizontal-stretch: 1; }
+                            }
+                            CheckBox { text: "Mostrar marcas de tiempo en chat"; checked <=> root.settings.show-timestamps; }
+                        }
+                    }
+                }
+            }
+
+            HorizontalBox {
+                Rectangle { horizontal-stretch: 1; }
+                Button {
+                    text: "Guardar cambios en config.toml";
+                    primary: true;
+                    clicked => {
+                        root.save-settings(root.settings);
+                        root.apply-theme-mode(root.settings.theme-index);
+                        root.bubble-layout = root.settings.layout-index == 1;
+                        root.show-settings = false;
                     }
                 }
             }
@@ -322,7 +525,7 @@ export component MainWindow inherits Window {
 
             // Izquierda: Pares + acciones TOFU + Transferencias
             VerticalBox {
-                width: 300px;
+                width: 310px;
                 spacing: 8px;
 
                 GroupBox {
@@ -333,13 +536,21 @@ export component MainWindow inherits Window {
                         ListView {
                             vertical-stretch: 1;
                             for peer in root.peers: TouchArea {
-                                clicked => { root.selected-peer-id = peer.peer-id; }
+                                clicked => {
+                                    root.selected-peer-id = peer.peer-id;
+                                    root.selected-peer-nick = peer.nickname;
+                                }
                                 VerticalLayout {
                                     padding-bottom: 8px;
                                     Text {
                                         text: (root.selected-peer-id == peer.peer-id ? "▶ " : "") + peer.nickname + " [" + peer.status + "]";
                                         font-weight: 600;
                                         font-size: 13px;
+                                    }
+                                    if peer.status-message != "": Text {
+                                        text: "\"" + peer.status-message + "\"";
+                                        font-size: 11px;
+                                        wrap: word-wrap;
                                     }
                                     Text {
                                         text: peer.peer-id + " · " + peer.addr + " (" + peer.trust + ")";
@@ -351,6 +562,19 @@ export component MainWindow inherits Window {
                         }
                         if root.selected-peer-id != "": HorizontalBox {
                             spacing: 4px;
+                            Button {
+                                text: "Privado";
+                                primary: root.private-target-id == root.selected-peer-id;
+                                clicked => {
+                                    if (root.private-target-id == root.selected-peer-id) {
+                                        root.private-target-id = "";
+                                        root.private-target-nick = "";
+                                    } else {
+                                        root.private-target-id = root.selected-peer-id;
+                                        root.private-target-nick = root.selected-peer-nick;
+                                    }
+                                }
+                            }
                             Button {
                                 text: "Fijar TOFU";
                                 clicked => { root.pin-peer-clicked(root.selected-peer-id); }
@@ -365,7 +589,7 @@ export component MainWindow inherits Window {
 
                 GroupBox {
                     title: "Transferencias (" + root.transfers.length + ")";
-                    height: 195px;
+                    height: 200px;
                     ListView {
                         for tr in root.transfers: VerticalLayout {
                             spacing: 4px;
@@ -400,28 +624,109 @@ export component MainWindow inherits Window {
                 }
             }
 
-            // Derecha: Chat + Barra adjuntar archivos/captura
+            // Derecha: Canales + Chat + Citas + Emojis + Adjuntar archivos/captura
             GroupBox {
-                title: root.active-channel + " — " + root.channel-topic;
+                title: root.private-target-id != ""
+                    ? "Chat Privado 1 a 1 con " + root.private-target-nick + " (" + root.private-target-id + ")"
+                    : root.active-channel + " — " + root.channel-topic;
                 horizontal-stretch: 1;
                 VerticalBox {
                     spacing: 8px;
 
+                    // Selector rápido de canal o modo privado
+                    HorizontalBox {
+                        spacing: 6px;
+                        Button {
+                            text: "#Main";
+                            primary: root.active-channel == "#Main" && root.private-target-id == "";
+                            clicked => {
+                                root.private-target-id = "";
+                                root.private-target-nick = "";
+                                root.join-channel-clicked("#Main", "");
+                            }
+                        }
+                        Button {
+                            text: "+ Canal / Clave";
+                            clicked => { root.show-channel-join = !root.show-channel-join; }
+                        }
+                        if root.private-target-id != "": Button {
+                            text: "Volver a " + root.active-channel;
+                            clicked => {
+                                root.private-target-id = "";
+                                root.private-target-nick = "";
+                            }
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                        Text {
+                            text: "Arrastra archivos/carpetas aquí para enviar";
+                            font-size: 11px;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    if root.show-channel-join: HorizontalBox {
+                        spacing: 6px;
+                        LineEdit {
+                            width: 150px;
+                            placeholder-text: "#canal";
+                            text <=> root.join-channel-name;
+                        }
+                        LineEdit {
+                            horizontal-stretch: 1;
+                            placeholder-text: "Contraseña opcional (cifrado ChaCha20)";
+                            input-type: password;
+                            text <=> root.join-channel-pass;
+                        }
+                        Button {
+                            text: "Entrar";
+                            primary: true;
+                            clicked => {
+                                if (root.join-channel-name != "") {
+                                    root.private-target-id = "";
+                                    root.private-target-nick = "";
+                                    root.join-channel-clicked(root.join-channel-name, root.join-channel-pass);
+                                    root.show-channel-join = false;
+                                }
+                            }
+                        }
+                    }
+
                     ListView {
                         vertical-stretch: 1;
-                        for msg in root.messages: HorizontalLayout {
-                            spacing: 6px;
-                            padding-bottom: 4px;
-                            if msg.timestamp != "": Text {
-                                text: "[" + msg.timestamp + "]";
-                                font-size: 11px;
-                                width: 64px;
-                            }
-                            Text {
-                                text: msg.is-system ? "* " + msg.text : msg.sender + ": " + msg.text;
-                                font-weight: msg.is-system ? 400 : 500;
-                                wrap: word-wrap;
-                                horizontal-stretch: 1;
+                        for msg in root.messages: Rectangle {
+                            border-width: root.bubble-layout && !msg.is-system ? 1px : 0px;
+                            border-radius: root.bubble-layout ? 6px : 0px;
+                            border-color: Palette.border;
+                            HorizontalLayout {
+                                padding: root.bubble-layout ? 6px : 2px;
+                                spacing: 6px;
+                                if msg.timestamp != "": Text {
+                                    text: "[" + msg.timestamp + "]";
+                                    font-size: 11px;
+                                    width: 64px;
+                                    vertical-alignment: center;
+                                }
+                                TouchArea {
+                                    horizontal-stretch: 1;
+                                    clicked => {
+                                        if (msg.msg-id > 0) {
+                                            root.reply-to-id = msg.msg-id;
+                                            root.reply-to-preview = msg.sender + ": " + msg.text;
+                                        }
+                                    }
+                                    Text {
+                                        width: parent.width;
+                                        text: msg.is-system ? "* " + msg.text : msg.sender + ": " + msg.text;
+                                        font-size: root.chat-font-px;
+                                        font-weight: msg.is-system ? 400 : 500;
+                                        wrap: word-wrap;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                                if msg.link-url != "": Button {
+                                    text: "Abrir URL";
+                                    clicked => { root.open-url-clicked(msg.link-url); }
+                                }
                             }
                         }
                     }
@@ -431,8 +736,31 @@ export component MainWindow inherits Window {
                         font-size: 11px;
                     }
 
-                    HorizontalBox {
+                    if root.reply-to-preview != "": HorizontalBox {
                         spacing: 6px;
+                        Text {
+                            text: "Respondiendo a: " + root.reply-to-preview;
+                            font-size: 11px;
+                            horizontal-stretch: 1;
+                            vertical-alignment: center;
+                        }
+                        Button {
+                            text: "Quitar cita";
+                            clicked => {
+                                root.reply-to-id = 0;
+                                root.reply-to-preview = "";
+                            }
+                        }
+                    }
+
+                    HorizontalBox {
+                        spacing: 4px;
+                        Button { text: "👍"; clicked => { root.draft-text += "👍"; } }
+                        Button { text: "😀"; clicked => { root.draft-text += "😀"; } }
+                        Button { text: "🎉"; clicked => { root.draft-text += "🎉"; } }
+                        Button { text: "✅"; clicked => { root.draft-text += "✅"; } }
+                        Button { text: "🔥"; clicked => { root.draft-text += "🔥"; } }
+                        Rectangle { horizontal-stretch: 1; }
                         Button {
                             text: "Archivo...";
                             enabled: root.selected-peer-id != "";
@@ -456,6 +784,7 @@ export component MainWindow inherits Window {
                             horizontal-stretch: 1;
                             placeholder-text: "Mensaje o comando (/me, /msg, /nick, /topic, /join, /connect, /mass, /nudge, /whois, /clear)";
                             text <=> root.draft-text;
+                            edited(val) => { root.typing-edited(val); }
                             accepted(val) => {
                                 if (val != "") {
                                     root.send-input(val);

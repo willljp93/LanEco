@@ -85,6 +85,7 @@ fn resolve_preferred_ipv4(preferred_iface: Option<&str>) -> Ipv4Addr {
 #[derive(Debug, Clone)]
 pub struct ConnectedPeerInfo {
     pub peer_id: PeerId,
+    pub ed25519_pubkey: [u8; 32],
     pub nickname: String,
     pub remote_addr: SocketAddr,
     pub status: PresenceStatus,
@@ -104,15 +105,20 @@ pub enum NetEvent {
         reason: String,
     },
     ChannelMessage {
+        msg_id: u64,
         from_peer: PeerId,
         from_nick: String,
         channel: String,
         text: String,
+        reply_to_msg_id: Option<u64>,
         timestamp_unix_ms: u64,
     },
     PrivateMessage {
+        msg_id: u64,
+        from_peer: PeerId,
         from_nick: String,
         text: String,
+        reply_to_msg_id: Option<u64>,
         timestamp_unix_ms: u64,
     },
     ChannelTopicChanged {
@@ -169,10 +175,12 @@ pub enum NetCommand {
     SendChannelMessage {
         channel: String,
         text: String,
+        reply_to_msg_id: Option<u64>,
     },
     SendPrivateMessage {
         target_peer: PeerId,
         text: String,
+        reply_to_msg_id: Option<u64>,
     },
     SetChannelTopic {
         channel: String,
@@ -212,6 +220,11 @@ pub enum NetCommand {
         nickname: String,
         status: PresenceStatus,
         status_message: String,
+    },
+    UpdateRuntimeConfig {
+        privacy: PrivacyConfig,
+        transfers: TransfersConfig,
+        static_peers: Vec<SocketAddr>,
     },
     RediscoverPeers,
     ConnectStatic(SocketAddr),
@@ -446,7 +459,11 @@ impl P2pEngine {
                             NetCommand::JoinChannel { channel, password } => {
                                 state.channel_keys.write().await.insert(channel, password);
                             }
-                            NetCommand::SendChannelMessage { channel, text } => {
+                            NetCommand::SendChannelMessage {
+                                channel,
+                                text,
+                                reply_to_msg_id,
+                            } => {
                                 let key_opt = state
                                     .channel_keys
                                     .read()
@@ -473,12 +490,16 @@ impl P2pEngine {
                                     payload: WirePayload::ChannelMessage {
                                         channel,
                                         body,
-                                        reply_to_msg_id: None,
+                                        reply_to_msg_id,
                                     },
                                 };
                                 broadcast_envelope(&state, env).await;
                             }
-                            NetCommand::SendPrivateMessage { target_peer, text } => {
+                            NetCommand::SendPrivateMessage {
+                                target_peer,
+                                text,
+                                reply_to_msg_id,
+                            } => {
                                 let env = WireEnvelope {
                                     protocol_version: PROTOCOL_VERSION,
                                     msg_id: state.next_id(),
@@ -486,7 +507,7 @@ impl P2pEngine {
                                     payload: WirePayload::PrivateMessage {
                                         group_id: None,
                                         text,
-                                        reply_to_msg_id: None,
+                                        reply_to_msg_id,
                                     },
                                 };
                                 send_to_peer(&state, target_peer, env).await;
@@ -573,6 +594,23 @@ impl P2pEngine {
                                     },
                                 };
                                 broadcast_envelope(&state, env).await;
+                            }
+                            NetCommand::UpdateRuntimeConfig {
+                                privacy,
+                                transfers,
+                                static_peers,
+                            } => {
+                                *state.privacy_cfg.write().await = privacy;
+                                *state.transfers_cfg.write().await = transfers;
+                                static_targets = static_peers;
+                                for addr in &static_targets {
+                                    let st = state.clone();
+                                    let ep = endpoint.clone();
+                                    let target = *addr;
+                                    tokio::spawn(async move {
+                                        try_connect_peer(st, ep, target).await;
+                                    });
+                                }
                             }
                             NetCommand::RediscoverPeers => {
                                 let _ = beacon_tx.try_send(());
@@ -938,7 +976,9 @@ async fn handle_inbound_file_stream(
                         else {
                             continue;
                         };
-                        let part = dest.with_extension("laneco.part");
+                        let mut part_os = dest.as_os_str().to_os_string();
+                        part_os.push(".laneco.part");
+                        let part = PathBuf::from(part_os);
                         part_files.insert(chunk.entry_index, (part.clone(), dest.clone()));
                         (part, dest)
                     };
@@ -1135,6 +1175,7 @@ async fn connect_and_handshake(
 
     let info = ConnectedPeerInfo {
         peer_id: ack.peer_id,
+        ed25519_pubkey: ack.ed25519_pubkey,
         nickname: ack.nickname,
         remote_addr: conn.remote_address(),
         status: ack.status,
@@ -1251,6 +1292,7 @@ async fn handle_inbound_connection(state: Arc<SharedState>, conn: Connection) ->
 
     let info = ConnectedPeerInfo {
         peer_id: hello.peer_id,
+        ed25519_pubkey: hello.ed25519_pubkey,
         nickname: hello.nickname,
         remote_addr: advertised_addr,
         status: hello.status,
@@ -1348,49 +1390,74 @@ async fn run_peer_session(
                                     state.emit(NetEvent::PeerUpdated(u)).await;
                                 }
                             }
-                            WirePayload::ChannelMessage { channel, body, .. } => {
+                            WirePayload::ChannelMessage {
+                                channel,
+                                body,
+                                reply_to_msg_id,
+                            } => {
                                 let key_opt = state.channel_keys.read().await.get(&channel).cloned();
                                 let Some(channel_pass) = key_opt else {
                                     continue;
                                 };
                                 match (body, channel_pass) {
                                     (ChannelBody::PlainText(text), _) => {
-                                        state.emit(NetEvent::ChannelMessage {
-                                            from_peer: peer_id,
-                                            from_nick,
-                                            channel,
-                                            text,
-                                            timestamp_unix_ms: env.timestamp_unix_ms,
-                                        }).await;
-                                    }
-                                    (enc @ ChannelBody::Encrypted { .. }, Some(pass)) => {
-                                        if let Ok(text) = decrypt_channel_message(&pass, &enc) {
-                                            state.emit(NetEvent::ChannelMessage {
+                                        state
+                                            .emit(NetEvent::ChannelMessage {
+                                                msg_id: env.msg_id,
                                                 from_peer: peer_id,
                                                 from_nick,
                                                 channel,
                                                 text,
+                                                reply_to_msg_id,
                                                 timestamp_unix_ms: env.timestamp_unix_ms,
-                                            }).await;
+                                            })
+                                            .await;
+                                    }
+                                    (enc @ ChannelBody::Encrypted { .. }, Some(pass)) => {
+                                        if let Ok(text) = decrypt_channel_message(&pass, &enc) {
+                                            state
+                                                .emit(NetEvent::ChannelMessage {
+                                                    msg_id: env.msg_id,
+                                                    from_peer: peer_id,
+                                                    from_nick,
+                                                    channel,
+                                                    text,
+                                                    reply_to_msg_id,
+                                                    timestamp_unix_ms: env.timestamp_unix_ms,
+                                                })
+                                                .await;
                                         }
                                     }
                                     (ChannelBody::Encrypted { .. }, None) => {
-                                        state.emit(NetEvent::ChannelMessage {
-                                            from_peer: peer_id,
-                                            from_nick,
-                                            channel,
-                                            text: "[Mensaje cifrado: únete con contraseña mediante /join]".to_string(),
-                                            timestamp_unix_ms: env.timestamp_unix_ms,
-                                        }).await;
+                                        state
+                                            .emit(NetEvent::ChannelMessage {
+                                                msg_id: env.msg_id,
+                                                from_peer: peer_id,
+                                                from_nick,
+                                                channel,
+                                                text: "[Mensaje cifrado: únete con contraseña mediante /join]".to_string(),
+                                                reply_to_msg_id,
+                                                timestamp_unix_ms: env.timestamp_unix_ms,
+                                            })
+                                            .await;
                                     }
                                 }
                             }
-                            WirePayload::PrivateMessage { text, .. } => {
-                                state.emit(NetEvent::PrivateMessage {
-                                    from_nick,
-                                    text,
-                                    timestamp_unix_ms: env.timestamp_unix_ms,
-                                }).await;
+                            WirePayload::PrivateMessage {
+                                text,
+                                reply_to_msg_id,
+                                ..
+                            } => {
+                                state
+                                    .emit(NetEvent::PrivateMessage {
+                                        msg_id: env.msg_id,
+                                        from_peer: peer_id,
+                                        from_nick,
+                                        text,
+                                        reply_to_msg_id,
+                                        timestamp_unix_ms: env.timestamp_unix_ms,
+                                    })
+                                    .await;
                             }
                             WirePayload::ChannelTopic { channel, topic } => {
                                 state.emit(NetEvent::ChannelTopicChanged {

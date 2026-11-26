@@ -144,10 +144,19 @@ pub fn save_clipboard_image_to_temp(profile_dir: &Path) -> Result<PathBuf> {
     Ok(out_path)
 }
 
-#[derive(Debug, Clone, Copy)]
+pub fn copy_text_to_clipboard(text: &str) -> Result<()> {
+    let mut clipboard =
+        arboard::Clipboard::new().context("No se pudo acceder al portapapeles de Windows")?;
+    clipboard
+        .set_text(text.to_string())
+        .context("No se pudo copiar texto al portapapeles")
+}
+
+#[derive(Debug, Clone)]
 pub enum WinSystemEvent {
     HotkeyToggleWindow,
     PowerResumed,
+    FilesDropped(Vec<PathBuf>),
 }
 
 #[cfg(windows)]
@@ -156,13 +165,15 @@ mod win32_impl {
     use anyhow::{Context, Result, anyhow};
     use std::mem::size_of;
     use std::os::windows::process::CommandExt;
+    use std::path::PathBuf;
     use std::process::Command;
     use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicIsize, Ordering};
     use std::sync::mpsc::Sender;
     use tauri_winrt_notification::Toast;
     use windows::Win32::Foundation::{
         CloseHandle, ERROR_ALREADY_EXISTS, ERROR_SUCCESS, GetLastError, HANDLE, HWND, LPARAM,
-        LRESULT, WPARAM,
+        LRESULT, RECT, WPARAM,
     };
     use windows::Win32::System::Console::{ATTACH_PARENT_PROCESS, AllocConsole, AttachConsole};
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -176,12 +187,16 @@ mod win32_impl {
         GetLastInputInfo, HOT_KEY_MODIFIERS, LASTINPUTINFO, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT,
         MOD_SHIFT, RegisterHotKey, UnregisterHotKey,
     };
-    use windows::Win32::UI::Shell::ShellExecuteW;
+    use windows::Win32::UI::Shell::{
+        DragAcceptFiles, DragFinish, DragQueryFileW, HDROP, ShellExecuteW,
+    };
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DispatchMessageW, FLASHW_TIMERNOFG, FLASHW_TRAY,
-        FLASHWINFO, FindWindowW, FlashWindowEx, GetMessageW, MSG, PBT_APMRESUMEAUTOMATIC,
-        PBT_APMRESUMESUSPEND, RegisterClassExW, SW_HIDE, TranslateMessage, WM_HOTKEY,
-        WM_POWERBROADCAST, WNDCLASSEXW, WS_OVERLAPPEDWINDOW,
+        CallWindowProcW, CreateWindowExW, DefWindowProcW, DispatchMessageW, FLASHW_TIMERNOFG,
+        FLASHW_TRAY, FLASHWINFO, FindWindowW, FlashWindowEx, GWLP_WNDPROC, GetMessageW,
+        GetWindowRect, MSG, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, RegisterClassExW,
+        SW_HIDE, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetWindowLongPtrW,
+        SetWindowPos, TranslateMessage, WM_DROPFILES, WM_HOTKEY, WM_POWERBROADCAST, WNDCLASSEXW,
+        WNDPROC, WS_OVERLAPPEDWINDOW,
     };
     use windows::core::{HSTRING, PCWSTR, w};
 
@@ -189,6 +204,7 @@ mod win32_impl {
     const FIREWALL_RULE_NAME: &str = "LanEco P2P";
 
     static WIN_EVENT_TX: OnceLock<Sender<WinSystemEvent>> = OnceLock::new();
+    static PREV_MAIN_WNDPROC: AtomicIsize = AtomicIsize::new(0);
 
     pub struct SingleInstanceGuard {
         handle: HANDLE,
@@ -366,6 +382,116 @@ mod win32_impl {
         let _ = unsafe { FlashWindowEx(&info) };
     }
 
+    pub fn shake_window_by_title(window_title: &str) {
+        let title = window_title.to_string();
+        let _ = std::thread::Builder::new()
+            .name("laneco-shake".to_string())
+            .spawn(move || {
+                let title_w = HSTRING::from(&title);
+                let Ok(hwnd) = (unsafe { FindWindowW(PCWSTR::null(), &title_w) }) else {
+                    return;
+                };
+                if hwnd.0.is_null() {
+                    return;
+                }
+                let mut rect = RECT::default();
+                if unsafe { GetWindowRect(hwnd, &mut rect) }.is_err() {
+                    return;
+                }
+                let base_x = rect.left;
+                let base_y = rect.top;
+                let flags = SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
+                for dx in [-8, 8, -6, 6, -3, 3, 0] {
+                    let _ = unsafe { SetWindowPos(hwnd, None, base_x + dx, base_y, 0, 0, flags) };
+                    std::thread::sleep(std::time::Duration::from_millis(32));
+                }
+            });
+    }
+
+    pub fn open_external_url(url: &str) -> Result<()> {
+        let trimmed = url.trim();
+        if !trimmed.starts_with("https://") && !trimmed.starts_with("http://") {
+            return Err(anyhow!("Solo se permiten enlaces http:// o https://"));
+        }
+        let url_w = HSTRING::from(trimmed);
+        let hinst = unsafe {
+            ShellExecuteW(
+                None,
+                w!("open"),
+                &url_w,
+                None,
+                None,
+                SW_SHOWNORMAL,
+            )
+        };
+        if (hinst.0 as isize) <= 32 {
+            return Err(anyhow!("No se pudo abrir el enlace externo"));
+        }
+        Ok(())
+    }
+
+    unsafe extern "system" fn drag_drop_wnd_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        if msg == WM_DROPFILES {
+            let hdrop = HDROP(wparam.0 as *mut std::ffi::c_void);
+            let count = unsafe { DragQueryFileW(hdrop, u32::MAX, None) };
+            let mut paths = Vec::new();
+            for i in 0..count {
+                let len = unsafe { DragQueryFileW(hdrop, i, None) } as usize;
+                if len > 0 {
+                    let mut buf = vec![0u16; len + 1];
+                    let written = unsafe { DragQueryFileW(hdrop, i, Some(&mut buf)) } as usize;
+                    let s = String::from_utf16_lossy(&buf[..written]);
+                    if !s.is_empty() {
+                        paths.push(PathBuf::from(s));
+                    }
+                }
+            }
+            unsafe { DragFinish(hdrop) };
+            if !paths.is_empty()
+                && let Some(tx) = WIN_EVENT_TX.get()
+            {
+                let _ = tx.send(WinSystemEvent::FilesDropped(paths));
+            }
+            return LRESULT(0);
+        }
+
+        let prev_raw = PREV_MAIN_WNDPROC.load(Ordering::SeqCst);
+        if prev_raw != 0 {
+            let prev: WNDPROC = unsafe { std::mem::transmute::<isize, WNDPROC>(prev_raw) };
+            unsafe { CallWindowProcW(prev, hwnd, msg, wparam, lparam) }
+        } else {
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+    }
+
+    pub fn enable_drag_drop_by_title(window_title: &str) {
+        let title_w = HSTRING::from(window_title);
+        let Ok(hwnd) = (unsafe { FindWindowW(PCWSTR::null(), &title_w) }) else {
+            return;
+        };
+        if hwnd.0.is_null() {
+            return;
+        }
+        unsafe {
+            DragAcceptFiles(hwnd, true);
+            let new_proc = drag_drop_wnd_proc as *const () as isize;
+            let prev = SetWindowLongPtrW(hwnd, GWLP_WNDPROC, new_proc);
+            if prev != 0 && prev != new_proc {
+                let _ = PREV_MAIN_WNDPROC.compare_exchange(
+                    0,
+                    prev,
+                    Ordering::SeqCst,
+                    Ordering::SeqCst,
+                );
+            }
+        }
+    }
+
     fn parse_hotkey(spec: &str) -> (HOT_KEY_MODIFIERS, u32) {
         let mut mods = MOD_NOREPEAT;
         let mut vk: u32 = 0x56;
@@ -487,11 +613,17 @@ mod win32_impl {
     }
     pub fn show_toast_notification(_title: &str, _body: &str) {}
     pub fn flash_taskbar_by_title(_title: &str) {}
+    pub fn shake_window_by_title(_title: &str) {}
+    pub fn open_external_url(_url: &str) -> Result<()> {
+        Ok(())
+    }
+    pub fn enable_drag_drop_by_title(_title: &str) {}
     pub fn start_system_event_listener(_hotkey_spec: String, _tx: Sender<WinSystemEvent>) {}
 }
 
 pub use win32_impl::{
-    acquire_profile_mutex, attach_or_alloc_console, flash_taskbar_by_title, idle_seconds,
-    is_firewall_rule_present, request_firewall_rule_uac, set_windows_startup,
+    acquire_profile_mutex, attach_or_alloc_console, enable_drag_drop_by_title,
+    flash_taskbar_by_title, idle_seconds, is_firewall_rule_present, open_external_url,
+    request_firewall_rule_uac, set_windows_startup, shake_window_by_title,
     show_toast_notification, start_system_event_listener,
 };

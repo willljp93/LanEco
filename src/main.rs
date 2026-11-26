@@ -8,26 +8,31 @@ use anyhow::{Context, Result};
 use clap::Parser;
 use cli::CliArgs;
 use core::commands::{IrcCommand, ParsedInput, parse_chat_input};
-use core::config::{AppConfig, ThemeMode, TransferAcceptPolicy, TrustedPeerEntry};
-use core::crypto::NodeIdentity;
+use core::config::{
+    AppConfig, AppLanguage, FileConflictPolicy, MessageLayout, ThemeMode, TransferAcceptPolicy,
+    TrustedPeerEntry,
+};
+use core::crypto::{NodeIdentity, bytes_to_hex};
 use core::net::{NetCommand, NetEvent, P2pEngine, list_network_interfaces};
 use core::protocol::{ChatScope, PeerId, PresenceStatus};
 use core::storage::{HistoryStore, StoredMessage};
 use platform::audio::{SoundEvent, play_sound_for_event};
 use platform::tray::{TrayAction, TrayController};
 use platform::windows::{
-    WinSystemEvent, acquire_profile_mutex, attach_or_alloc_console, flash_taskbar_by_title,
-    idle_seconds, is_firewall_rule_present, request_firewall_rule_uac, resolve_profile_paths,
-    save_clipboard_image_to_temp, set_windows_startup, show_toast_notification,
-    start_system_event_listener,
+    WinSystemEvent, acquire_profile_mutex, attach_or_alloc_console, copy_text_to_clipboard,
+    enable_drag_drop_by_title, flash_taskbar_by_title, idle_seconds, is_firewall_rule_present,
+    open_external_url, request_firewall_rule_uac, resolve_profile_paths,
+    save_clipboard_image_to_temp, set_windows_startup, shake_window_by_title,
+    show_toast_notification, start_system_event_listener,
 };
 use slint::{CloseRequestResponse, ComponentHandle, Model, ModelRc, VecModel};
 use std::collections::HashMap;
+use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tracing::{info, warn};
 use tracing_appender::non_blocking::WorkerGuard;
 use tracing_subscriber::EnvFilter;
@@ -35,6 +40,13 @@ use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 
 slint::include_modules!();
+
+#[derive(Clone)]
+struct PeerDirEntry {
+    peer_id: PeerId,
+    ed25519_pubkey: [u8; 32],
+    nickname: String,
+}
 
 fn init_logging(logs_dir: &std::path::Path, with_console: bool) -> WorkerGuard {
     let file_appender = tracing_appender::rolling::daily(logs_dir, "laneco.log");
@@ -82,6 +94,16 @@ fn format_hms_from_ms(ms: u64) -> String {
     format!("{h:02}:{m:02}:{s:02}")
 }
 
+fn extract_first_url(text: &str) -> String {
+    for token in text.split_whitespace() {
+        let trimmed = token.trim_end_matches([',', '.', ')', ']', ';', '!']);
+        if trimmed.starts_with("https://") || trimmed.starts_with("http://") {
+            return trimmed.to_string();
+        }
+    }
+    String::new()
+}
+
 fn status_label(status: PresenceStatus) -> &'static str {
     match status {
         PresenceStatus::Available => "Disponible",
@@ -109,14 +131,35 @@ fn index_from_status(status: PresenceStatus) -> i32 {
     }
 }
 
+fn path_to_string(p: &Option<PathBuf>) -> String {
+    p.as_ref()
+        .map(|v| v.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+fn string_to_opt_path(s: &str) -> Option<PathBuf> {
+    let t = s.trim();
+    if t.is_empty() {
+        None
+    } else {
+        Some(PathBuf::from(t))
+    }
+}
+
 fn to_settings_data(cfg: &AppConfig, downloads_fallback: &std::path::Path) -> SettingsData {
     SettingsData {
         nickname: cfg.general.nickname.clone().into(),
+        language_index: match cfg.general.language {
+            AppLanguage::Es => 0,
+            AppLanguage::En => 1,
+        },
         launch_startup: cfg.general.launch_on_windows_startup,
         start_minimized: cfg.general.start_minimized,
         close_to_tray: cfg.general.close_to_tray,
+        check_firewall: cfg.general.check_firewall_on_startup,
         global_hotkey: cfg.general.global_hotkey.clone().into(),
         quic_port: cfg.network.quic_port.to_string().into(),
+        discovery_port: cfg.network.discovery_port.to_string().into(),
         enable_mdns: cfg.network.enable_mdns,
         enable_multicast: cfg.network.enable_multicast,
         multicast_group: cfg.network.multicast_group.clone().into(),
@@ -128,10 +171,29 @@ fn to_settings_data(cfg: &AppConfig, downloads_fallback: &std::path::Path) -> Se
             .unwrap_or_default()
             .into(),
         static_peers_csv: cfg.network.static_peers.join(", ").into(),
+        peer_timeout_secs: cfg.network.peer_timeout_secs.to_string().into(),
         enable_toast: cfg.notifications.enable_toast,
         respect_dnd: cfg.notifications.respect_windows_dnd,
         allow_mass_popups: cfg.notifications.allow_mass_message_popups,
         mute_all: cfg.notifications.mute_all,
+        nudge_cooldown_secs: cfg.notifications.nudge_cooldown_secs.to_string().into(),
+        snd_public_enabled: cfg.notifications.sounds.public_message.enabled,
+        snd_public_wav: path_to_string(&cfg.notifications.sounds.public_message.custom_wav_path)
+            .into(),
+        snd_private_enabled: cfg.notifications.sounds.private_message.enabled,
+        snd_private_wav: path_to_string(&cfg.notifications.sounds.private_message.custom_wav_path)
+            .into(),
+        snd_file_enabled: cfg.notifications.sounds.file_transfer.enabled,
+        snd_file_wav: path_to_string(&cfg.notifications.sounds.file_transfer.custom_wav_path)
+            .into(),
+        snd_presence_enabled: cfg.notifications.sounds.peer_presence.enabled,
+        snd_presence_wav: path_to_string(&cfg.notifications.sounds.peer_presence.custom_wav_path)
+            .into(),
+        snd_nudge_enabled: cfg.notifications.sounds.nudge.enabled,
+        snd_nudge_wav: path_to_string(&cfg.notifications.sounds.nudge.custom_wav_path).into(),
+        snd_mass_enabled: cfg.notifications.sounds.mass_message.enabled,
+        snd_mass_wav: path_to_string(&cfg.notifications.sounds.mass_message.custom_wav_path)
+            .into(),
         save_history: cfg.privacy.save_history,
         ephemeral_mode: cfg.privacy.ephemeral_mode,
         send_typing: cfg.privacy.send_typing_indicator,
@@ -144,6 +206,11 @@ fn to_settings_data(cfg: &AppConfig, downloads_fallback: &std::path::Path) -> Se
             .to_string_lossy()
             .as_ref()
             .into(),
+        accept_policy_index: match cfg.transfers.accept_policy {
+            TransferAcceptPolicy::AskAlways => 0,
+            TransferAcceptPolicy::AutoAcceptTrusted => 1,
+            TransferAcceptPolicy::AutoAcceptBelowLimit => 2,
+        },
         auto_accept_max_mb: cfg.transfers.auto_accept_max_mb.to_string().into(),
         bw_limit_kbps: cfg
             .transfers
@@ -151,6 +218,11 @@ fn to_settings_data(cfg: &AppConfig, downloads_fallback: &std::path::Path) -> Se
             .map(|v| v.to_string())
             .unwrap_or_default()
             .into(),
+        conflict_policy_index: match cfg.transfers.conflict_policy {
+            FileConflictPolicy::Rename => 0,
+            FileConflictPolicy::Overwrite => 1,
+            FileConflictPolicy::Skip => 2,
+        },
         theme_index: match cfg.appearance.theme {
             ThemeMode::System => 0,
             ThemeMode::Light => 1,
@@ -158,7 +230,43 @@ fn to_settings_data(cfg: &AppConfig, downloads_fallback: &std::path::Path) -> Se
         },
         font_size: cfg.appearance.chat_font_size.to_string().into(),
         show_timestamps: cfg.appearance.show_timestamps,
+        layout_index: match cfg.appearance.message_layout {
+            MessageLayout::Compact => 0,
+            MessageLayout::Bubbles => 1,
+        },
     }
+}
+
+fn summarize_privacy(cfg: &AppConfig) -> (String, String) {
+    let trusted = if cfg.privacy.trusted_peers.is_empty() {
+        "Ninguno".to_string()
+    } else {
+        cfg.privacy
+            .trusted_peers
+            .iter()
+            .map(|t| {
+                let short = t.peer_id.get(..16).unwrap_or(&t.peer_id);
+                match &t.alias {
+                    Some(a) => format!("{a} ({short})"),
+                    None => short.to_string(),
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+
+    let blocked = if cfg.privacy.blocked_peer_ids.is_empty() {
+        "Ninguno".to_string()
+    } else {
+        cfg.privacy
+            .blocked_peer_ids
+            .iter()
+            .map(|b| b.get(..16).unwrap_or(b).to_string())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+
+    (trusted, blocked)
 }
 
 fn push_chat_item(ui: &MainWindow, item: ChatMessageItem) {
@@ -169,6 +277,21 @@ fn push_chat_item(ui: &MainWindow, item: ChatMessageItem) {
     {
         model.push(item);
     }
+}
+
+fn system_chat(ui: &MainWindow, sender: &str, text: String) {
+    let url = extract_first_url(&text);
+    push_chat_item(
+        ui,
+        ChatMessageItem {
+            msg_id: 0,
+            sender: sender.into(),
+            timestamp: format_hms_from_ms(now_unix_ms()).into(),
+            text: text.into(),
+            link_url: url.into(),
+            is_system: true,
+        },
+    );
 }
 
 fn upsert_transfer(ui: &MainWindow, item: TransferItem) {
@@ -187,6 +310,47 @@ fn upsert_transfer(ui: &MainWindow, item: TransferItem) {
         }
         model.push(item);
     }
+}
+
+fn send_nudge_with_cooldown(
+    cfg_arc: &Arc<Mutex<AppConfig>>,
+    last_nudge: &Arc<Mutex<Option<Instant>>>,
+    handle: &core::net::P2pHandle,
+    rt_handle: &tokio::runtime::Handle,
+    target_peer: Option<PeerId>,
+    scope: ChatScope,
+    ui_weak: &slint::Weak<MainWindow>,
+) {
+    let cooldown_secs = cfg_arc
+        .lock()
+        .map(|c| c.notifications.nudge_cooldown_secs)
+        .unwrap_or(15);
+
+    if let Ok(mut guard) = last_nudge.lock() {
+        let now = Instant::now();
+        if let Some(prev) = *guard {
+            let elapsed = now.duration_since(prev).as_secs();
+            if elapsed < cooldown_secs {
+                let rem = cooldown_secs - elapsed;
+                if let Some(ui) = ui_weak.upgrade() {
+                    system_chat(
+                        &ui,
+                        "Zumbido",
+                        format!("Espera {rem}s antes de enviar otro zumbido."),
+                    );
+                }
+                return;
+            }
+        }
+        *guard = Some(now);
+    }
+
+    let h = handle.clone();
+    rt_handle.spawn(async move {
+        let _ = h
+            .send_command(NetCommand::SendNudge { target_peer, scope })
+            .await;
+    });
 }
 
 fn run() -> Result<()> {
@@ -259,11 +423,17 @@ fn run() -> Result<()> {
         .into_iter()
         .filter(|n| !n.is_loopback)
         .map(|n| {
-            let tag = if n.is_likely_virtual { " [virtual]" } else { "" };
+            let tag = if n.is_likely_virtual {
+                " [virtual]"
+            } else {
+                ""
+            };
             format!("{} ({}){tag}", n.name, n.ip)
         })
         .collect::<Vec<_>>()
         .join(", ");
+
+    let (trusted_summary, blocked_summary) = summarize_privacy(&config);
 
     main_window.set_window_title_text(window_title.clone().into());
     main_window.set_local_peer_short(identity.peer_id().short_hex().into());
@@ -279,6 +449,10 @@ fn run() -> Result<()> {
     } else {
         nics_summary.into()
     });
+    main_window.set_trusted_peers_summary(trusted_summary.into());
+    main_window.set_blocked_peers_summary(blocked_summary.into());
+    main_window.set_chat_font_px(f32::from(config.appearance.chat_font_size.clamp(10, 26)));
+    main_window.set_bubble_layout(config.appearance.message_layout == MessageLayout::Bubbles);
     main_window.set_settings(to_settings_data(&config, &paths.downloads_dir));
     main_window.invoke_apply_theme_mode(match config.appearance.theme {
         ThemeMode::System => 0,
@@ -296,10 +470,13 @@ fn run() -> Result<()> {
 
     if let Ok(saved) = history.load_recent("channel", "#Main", 100) {
         for m in saved {
+            let url = extract_first_url(&m.body);
             messages_model.push(ChatMessageItem {
+                msg_id: 0,
                 sender: m.sender_nick.into(),
                 timestamp: format_hms_from_ms(m.timestamp_unix_ms).into(),
                 text: m.body.into(),
+                link_url: url.into(),
                 is_system: m.is_system,
             });
         }
@@ -310,11 +487,14 @@ fn run() -> Result<()> {
     main_window.set_transfers(ModelRc::from(transfers_model));
 
     let shared_config = Arc::new(Mutex::new(config.clone()));
-    let peer_directory: Arc<Mutex<HashMap<String, PeerId>>> = Arc::new(Mutex::new(HashMap::new()));
+    let peer_directory: Arc<Mutex<HashMap<String, PeerDirEntry>>> =
+        Arc::new(Mutex::new(HashMap::new()));
     let current_status = Arc::new(Mutex::new(PresenceStatus::Available));
     let is_window_visible =
         Arc::new(AtomicBool::new(!(args.minimized || config.general.start_minimized)));
     let unread_count = Arc::new(AtomicUsize::new(0));
+    let last_outbound_nudge = Arc::new(Mutex::new(None::<Instant>));
+    let last_typing_sent = Arc::new(Mutex::new(None::<Instant>));
 
     let ui_weak_tray = main_window.as_weak();
     let vis_tray = is_window_visible.clone();
@@ -323,6 +503,7 @@ fn run() -> Result<()> {
     let p2p_tray = p2p_handle.clone();
     let rt_tray = rt.handle().clone();
     let status_tray = current_status.clone();
+    let title_tray = window_title.clone();
 
     let tray_ctrl = Arc::new(TrayController::new(
         &paths.profile_name,
@@ -335,12 +516,14 @@ fn run() -> Result<()> {
             let h = p2p_tray.clone();
             let rt_h = rt_tray.clone();
             let st_m = status_tray.clone();
+            let title = title_tray.clone();
 
             let _ = slint::invoke_from_event_loop(move || match action {
                 TrayAction::ShowWindow => {
                     if let Some(ui) = ui_w.upgrade() {
                         let _ = ui.show();
                         ui.window().set_minimized(false);
+                        enable_drag_drop_by_title(&title);
                         vis.store(true, Ordering::SeqCst);
                         unread.store(0, Ordering::SeqCst);
                     }
@@ -349,9 +532,12 @@ fn run() -> Result<()> {
                     if let Ok(mut g) = st_m.lock() {
                         *g = new_status;
                     }
-                    if let Some(ui) = ui_w.upgrade() {
+                    let status_msg = if let Some(ui) = ui_w.upgrade() {
                         ui.set_status_index(index_from_status(new_status));
-                    }
+                        ui.get_status_message().to_string()
+                    } else {
+                        String::new()
+                    };
                     let nick = cfg_m
                         .lock()
                         .map(|c| c.general.nickname.clone())
@@ -361,7 +547,7 @@ fn run() -> Result<()> {
                             .send_command(NetCommand::UpdatePresence {
                                 nickname: nick,
                                 status: new_status,
-                                status_message: String::new(),
+                                status_message: status_msg,
                             })
                             .await;
                     });
@@ -406,6 +592,14 @@ fn run() -> Result<()> {
 
     let (win_tx, win_rx) = std::sync::mpsc::channel::<WinSystemEvent>();
     start_system_event_listener(config.general.global_hotkey.clone(), win_tx);
+
+    if !(args.minimized || config.general.start_minimized) {
+        let title_dd = window_title.clone();
+        slint::Timer::single_shot(Duration::from_millis(350), move || {
+            enable_drag_drop_by_title(&title_dd);
+        });
+    }
+
     {
         let ui_weak_hk = main_window.as_weak();
         let vis_hk = is_window_visible.clone();
@@ -414,6 +608,8 @@ fn run() -> Result<()> {
         let prof_hk = paths.profile_name.clone();
         let h_hk = p2p_handle.clone();
         let rt_hk = rt.handle().clone();
+        let dir_dd = peer_directory.clone();
+        let title_dd = window_title.clone();
 
         let _ = std::thread::Builder::new()
             .name("laneco-win-bridge".to_string())
@@ -426,6 +622,7 @@ fn run() -> Result<()> {
                             let unread = unread_hk.clone();
                             let tray = tray_hk.clone();
                             let prof = prof_hk.clone();
+                            let title = title_dd.clone();
                             let _ = slint::invoke_from_event_loop(move || {
                                 let Some(ui) = ui_w.upgrade() else {
                                     return;
@@ -437,6 +634,7 @@ fn run() -> Result<()> {
                                 } else {
                                     let _ = ui.show();
                                     ui.window().set_minimized(false);
+                                    enable_drag_drop_by_title(&title);
                                     vis.store(true, Ordering::SeqCst);
                                     unread.store(0, Ordering::SeqCst);
                                     tray.update_tooltip(&prof, 0);
@@ -447,6 +645,68 @@ fn run() -> Result<()> {
                             let h = h_hk.clone();
                             rt_hk.spawn(async move {
                                 let _ = h.send_command(NetCommand::RediscoverPeers).await;
+                            });
+                        }
+                        WinSystemEvent::FilesDropped(dropped_paths) => {
+                            let ui_w = ui_weak_hk.clone();
+                            let dir = dir_dd.clone();
+                            let h = h_hk.clone();
+                            let rt_h = rt_hk.clone();
+                            let _ = slint::invoke_from_event_loop(move || {
+                                let Some(ui) = ui_w.upgrade() else {
+                                    return;
+                                };
+                                let count = dropped_paths.len();
+                                let private_id = ui.get_private_target_id().to_string();
+                                let targets: Vec<PeerId> = if !private_id.is_empty() {
+                                    dir.lock()
+                                        .ok()
+                                        .and_then(|g| g.get(&private_id).map(|e| vec![e.peer_id]))
+                                        .unwrap_or_default()
+                                } else {
+                                    dir.lock()
+                                        .ok()
+                                        .map(|g| g.values().map(|e| e.peer_id).collect())
+                                        .unwrap_or_default()
+                                };
+
+                                if targets.is_empty() {
+                                    system_chat(
+                                        &ui,
+                                        "Drag & Drop",
+                                        "No hay pares conectados para enviar los archivos arrastrados."
+                                            .to_string(),
+                                    );
+                                    return;
+                                }
+
+                                system_chat(
+                                    &ui,
+                                    "Drag & Drop",
+                                    format!(
+                                        "Enviando oferta de {count} elemento(s) a {} par(es)...",
+                                        targets.len()
+                                    ),
+                                );
+                                let scope = if !private_id.is_empty() {
+                                    ChatScope::Private
+                                } else {
+                                    ChatScope::Channel(ui.get_active_channel().to_string())
+                                };
+                                for target_peer in targets {
+                                    let hc = h.clone();
+                                    let sc = scope.clone();
+                                    let ps = dropped_paths.clone();
+                                    rt_h.spawn(async move {
+                                        let _ = hc
+                                            .send_command(NetCommand::OfferFiles {
+                                                target_peer,
+                                                scope: sc,
+                                                paths: ps,
+                                            })
+                                            .await;
+                                    });
+                                }
                             });
                         }
                     }
@@ -546,7 +806,7 @@ fn run() -> Result<()> {
         let rt_h = rt.handle().clone();
         let cfg_m = shared_config.clone();
         let st_m = current_status.clone();
-        main_window.on_status_changed(move |idx| {
+        main_window.on_status_changed(move |idx, custom_msg| {
             let st = status_from_index(idx);
             if let Ok(mut g) = st_m.lock() {
                 *g = st;
@@ -556,12 +816,157 @@ fn run() -> Result<()> {
                 .map(|c| c.general.nickname.clone())
                 .unwrap_or_else(|_| "Usuario".to_string());
             let hc = h.clone();
+            let msg = custom_msg.to_string();
             rt_h.spawn(async move {
                 let _ = hc
                     .send_command(NetCommand::UpdatePresence {
                         nickname: nick,
                         status: st,
-                        status_message: String::new(),
+                        status_message: msg,
+                    })
+                    .await;
+            });
+        });
+    }
+
+    {
+        let ui_weak = main_window.as_weak();
+        main_window.on_open_url_clicked(move |url| {
+            if let Err(err) = open_external_url(&url)
+                && let Some(ui) = ui_weak.upgrade()
+            {
+                system_chat(&ui, "Enlace", err.to_string());
+            }
+        });
+    }
+
+    {
+        let ui_weak = main_window.as_weak();
+        let full_id = identity.peer_id().to_string();
+        main_window.on_copy_peer_id_clicked(move || {
+            let msg = match copy_text_to_clipboard(&full_id) {
+                Ok(()) => "PeerId público copiado al portapapeles.".to_string(),
+                Err(err) => format!("Error copiando PeerId: {err}"),
+            };
+            if let Some(ui) = ui_weak.upgrade() {
+                system_chat(&ui, "Identidad", msg);
+            }
+        });
+    }
+
+    {
+        let h = p2p_handle.clone();
+        let rt_h = rt.handle().clone();
+        let cfg_t = shared_config.clone();
+        let last_t = last_typing_sent.clone();
+        let ui_weak = main_window.as_weak();
+        let dir_t = peer_directory.clone();
+        main_window.on_typing_edited(move |val| {
+            let enabled = cfg_t
+                .lock()
+                .map(|c| c.privacy.send_typing_indicator)
+                .unwrap_or(true);
+            if !enabled {
+                return;
+            }
+            let is_typing = !val.is_empty();
+            if is_typing
+                && let Ok(mut guard) = last_t.lock()
+            {
+                let now = Instant::now();
+                if let Some(prev) = *guard
+                    && now.duration_since(prev) < Duration::from_secs(2)
+                {
+                    return;
+                }
+                *guard = Some(now);
+            }
+            let Some(ui) = ui_weak.upgrade() else {
+                return;
+            };
+            let priv_id = ui.get_private_target_id().to_string();
+            let (target_peer, scope) = if !priv_id.is_empty() {
+                let tp = dir_t
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.get(&priv_id).map(|e| e.peer_id));
+                (tp, ChatScope::Private)
+            } else {
+                (None, ChatScope::Channel(ui.get_active_channel().to_string()))
+            };
+            let hc = h.clone();
+            rt_h.spawn(async move {
+                let _ = hc
+                    .send_command(NetCommand::SendTyping {
+                        target_peer,
+                        scope,
+                        is_typing,
+                    })
+                    .await;
+            });
+        });
+    }
+
+    {
+        let h = p2p_handle.clone();
+        let rt_h = rt.handle().clone();
+        let ui_weak = main_window.as_weak();
+        let hist = history.clone();
+        main_window.on_join_channel_clicked(move |raw_ch, raw_pass| {
+            let trimmed = raw_ch.trim();
+            if trimmed.is_empty() {
+                return;
+            }
+            let channel = if trimmed.starts_with('#') {
+                trimmed.to_string()
+            } else {
+                format!("#{trimmed}")
+            };
+            let pass_opt = if raw_pass.trim().is_empty() {
+                None
+            } else {
+                Some(raw_pass.to_string())
+            };
+
+            if let Some(ui) = ui_weak.upgrade() {
+                ui.set_active_channel(channel.clone().into());
+                if let Some(model) = ui
+                    .get_messages()
+                    .as_any()
+                    .downcast_ref::<VecModel<ChatMessageItem>>()
+                {
+                    model.clear();
+                }
+                if let Ok(saved) = hist.load_recent("channel", &channel, 100) {
+                    for m in saved {
+                        let url = extract_first_url(&m.body);
+                        push_chat_item(
+                            &ui,
+                            ChatMessageItem {
+                                msg_id: 0,
+                                sender: m.sender_nick.into(),
+                                timestamp: format_hms_from_ms(m.timestamp_unix_ms).into(),
+                                text: m.body.into(),
+                                link_url: url.into(),
+                                is_system: m.is_system,
+                            },
+                        );
+                    }
+                }
+                let enc_note = if pass_opt.is_some() {
+                    " (canal cifrado con ChaCha20-Poly1305)"
+                } else {
+                    ""
+                };
+                system_chat(&ui, "Canal", format!("Unido a {channel}{enc_note}"));
+            }
+
+            let hc = h.clone();
+            rt_h.spawn(async move {
+                let _ = hc
+                    .send_command(NetCommand::JoinChannel {
+                        channel,
+                        password: pass_opt,
                     })
                     .await;
             });
@@ -576,7 +981,7 @@ fn run() -> Result<()> {
             let Some(target) = dir_arc
                 .lock()
                 .ok()
-                .and_then(|g| g.get(short_id.as_str()).copied())
+                .and_then(|g| g.get(short_id.as_str()).map(|e| e.peer_id))
             else {
                 return;
             };
@@ -603,7 +1008,7 @@ fn run() -> Result<()> {
             let Some(target) = dir_arc
                 .lock()
                 .ok()
-                .and_then(|g| g.get(short_id.as_str()).copied())
+                .and_then(|g| g.get(short_id.as_str()).map(|e| e.peer_id))
             else {
                 return;
             };
@@ -632,7 +1037,7 @@ fn run() -> Result<()> {
             let Some(target) = dir_arc
                 .lock()
                 .ok()
-                .and_then(|g| g.get(short_id.as_str()).copied())
+                .and_then(|g| g.get(short_id.as_str()).map(|e| e.peer_id))
             else {
                 return;
             };
@@ -651,15 +1056,7 @@ fn run() -> Result<()> {
                 }
                 Err(err) => {
                     if let Some(ui) = ui_weak.upgrade() {
-                        push_chat_item(
-                            &ui,
-                            ChatMessageItem {
-                                sender: "Portapapeles".into(),
-                                timestamp: format_hms_from_ms(now_unix_ms()).into(),
-                                text: err.to_string().into(),
-                                is_system: true,
-                            },
-                        );
+                        system_chat(&ui, "Portapapeles", err.to_string());
                     }
                 }
             }
@@ -680,6 +1077,30 @@ fn run() -> Result<()> {
     }
 
     {
+        let ui_weak = main_window.as_weak();
+        main_window.on_browse_sound_wav(move |idx| {
+            if let Some(file) = rfd::FileDialog::new()
+                .add_filter("Audio WAV", &["wav"])
+                .pick_file()
+                && let Some(ui) = ui_weak.upgrade()
+            {
+                let path_str: slint::SharedString = file.to_string_lossy().as_ref().into();
+                let mut s = ui.get_settings();
+                match idx {
+                    0 => s.snd_public_wav = path_str,
+                    1 => s.snd_private_wav = path_str,
+                    2 => s.snd_file_wav = path_str,
+                    3 => s.snd_presence_wav = path_str,
+                    4 => s.snd_nudge_wav = path_str,
+                    5 => s.snd_mass_wav = path_str,
+                    _ => {}
+                }
+                ui.set_settings(s);
+            }
+        });
+    }
+
+    {
         let cfg_save = shared_config.clone();
         let cfg_path = paths.config_path.clone();
         let prof_name = paths.profile_name.clone();
@@ -687,17 +1108,27 @@ fn run() -> Result<()> {
         let h_save = p2p_handle.clone();
         let rt_save = rt.handle().clone();
         let ui_weak = main_window.as_weak();
+        let st_save = current_status.clone();
 
         main_window.on_save_settings(move |s| {
             if let Ok(mut cfg) = cfg_save.lock() {
                 cfg.general.nickname = s.nickname.to_string();
+                cfg.general.language = if s.language_index == 1 {
+                    AppLanguage::En
+                } else {
+                    AppLanguage::Es
+                };
                 cfg.general.launch_on_windows_startup = s.launch_startup;
                 cfg.general.start_minimized = s.start_minimized;
                 cfg.general.close_to_tray = s.close_to_tray;
+                cfg.general.check_firewall_on_startup = s.check_firewall;
                 cfg.general.global_hotkey = s.global_hotkey.to_string();
 
                 if let Ok(port) = s.quic_port.trim().parse::<u16>() {
                     cfg.network.quic_port = port;
+                }
+                if let Ok(dport) = s.discovery_port.trim().parse::<u16>() {
+                    cfg.network.discovery_port = dport;
                 }
                 cfg.network.enable_mdns = s.enable_mdns;
                 cfg.network.enable_multicast = s.enable_multicast;
@@ -712,11 +1143,35 @@ fn run() -> Result<()> {
                     .filter(|p| !p.is_empty())
                     .map(ToString::to_string)
                     .collect();
+                if let Ok(timeout) = s.peer_timeout_secs.trim().parse::<u64>() {
+                    cfg.network.peer_timeout_secs = timeout.max(10);
+                }
 
                 cfg.notifications.enable_toast = s.enable_toast;
                 cfg.notifications.respect_windows_dnd = s.respect_dnd;
                 cfg.notifications.allow_mass_message_popups = s.allow_mass_popups;
                 cfg.notifications.mute_all = s.mute_all;
+                if let Ok(cd) = s.nudge_cooldown_secs.trim().parse::<u64>() {
+                    cfg.notifications.nudge_cooldown_secs = cd;
+                }
+                cfg.notifications.sounds.public_message.enabled = s.snd_public_enabled;
+                cfg.notifications.sounds.public_message.custom_wav_path =
+                    string_to_opt_path(&s.snd_public_wav);
+                cfg.notifications.sounds.private_message.enabled = s.snd_private_enabled;
+                cfg.notifications.sounds.private_message.custom_wav_path =
+                    string_to_opt_path(&s.snd_private_wav);
+                cfg.notifications.sounds.file_transfer.enabled = s.snd_file_enabled;
+                cfg.notifications.sounds.file_transfer.custom_wav_path =
+                    string_to_opt_path(&s.snd_file_wav);
+                cfg.notifications.sounds.peer_presence.enabled = s.snd_presence_enabled;
+                cfg.notifications.sounds.peer_presence.custom_wav_path =
+                    string_to_opt_path(&s.snd_presence_wav);
+                cfg.notifications.sounds.nudge.enabled = s.snd_nudge_enabled;
+                cfg.notifications.sounds.nudge.custom_wav_path =
+                    string_to_opt_path(&s.snd_nudge_wav);
+                cfg.notifications.sounds.mass_message.enabled = s.snd_mass_enabled;
+                cfg.notifications.sounds.mass_message.custom_wav_path =
+                    string_to_opt_path(&s.snd_mass_wav);
                 tray_save.set_muted_checked(s.mute_all);
 
                 cfg.privacy.save_history = s.save_history;
@@ -730,15 +1185,20 @@ fn run() -> Result<()> {
                 if !dl.is_empty() {
                     cfg.transfers.download_dir = Some(PathBuf::from(dl));
                 }
+                cfg.transfers.accept_policy = match s.accept_policy_index {
+                    1 => TransferAcceptPolicy::AutoAcceptTrusted,
+                    2 => TransferAcceptPolicy::AutoAcceptBelowLimit,
+                    _ => TransferAcceptPolicy::AskAlways,
+                };
                 if let Ok(mb) = s.auto_accept_max_mb.trim().parse::<u64>() {
                     cfg.transfers.auto_accept_max_mb = mb;
-                    cfg.transfers.accept_policy = if mb > 0 {
-                        TransferAcceptPolicy::AutoAcceptBelowLimit
-                    } else {
-                        TransferAcceptPolicy::AskAlways
-                    };
                 }
                 cfg.transfers.bandwidth_limit_kbps = s.bw_limit_kbps.trim().parse::<u32>().ok();
+                cfg.transfers.conflict_policy = match s.conflict_policy_index {
+                    1 => FileConflictPolicy::Overwrite,
+                    2 => FileConflictPolicy::Skip,
+                    _ => FileConflictPolicy::Rename,
+                };
 
                 cfg.appearance.theme = match s.theme_index {
                     1 => ThemeMode::Light,
@@ -746,9 +1206,14 @@ fn run() -> Result<()> {
                     _ => ThemeMode::System,
                 };
                 if let Ok(fsz) = s.font_size.trim().parse::<u8>() {
-                    cfg.appearance.chat_font_size = fsz;
+                    cfg.appearance.chat_font_size = fsz.clamp(10, 26);
                 }
                 cfg.appearance.show_timestamps = s.show_timestamps;
+                cfg.appearance.message_layout = if s.layout_index == 1 {
+                    MessageLayout::Bubbles
+                } else {
+                    MessageLayout::Compact
+                };
 
                 let _ = set_windows_startup(
                     cfg.general.launch_on_windows_startup,
@@ -760,16 +1225,41 @@ fn run() -> Result<()> {
                 }
 
                 let new_nick = cfg.general.nickname.clone();
+                let font_px = f32::from(cfg.appearance.chat_font_size);
+                let status_now = st_save
+                    .lock()
+                    .map(|g| *g)
+                    .unwrap_or(PresenceStatus::Available);
+                let mut status_msg = String::new();
                 if let Some(ui) = ui_weak.upgrade() {
                     ui.set_nickname(new_nick.clone().into());
+                    ui.set_chat_font_px(font_px);
+                    status_msg = ui.get_status_message().to_string();
                 }
+
+                let static_addrs: Vec<SocketAddr> = cfg
+                    .network
+                    .static_peers
+                    .iter()
+                    .filter_map(|raw| raw.parse::<SocketAddr>().ok())
+                    .collect();
+                let priv_clone = cfg.privacy.clone();
+                let tr_clone = cfg.transfers.clone();
+
                 let hc = h_save.clone();
                 rt_save.spawn(async move {
                     let _ = hc
+                        .send_command(NetCommand::UpdateRuntimeConfig {
+                            privacy: priv_clone,
+                            transfers: tr_clone,
+                            static_peers: static_addrs,
+                        })
+                        .await;
+                    let _ = hc
                         .send_command(NetCommand::UpdatePresence {
                             nickname: new_nick,
-                            status: PresenceStatus::Available,
-                            status_message: String::new(),
+                            status: status_now,
+                            status_message: status_msg,
                         })
                         .await;
                 });
@@ -782,36 +1272,71 @@ fn run() -> Result<()> {
         let cfg_path = paths.config_path.clone();
         let dir_arc = peer_directory.clone();
         let ui_weak = main_window.as_weak();
+        let h_pin = p2p_handle.clone();
+        let rt_pin = rt.handle().clone();
+
         main_window.on_pin_peer_clicked(move |short_id| {
-            let Some(peer_id) = dir_arc
+            let Some(entry) = dir_arc
                 .lock()
                 .ok()
-                .and_then(|g| g.get(short_id.as_str()).copied())
+                .and_then(|g| g.get(short_id.as_str()).cloned())
             else {
                 return;
             };
+
             if let Ok(mut cfg) = cfg_tofu.lock() {
-                let hex = peer_id.to_string();
-                if !cfg.privacy.trusted_peers.iter().any(|t| t.peer_id == hex) {
+                let peer_hex = entry.peer_id.to_string();
+                let pubkey_hex = bytes_to_hex(&entry.ed25519_pubkey);
+                if let Some(existing) = cfg
+                    .privacy
+                    .trusted_peers
+                    .iter_mut()
+                    .find(|t| t.peer_id == peer_hex)
+                {
+                    existing.public_key_hex = pubkey_hex;
+                    existing.alias = Some(entry.nickname.clone());
+                    existing.verified_at_unix = now_unix_ms() / 1000;
+                } else {
                     cfg.privacy.trusted_peers.push(TrustedPeerEntry {
-                        peer_id: hex.clone(),
-                        public_key_hex: hex,
-                        alias: Some(short_id.to_string()),
+                        peer_id: peer_hex,
+                        public_key_hex: pubkey_hex,
+                        alias: Some(entry.nickname.clone()),
                         verified_at_unix: now_unix_ms() / 1000,
                     });
-                    let _ = cfg.save(&cfg_path);
                 }
+                let _ = cfg.save(&cfg_path);
+                let (trusted_sum, _) = summarize_privacy(&cfg);
+                if let Some(ui) = ui_weak.upgrade() {
+                    ui.set_trusted_peers_summary(trusted_sum.into());
+                }
+                let priv_clone = cfg.privacy.clone();
+                let tr_clone = cfg.transfers.clone();
+                let static_addrs: Vec<SocketAddr> = cfg
+                    .network
+                    .static_peers
+                    .iter()
+                    .filter_map(|raw| raw.parse::<SocketAddr>().ok())
+                    .collect();
+                let hc = h_pin.clone();
+                rt_pin.spawn(async move {
+                    let _ = hc
+                        .send_command(NetCommand::UpdateRuntimeConfig {
+                            privacy: priv_clone,
+                            transfers: tr_clone,
+                            static_peers: static_addrs,
+                        })
+                        .await;
+                });
             }
+
             if let Some(ui) = ui_weak.upgrade() {
-                push_chat_item(
+                system_chat(
                     &ui,
-                    ChatMessageItem {
-                        sender: "TOFU".into(),
-                        timestamp: format_hms_from_ms(now_unix_ms()).into(),
-                        text: format!("Huella {short_id} fijada como contacto de confianza.")
-                            .into(),
-                        is_system: true,
-                    },
+                    "TOFU",
+                    format!(
+                        "Huella {} ({}) fijada como contacto de confianza.",
+                        entry.nickname, short_id
+                    ),
                 );
             }
         });
@@ -822,31 +1347,122 @@ fn run() -> Result<()> {
         let cfg_path = paths.config_path.clone();
         let dir_arc = peer_directory.clone();
         let ui_weak = main_window.as_weak();
+        let h_blk = p2p_handle.clone();
+        let rt_blk = rt.handle().clone();
+
         main_window.on_block_peer_clicked(move |short_id| {
-            let Some(peer_id) = dir_arc
+            let Some(entry) = dir_arc
                 .lock()
                 .ok()
-                .and_then(|g| g.get(short_id.as_str()).copied())
+                .and_then(|g| g.get(short_id.as_str()).cloned())
             else {
                 return;
             };
             if let Ok(mut cfg) = cfg_blk.lock() {
-                let hex = peer_id.to_string();
+                let hex = entry.peer_id.to_string();
                 if !cfg.privacy.blocked_peer_ids.contains(&hex) {
                     cfg.privacy.blocked_peer_ids.push(hex);
                     let _ = cfg.save(&cfg_path);
                 }
+                let (_, blocked_sum) = summarize_privacy(&cfg);
+                if let Some(ui) = ui_weak.upgrade() {
+                    ui.set_blocked_peers_summary(blocked_sum.into());
+                }
+                let priv_clone = cfg.privacy.clone();
+                let tr_clone = cfg.transfers.clone();
+                let static_addrs: Vec<SocketAddr> = cfg
+                    .network
+                    .static_peers
+                    .iter()
+                    .filter_map(|raw| raw.parse::<SocketAddr>().ok())
+                    .collect();
+                let hc = h_blk.clone();
+                rt_blk.spawn(async move {
+                    let _ = hc
+                        .send_command(NetCommand::UpdateRuntimeConfig {
+                            privacy: priv_clone,
+                            transfers: tr_clone,
+                            static_peers: static_addrs,
+                        })
+                        .await;
+                });
             }
             if let Some(ui) = ui_weak.upgrade() {
-                push_chat_item(
+                system_chat(
                     &ui,
-                    ChatMessageItem {
-                        sender: "Seguridad".into(),
-                        timestamp: format_hms_from_ms(now_unix_ms()).into(),
-                        text: format!("Par {short_id} agregado a la lista de bloqueados.").into(),
-                        is_system: true,
-                    },
+                    "Seguridad",
+                    format!("Par {} ({short_id}) agregado a la lista de bloqueados.", entry.nickname),
                 );
+            }
+        });
+    }
+
+    {
+        let cfg_clr = shared_config.clone();
+        let cfg_path = paths.config_path.clone();
+        let ui_weak = main_window.as_weak();
+        let h_clr = p2p_handle.clone();
+        let rt_clr = rt.handle().clone();
+        main_window.on_clear_trusted_clicked(move || {
+            if let Ok(mut cfg) = cfg_clr.lock() {
+                cfg.privacy.trusted_peers.clear();
+                let _ = cfg.save(&cfg_path);
+                if let Some(ui) = ui_weak.upgrade() {
+                    ui.set_trusted_peers_summary("Ninguno".into());
+                }
+                let priv_clone = cfg.privacy.clone();
+                let tr_clone = cfg.transfers.clone();
+                let static_addrs: Vec<SocketAddr> = cfg
+                    .network
+                    .static_peers
+                    .iter()
+                    .filter_map(|raw| raw.parse::<SocketAddr>().ok())
+                    .collect();
+                let hc = h_clr.clone();
+                rt_clr.spawn(async move {
+                    let _ = hc
+                        .send_command(NetCommand::UpdateRuntimeConfig {
+                            privacy: priv_clone,
+                            transfers: tr_clone,
+                            static_peers: static_addrs,
+                        })
+                        .await;
+                });
+            }
+        });
+    }
+
+    {
+        let cfg_clr = shared_config.clone();
+        let cfg_path = paths.config_path.clone();
+        let ui_weak = main_window.as_weak();
+        let h_clr = p2p_handle.clone();
+        let rt_clr = rt.handle().clone();
+        main_window.on_clear_blocked_clicked(move || {
+            if let Ok(mut cfg) = cfg_clr.lock() {
+                cfg.privacy.blocked_peer_ids.clear();
+                let _ = cfg.save(&cfg_path);
+                if let Some(ui) = ui_weak.upgrade() {
+                    ui.set_blocked_peers_summary("Ninguno".into());
+                }
+                let priv_clone = cfg.privacy.clone();
+                let tr_clone = cfg.transfers.clone();
+                let static_addrs: Vec<SocketAddr> = cfg
+                    .network
+                    .static_peers
+                    .iter()
+                    .filter_map(|raw| raw.parse::<SocketAddr>().ok())
+                    .collect();
+                let hc = h_clr.clone();
+                rt_clr.spawn(async move {
+                    let _ = hc
+                        .send_command(NetCommand::UpdateRuntimeConfig {
+                            privacy: priv_clone,
+                            transfers: tr_clone,
+                            static_peers: static_addrs,
+                        })
+                        .await;
+                });
             }
         });
     }
@@ -859,29 +1475,90 @@ fn run() -> Result<()> {
         let hist = history.clone();
         let local_short = identity.peer_id().short_hex();
         let dir_chat = peer_directory.clone();
+        let nudge_cd = last_outbound_nudge.clone();
 
         main_window.on_send_input(move |raw| {
             let Some(ui) = ui_weak.upgrade() else {
                 return;
             };
             let active_channel = ui.get_active_channel().to_string();
+            let private_id = ui.get_private_target_id().to_string();
+            let private_nick = ui.get_private_target_nick().to_string();
+            let reply_id = ui.get_reply_to_id();
+            let reply_preview = ui.get_reply_to_preview().to_string();
+            let reply_to_msg_id = if reply_id > 0 {
+                Some(reply_id as u64)
+            } else {
+                None
+            };
+            ui.set_reply_to_id(0);
+            ui.set_reply_to_preview("".into());
+
             let my_nick = cfg_chat
                 .lock()
                 .map(|c| c.general.nickname.clone())
                 .unwrap_or_else(|_| "Usuario".to_string());
+            let show_ts = cfg_chat
+                .lock()
+                .map(|c| c.appearance.show_timestamps)
+                .unwrap_or(true);
             let now_ms = now_unix_ms();
+            let ts_str: slint::SharedString = if show_ts {
+                format_hms_from_ms(now_ms).into()
+            } else {
+                "".into()
+            };
 
             match parse_chat_input(&raw) {
                 ParsedInput::Message(text) => {
                     if text.is_empty() {
                         return;
                     }
+                    let final_text = if !reply_preview.is_empty() {
+                        format!("[Cita: {reply_preview}] {text}")
+                    } else {
+                        text
+                    };
+                    let url = extract_first_url(&final_text);
+
+                    if !private_id.is_empty()
+                        && let Some(target_peer) = dir_chat
+                            .lock()
+                            .ok()
+                            .and_then(|g| g.get(&private_id).map(|e| e.peer_id))
+                    {
+                        push_chat_item(
+                            &ui,
+                            ChatMessageItem {
+                                msg_id: 0,
+                                sender: format!("[Privado -> {private_nick}]").into(),
+                                timestamp: ts_str,
+                                text: final_text.clone().into(),
+                                link_url: url.into(),
+                                is_system: false,
+                            },
+                        );
+                        let h = handle.clone();
+                        rt_handle.spawn(async move {
+                            let _ = h
+                                .send_command(NetCommand::SendPrivateMessage {
+                                    target_peer,
+                                    text: final_text,
+                                    reply_to_msg_id,
+                                })
+                                .await;
+                        });
+                        return;
+                    }
+
                     push_chat_item(
                         &ui,
                         ChatMessageItem {
+                            msg_id: 0,
                             sender: my_nick.clone().into(),
-                            timestamp: format_hms_from_ms(now_ms).into(),
-                            text: text.clone().into(),
+                            timestamp: ts_str,
+                            text: final_text.clone().into(),
+                            link_url: url.into(),
                             is_system: false,
                         },
                     );
@@ -890,7 +1567,7 @@ fn run() -> Result<()> {
                         scope_name: active_channel.clone(),
                         sender_peer_id: local_short.clone(),
                         sender_nick: my_nick,
-                        body: text.clone(),
+                        body: final_text.clone(),
                         is_system: false,
                         timestamp_unix_ms: now_ms,
                     });
@@ -899,7 +1576,8 @@ fn run() -> Result<()> {
                         let _ = h
                             .send_command(NetCommand::SendChannelMessage {
                                 channel: active_channel,
-                                text,
+                                text: final_text,
+                                reply_to_msg_id,
                             })
                             .await;
                     });
@@ -907,21 +1585,14 @@ fn run() -> Result<()> {
                 ParsedInput::Command(cmd) => match cmd {
                     IrcCommand::Action { text } => {
                         let formatted = format!("* {my_nick} {text}");
-                        push_chat_item(
-                            &ui,
-                            ChatMessageItem {
-                                sender: "".into(),
-                                timestamp: format_hms_from_ms(now_ms).into(),
-                                text: formatted.clone().into(),
-                                is_system: true,
-                            },
-                        );
+                        system_chat(&ui, "", formatted.clone());
                         let h = handle.clone();
                         rt_handle.spawn(async move {
                             let _ = h
                                 .send_command(NetCommand::SendChannelMessage {
                                     channel: active_channel,
                                     text: formatted,
+                                    reply_to_msg_id: None,
                                 })
                                 .await;
                         });
@@ -930,7 +1601,7 @@ fn run() -> Result<()> {
                         let mut resolved_peer = dir_chat
                             .lock()
                             .ok()
-                            .and_then(|g| g.get(&target).copied());
+                            .and_then(|g| g.get(&target).map(|e| e.peer_id));
                         if resolved_peer.is_none()
                             && let Some(peers_model) =
                                 ui.get_peers().as_any().downcast_ref::<VecModel<PeerItem>>()
@@ -942,18 +1613,21 @@ fn run() -> Result<()> {
                                     resolved_peer = dir_chat
                                         .lock()
                                         .ok()
-                                        .and_then(|g| g.get(row.peer_id.as_str()).copied());
+                                        .and_then(|g| g.get(row.peer_id.as_str()).map(|e| e.peer_id));
                                     break;
                                 }
                             }
                         }
                         if let Some(target_peer) = resolved_peer {
+                            let url = extract_first_url(&text);
                             push_chat_item(
                                 &ui,
                                 ChatMessageItem {
+                                    msg_id: 0,
                                     sender: format!("[Privado -> {target}]").into(),
-                                    timestamp: format_hms_from_ms(now_ms).into(),
+                                    timestamp: ts_str,
                                     text: text.clone().into(),
+                                    link_url: url.into(),
                                     is_system: false,
                                 },
                             );
@@ -963,31 +1637,16 @@ fn run() -> Result<()> {
                                     .send_command(NetCommand::SendPrivateMessage {
                                         target_peer,
                                         text,
+                                        reply_to_msg_id,
                                     })
                                     .await;
                             });
                         } else {
-                            push_chat_item(
-                                &ui,
-                                ChatMessageItem {
-                                    sender: "Error".into(),
-                                    timestamp: format_hms_from_ms(now_ms).into(),
-                                    text: format!("Par '{target}' no encontrado.").into(),
-                                    is_system: true,
-                                },
-                            );
+                            system_chat(&ui, "Error", format!("Par '{target}' no encontrado."));
                         }
                     }
                     IrcCommand::Connect { addr } => {
-                        push_chat_item(
-                            &ui,
-                            ChatMessageItem {
-                                sender: "Red".into(),
-                                timestamp: format_hms_from_ms(now_ms).into(),
-                                text: format!("Conectando a {addr}...").into(),
-                                is_system: true,
-                            },
-                        );
+                        system_chat(&ui, "Red", format!("Conectando a {addr}..."));
                         let h = handle.clone();
                         rt_handle.spawn(async move {
                             let _ = h.send_command(NetCommand::ConnectStatic(addr)).await;
@@ -998,13 +1657,14 @@ fn run() -> Result<()> {
                             c.general.nickname = new_nick.clone();
                         }
                         ui.set_nickname(new_nick.clone().into());
+                        let status_msg = ui.get_status_message().to_string();
                         let h = handle.clone();
                         rt_handle.spawn(async move {
                             let _ = h
                                 .send_command(NetCommand::UpdatePresence {
                                     nickname: new_nick,
                                     status: PresenceStatus::Available,
-                                    status_message: String::new(),
+                                    status_message: status_msg,
                                 })
                                 .await;
                         });
@@ -1022,6 +1682,8 @@ fn run() -> Result<()> {
                         });
                     }
                     IrcCommand::Join { channel, password } => {
+                        ui.set_private_target_id("".into());
+                        ui.set_private_target_nick("".into());
                         ui.set_active_channel(channel.clone().into());
                         if let Some(model) = ui
                             .get_messages()
@@ -1064,27 +1726,19 @@ fn run() -> Result<()> {
                                     break;
                                 }
                             }
-                            push_chat_item(
-                                &ui,
-                                ChatMessageItem {
-                                    sender: "WHOIS".into(),
-                                    timestamp: format_hms_from_ms(now_ms).into(),
-                                    text: info_txt.into(),
-                                    is_system: true,
-                                },
-                            );
+                            system_chat(&ui, "WHOIS", info_txt);
                         }
                     }
                     IrcCommand::Nudge => {
-                        let h = handle.clone();
-                        rt_handle.spawn(async move {
-                            let _ = h
-                                .send_command(NetCommand::SendNudge {
-                                    target_peer: None,
-                                    scope: ChatScope::Channel(active_channel),
-                                })
-                                .await;
-                        });
+                        send_nudge_with_cooldown(
+                            &cfg_chat,
+                            &nudge_cd,
+                            &handle,
+                            &rt_handle,
+                            None,
+                            ChatScope::Channel(active_channel),
+                            &ui_weak,
+                        );
                     }
                     IrcCommand::Mass { text } => {
                         ui.set_mass_banner(format!("{my_nick}: {text}").into());
@@ -1099,27 +1753,15 @@ fn run() -> Result<()> {
                         });
                     }
                     IrcCommand::Help => {
-                        push_chat_item(
+                        system_chat(
                             &ui,
-                            ChatMessageItem {
-                                sender: "Ayuda".into(),
-                                timestamp: format_hms_from_ms(now_ms).into(),
-                                text: "Comandos: /me, /msg, /connect, /nick, /topic, /join <#canal> [clave], /mass, /nudge, /whois, /clear".into(),
-                                is_system: true,
-                            },
+                            "Ayuda",
+                            "Comandos: /me, /msg, /connect, /nick, /topic, /join <#canal> [clave], /mass, /nudge, /whois, /clear".to_string(),
                         );
                     }
                 },
                 ParsedInput::InvalidCommand(err) => {
-                    push_chat_item(
-                        &ui,
-                        ChatMessageItem {
-                            sender: "Error".into(),
-                            timestamp: format_hms_from_ms(now_ms).into(),
-                            text: err.into(),
-                            is_system: true,
-                        },
-                    );
+                    system_chat(&ui, "Error", err);
                 }
             }
         });
@@ -1129,17 +1771,56 @@ fn run() -> Result<()> {
         let h = p2p_handle.clone();
         let rt_h = rt.handle().clone();
         let ui_weak = main_window.as_weak();
+        let cfg_n = shared_config.clone();
+        let nudge_cd = last_outbound_nudge;
+        let dir_n = peer_directory.clone();
+
         main_window.on_nudge_clicked(move || {
-            let ch = ui_weak
+            let (priv_id, ch) = ui_weak
                 .upgrade()
-                .map(|u| u.get_active_channel().to_string())
-                .unwrap_or_else(|| "#Main".to_string());
+                .map(|u| {
+                    (
+                        u.get_private_target_id().to_string(),
+                        u.get_active_channel().to_string(),
+                    )
+                })
+                .unwrap_or_else(|| (String::new(), "#Main".to_string()));
+            let (target_peer, scope) = if !priv_id.is_empty() {
+                let tp = dir_n
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.get(&priv_id).map(|e| e.peer_id));
+                (tp, ChatScope::Private)
+            } else {
+                (None, ChatScope::Channel(ch))
+            };
+            send_nudge_with_cooldown(&cfg_n, &nudge_cd, &h, &rt_h, target_peer, scope, &ui_weak);
+        });
+    }
+
+    {
+        let h = p2p_handle.clone();
+        let rt_h = rt.handle().clone();
+        let ui_weak = main_window.as_weak();
+        let cfg_m = shared_config.clone();
+        main_window.on_mass_clicked(move |raw_text| {
+            let text = raw_text.trim().to_string();
+            if text.is_empty() {
+                return;
+            }
+            let my_nick = cfg_m
+                .lock()
+                .map(|c| c.general.nickname.clone())
+                .unwrap_or_else(|_| "Usuario".to_string());
+            if let Some(ui) = ui_weak.upgrade() {
+                ui.set_mass_banner(format!("{my_nick}: {text}").into());
+            }
             let hc = h.clone();
             rt_h.spawn(async move {
                 let _ = hc
-                    .send_command(NetCommand::SendNudge {
-                        target_peer: None,
-                        scope: ChatScope::Channel(ch),
+                    .send_command(NetCommand::SendMassMessage {
+                        text,
+                        urgent_popup: true,
                     })
                     .await;
             });
@@ -1256,14 +1937,14 @@ fn run() -> Result<()> {
     }
 
     let ui_weak_events = main_window.as_weak();
-    let dir_events = peer_directory.clone();
-    let hist_events = history.clone();
-    let cfg_events = shared_config.clone();
-    let status_events = current_status.clone();
-    let vis_events = is_window_visible.clone();
-    let unread_events = unread_count.clone();
-    let tray_events = tray_ctrl.clone();
-    let prof_events = paths.profile_name.clone();
+    let dir_events = peer_directory;
+    let hist_events = history;
+    let cfg_events = shared_config;
+    let status_events = current_status;
+    let vis_events = is_window_visible;
+    let unread_events = unread_count;
+    let tray_events = tray_ctrl;
+    let prof_events = paths.profile_name;
     let title_events = window_title;
 
     rt.spawn(async move {
@@ -1274,6 +1955,7 @@ fn run() -> Result<()> {
                 ref channel,
                 ref text,
                 timestamp_unix_ms,
+                ..
             } = ev
             {
                 let _ = hist_events.insert_message(&StoredMessage {
@@ -1290,7 +1972,29 @@ fn run() -> Result<()> {
             if let NetEvent::PeerConnected(ref p) = ev
                 && let Ok(mut g) = dir_events.lock()
             {
-                g.insert(p.peer_id.short_hex(), p.peer_id);
+                g.insert(
+                    p.peer_id.short_hex(),
+                    PeerDirEntry {
+                        peer_id: p.peer_id,
+                        ed25519_pubkey: p.ed25519_pubkey,
+                        nickname: p.nickname.clone(),
+                    },
+                );
+            } else if let NetEvent::PeerUpdated(ref p) = ev
+                && let Ok(mut g) = dir_events.lock()
+            {
+                g.insert(
+                    p.peer_id.short_hex(),
+                    PeerDirEntry {
+                        peer_id: p.peer_id,
+                        ed25519_pubkey: p.ed25519_pubkey,
+                        nickname: p.nickname.clone(),
+                    },
+                );
+            } else if let NetEvent::PeerDisconnected { peer_id, .. } = ev
+                && let Ok(mut g) = dir_events.lock()
+            {
+                g.remove(&peer_id.short_hex());
             }
 
             let is_dnd = status_events
@@ -1322,6 +2026,7 @@ fn run() -> Result<()> {
                         NetEvent::NudgeReceived { from_nick } => {
                             play_sound_for_event(&cfg.notifications, SoundEvent::Nudge);
                             flash_taskbar_by_title(&title_events);
+                            shake_window_by_title(&title_events);
                             if cfg.notifications.enable_toast {
                                 show_toast_notification(
                                     "Zumbido",
@@ -1351,7 +2056,7 @@ fn run() -> Result<()> {
                                 );
                             }
                         }
-                        NetEvent::PeerConnected(_) => {
+                        NetEvent::PeerConnected(_) | NetEvent::PeerDisconnected { .. } => {
                             play_sound_for_event(&cfg.notifications, SoundEvent::PeerPresence);
                         }
                         _ => {}
@@ -1377,14 +2082,10 @@ fn run() -> Result<()> {
                 };
                 match ev {
                     NetEvent::Listening { bind_addr } => {
-                        push_chat_item(
+                        system_chat(
                             &ui,
-                            ChatMessageItem {
-                                sender: "Sistema".into(),
-                                timestamp: format_hms_from_ms(now_unix_ms()).into(),
-                                text: format!("Escuchando QUIC/TLS 1.3 en {bind_addr}").into(),
-                                is_system: true,
-                            },
+                            "Sistema",
+                            format!("Escuchando QUIC/TLS 1.3 en {bind_addr}"),
                         );
                     }
                     NetEvent::PeerConnected(peer) => {
@@ -1399,17 +2100,13 @@ fn run() -> Result<()> {
                                 addr: peer.remote_addr.to_string().into(),
                                 trust: peer.trust.label().into(),
                                 status: status_label(peer.status).into(),
+                                status_message: peer.status_message.clone().into(),
                             });
                         }
-                        push_chat_item(
+                        system_chat(
                             &ui,
-                            ChatMessageItem {
-                                sender: "Sistema".into(),
-                                timestamp: format_hms_from_ms(now_unix_ms()).into(),
-                                text: format!("{} se conectó ({})", peer.nickname, peer.remote_addr)
-                                    .into(),
-                                is_system: true,
-                            },
+                            "Sistema",
+                            format!("{} se conectó ({})", peer.nickname, peer.remote_addr),
                         );
                     }
                     NetEvent::PeerUpdated(peer) => {
@@ -1431,6 +2128,7 @@ fn run() -> Result<()> {
                                             addr: peer.remote_addr.to_string().into(),
                                             trust: peer.trust.label().into(),
                                             status: status_label(peer.status).into(),
+                                            status_message: peer.status_message.into(),
                                         },
                                     );
                                     break;
@@ -1454,55 +2152,73 @@ fn run() -> Result<()> {
                                 }
                             }
                         }
-                        push_chat_item(
+                        system_chat(
                             &ui,
-                            ChatMessageItem {
-                                sender: "Sistema".into(),
-                                timestamp: format_hms_from_ms(now_unix_ms()).into(),
-                                text: format!(
-                                    "Par {} desconectado: {reason}",
-                                    peer_id.short_hex()
-                                )
-                                .into(),
-                                is_system: true,
-                            },
+                            "Sistema",
+                            format!("Par {} desconectado: {reason}", peer_id.short_hex()),
                         );
                     }
                     NetEvent::ChannelMessage {
+                        msg_id,
                         from_nick,
                         channel,
                         text,
+                        reply_to_msg_id,
                         timestamp_unix_ms,
                         ..
                     } => {
                         if ui.get_active_channel().as_str() == channel {
                             let show_ts = ui.get_settings().show_timestamps;
+                            let display_text = if let Some(rid) = reply_to_msg_id {
+                                format!("[Resp #{rid}] {text}")
+                            } else {
+                                text
+                            };
+                            let url = extract_first_url(&display_text);
                             push_chat_item(
                                 &ui,
                                 ChatMessageItem {
+                                    msg_id: msg_id as i32,
                                     sender: from_nick.into(),
                                     timestamp: if show_ts {
                                         format_hms_from_ms(timestamp_unix_ms).into()
                                     } else {
                                         "".into()
                                     },
-                                    text: text.into(),
+                                    text: display_text.into(),
+                                    link_url: url.into(),
                                     is_system: false,
                                 },
                             );
                         }
                     }
                     NetEvent::PrivateMessage {
+                        msg_id,
+                        from_peer: _,
                         from_nick,
                         text,
+                        reply_to_msg_id,
                         timestamp_unix_ms,
                     } => {
+                        let show_ts = ui.get_settings().show_timestamps;
+                        let display_text = if let Some(rid) = reply_to_msg_id {
+                            format!("[Resp #{rid}] {text}")
+                        } else {
+                            text
+                        };
+                        let url = extract_first_url(&display_text);
                         push_chat_item(
                             &ui,
                             ChatMessageItem {
+                                msg_id: msg_id as i32,
                                 sender: format!("[Privado] {from_nick}").into(),
-                                timestamp: format_hms_from_ms(timestamp_unix_ms).into(),
-                                text: text.into(),
+                                timestamp: if show_ts {
+                                    format_hms_from_ms(timestamp_unix_ms).into()
+                                } else {
+                                    "".into()
+                                },
+                                text: display_text.into(),
+                                link_url: url.into(),
                                 is_system: false,
                             },
                         );
@@ -1515,28 +2231,16 @@ fn run() -> Result<()> {
                         if ui.get_active_channel().as_str() == channel {
                             ui.set_channel_topic(topic.clone().into());
                         }
-                        push_chat_item(
+                        system_chat(
                             &ui,
-                            ChatMessageItem {
-                                sender: "Topic".into(),
-                                timestamp: format_hms_from_ms(now_unix_ms()).into(),
-                                text: format!("{by_nick} cambió tema de {channel}: {topic}").into(),
-                                is_system: true,
-                            },
+                            "Topic",
+                            format!("{by_nick} cambió tema de {channel}: {topic}"),
                         );
                     }
                     NetEvent::NudgeReceived { from_nick } => {
                         let _ = ui.show();
                         ui.window().set_minimized(false);
-                        push_chat_item(
-                            &ui,
-                            ChatMessageItem {
-                                sender: "ZUMBIDO".into(),
-                                timestamp: format_hms_from_ms(now_unix_ms()).into(),
-                                text: format!("¡{from_nick} envió un zumbido!").into(),
-                                is_system: true,
-                            },
-                        );
+                        system_chat(&ui, "ZUMBIDO", format!("¡{from_nick} envió un zumbido!"));
                     }
                     NetEvent::MassMessageReceived {
                         from_nick,
@@ -1657,15 +2361,7 @@ fn run() -> Result<()> {
                         );
                     }
                     NetEvent::DiscoveryWarning(msg) => {
-                        push_chat_item(
-                            &ui,
-                            ChatMessageItem {
-                                sender: "Aviso".into(),
-                                timestamp: format_hms_from_ms(now_unix_ms()).into(),
-                                text: msg.into(),
-                                is_system: true,
-                            },
-                        );
+                        system_chat(&ui, "Aviso", msg);
                     }
                 }
             });

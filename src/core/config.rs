@@ -21,7 +21,6 @@ pub struct GeneralConfig {
     pub launch_on_windows_startup: bool,
     pub start_minimized: bool,
     pub close_to_tray: bool,
-    #[allow(dead_code)]
     pub language: AppLanguage,
     pub check_firewall_on_startup: bool,
     pub global_hotkey: String,
@@ -88,7 +87,6 @@ pub struct NotificationsConfig {
     pub respect_windows_dnd: bool,
     pub allow_mass_message_popups: bool,
     pub mute_all: bool,
-    #[allow(dead_code)]
     pub nudge_cooldown_secs: u64,
     pub sounds: SoundEventsConfig,
 }
@@ -179,9 +177,7 @@ impl Default for PrivacyConfig {
 pub struct TrustedPeerEntry {
     pub peer_id: String,
     pub public_key_hex: String,
-    #[allow(dead_code)]
     pub alias: Option<String>,
-    #[allow(dead_code)]
     pub verified_at_unix: u64,
 }
 
@@ -231,7 +227,6 @@ pub struct AppearanceConfig {
     pub theme: ThemeMode,
     pub chat_font_size: u8,
     pub show_timestamps: bool,
-    #[allow(dead_code)]
     pub message_layout: MessageLayout,
 }
 
