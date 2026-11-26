@@ -114,12 +114,13 @@ export component UserListItem inherits Rectangle {
         }
 
         // Botón discreto contextual al pasar el cursor o seleccionar
-        if row-touch.has-hover || root.is-selected || menu-touch.has-hover: VerticalLayout {
+        VerticalLayout {
             alignment: center;
             Rectangle {
                 width: 26px;
                 height: 26px;
                 border-radius: Theme.radius-sm;
+                opacity: (row-touch.has-hover || root.is-selected || menu-touch.has-hover) ? 1.0 : 0.0;
                 background: menu-touch.has-hover ? Theme.bg-surface : transparent;
 
                 FluentIcon {

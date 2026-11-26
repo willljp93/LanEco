@@ -162,10 +162,11 @@ export component MessageBubble inherits Rectangle {
                         vertical-alignment: center;
                     }
                     Rectangle { horizontal-stretch: 1; }
-                    if root.msg.msg-id > 0 && (msg-hover.has-hover || reply-touch.has-hover): Rectangle {
+                    if root.msg.msg-id > 0: Rectangle {
                         width: 22px;
                         height: 20px;
                         border-radius: Theme.radius-sm;
+                        opacity: (msg-hover.has-hover || reply-touch.has-hover) ? 1.0 : 0.0;
                         background: reply-touch.has-hover ? Theme.bg-hover : transparent;
                         FluentIcon {
                             x: (parent.width - self.width) / 2;
