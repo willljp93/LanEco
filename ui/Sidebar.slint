@@ -22,7 +22,8 @@ export component Sidebar inherits Rectangle {
     callback rediscover-clicked();
     callback open-settings-clicked();
 
-    width: 256px;
+    in property <length> sidebar-width: 248px;
+    width: root.sidebar-width;
     background: Theme.bg-sidebar;
 
     HorizontalLayout {

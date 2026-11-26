@@ -23,6 +23,8 @@ export component TransferPanel inherits Rectangle {
     callback transfer-toggle-pause(int);
     callback transfer-cancel(int);
 
+    in property <length> panel-width: 296px;
+
     clip: true;
     background: Theme.bg-sidebar;
     border-width: root.is-open ? 1px : 0px;
@@ -30,7 +32,7 @@ export component TransferPanel inherits Rectangle {
 
     states [
         open when root.is-open : {
-            width: 300px;
+            width: root.panel-width;
             opacity: 1.0;
         }
         closed when !root.is-open : {
@@ -45,7 +47,7 @@ export component TransferPanel inherits Rectangle {
     }
 
     if root.width > 40px: VerticalLayout {
-        width: 300px;
+        width: root.panel-width;
         height: 100%;
         padding: 12px;
         spacing: 12px;

@@ -79,39 +79,36 @@ export struct SettingsData {
 }
 
 export global Theme {
-    out property <bool> is-dark: Palette.color-scheme == ColorScheme.dark;
+    // Derivado directamente de Palette para sincronizar 100% con Fluent (Sistema/Claro/Oscuro)
+    out property <brush> bg-base: Palette.background;
+    out property <brush> bg-sidebar: Palette.alternate-background;
+    out property <brush> bg-surface: Palette.control-background;
+    out property <brush> bg-surface-alt: Palette.alternate-background;
+    out property <brush> bg-hover: #808080.transparentize(0.86);
+    out property <brush> bg-selected: #0078D4.transparentize(0.82);
+    out property <brush> bg-input: Palette.control-background;
+    out property <brush> border-subtle: Palette.border;
+    out property <brush> border-strong: Palette.border;
 
-    // Paleta Windows 11 Fluent Design
-    out property <color> bg-base: is-dark ? #202020 : #F3F3F3;
-    out property <color> bg-sidebar: is-dark ? #252526 : #EAEAEA;
-    out property <color> bg-surface: is-dark ? #2D2D2D : #FFFFFF;
-    out property <color> bg-surface-alt: is-dark ? #323234 : #F9F9F9;
-    out property <color> bg-hover: is-dark ? #363638 : #E2E2E4;
-    out property <color> bg-selected: is-dark ? #3B3B3E : #DCE8F6;
-    out property <color> bg-input: is-dark ? #2B2B2D : #FFFFFF;
-    out property <color> border-subtle: is-dark ? #38383A : #DFDFDF;
-    out property <color> border-strong: is-dark ? #4A4A4E : #C7C7CC;
+    out property <brush> text-primary: Palette.foreground;
+    out property <brush> text-secondary: Palette.control-foreground;
+    out property <color> text-muted: #858590;
 
-    out property <color> text-primary: is-dark ? #F5F5F5 : #1A1A1A;
-    out property <color> text-secondary: is-dark ? #A6A6AD : #5E5E64;
-    out property <color> text-muted: is-dark ? #7A7A82 : #8A8A91;
-
-    // Acento nativo Windows (Azure Blue por defecto si Palette no define otro)
-    out property <color> accent: Palette.accent-background;
-    out property <color> accent-fg: Palette.accent-foreground;
-    out property <color> own-bubble-bg: is-dark ? #143652 : #E5F1FB;
-    out property <color> own-bubble-border: is-dark ? #1E4E75 : #B8D8F5;
+    out property <brush> accent: Palette.accent-background;
+    out property <brush> accent-fg: Palette.accent-foreground;
+    out property <brush> own-bubble-bg: #0078D4.transparentize(0.84);
+    out property <brush> own-bubble-border: #0078D4.transparentize(0.55);
 
     // Estados semánticos
     out property <color> status-online: #22C55E;
     out property <color> status-away: #F59E0B;
     out property <color> status-dnd: #EF4444;
     out property <color> status-offline: #71717A;
-    out property <color> warning-bg: is-dark ? #3B2E16 : #FFF4CE;
-    out property <color> warning-border: is-dark ? #6B501B : #F59E0B;
-    out property <color> danger-bg: is-dark ? #421C1E : #FDE7E9;
-    out property <color> danger-fg: is-dark ? #FCA5A5 : #B91C1C;
-    out property <color> info-bg: is-dark ? #1B3044 : #EFF6FC;
+    out property <brush> warning-bg: #F59E0B.transparentize(0.85);
+    out property <color> warning-border: #F59E0B;
+    out property <brush> danger-bg: #EF4444.transparentize(0.84);
+    out property <color> danger-fg: #EF4444;
+    out property <brush> info-bg: #0078D4.transparentize(0.86);
 
     // Espaciados y radios estándar Fluent
     out property <length> radius-sm: 4px;
@@ -121,7 +118,7 @@ export global Theme {
 
 export component FluentIcon inherits Path {
     in property <string> icon-name: "info";
-    in property <color> icon-color: Theme.text-primary;
+    in property <brush> icon-color: Theme.text-primary;
     width: 18px;
     height: 18px;
     viewbox-x: 0;

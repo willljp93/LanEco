@@ -1,4 +1,4 @@
-import { Button, LineEdit, ScrollView, TextEdit } from "std-widgets.slint";
+import { Button, LineEdit, ScrollView } from "std-widgets.slint";
 import { ChatMessageItem, Theme, FluentIcon, IconButton } from "./theme.slint";
 import { MessageBubble } from "./MessageBubble.slint";
 
@@ -47,15 +47,15 @@ export component ChatView inherits Rectangle {
     background: Theme.bg-base;
 
     VerticalLayout {
-        // 1) Cabecera limpia del chat
+        // 1) Cabecera limpia y responsiva del chat
         Rectangle {
-            height: 58px;
+            height: 56px;
             background: Theme.bg-base;
 
             HorizontalLayout {
-                padding-left: 18px;
-                padding-right: 16px;
-                spacing: 12px;
+                padding-left: 16px;
+                padding-right: 14px;
+                spacing: 10px;
 
                 VerticalLayout {
                     alignment: center;
@@ -300,13 +300,15 @@ export component ChatView inherits Rectangle {
                     }
                 }
                 LineEdit {
-                    width: 150px;
+                    min-width: 110px;
+                    max-width: 160px;
+                    horizontal-stretch: 0.35;
                     placeholder-text: "#canal";
                     text <=> root.join-channel-name;
                 }
                 LineEdit {
                     horizontal-stretch: 1;
-                    placeholder-text: "Contraseña opcional (cifrado ChaCha20)";
+                    placeholder-text: "Contraseña opcional (ChaCha20)";
                     input-type: password;
                     text <=> root.join-channel-pass;
                     accepted => {
@@ -349,13 +351,13 @@ export component ChatView inherits Rectangle {
                 width: chat-scroll.visible-width;
                 padding-top: 12px;
                 padding-bottom: 12px;
-                padding-left: 10px;
-                padding-right: 10px;
-                spacing: 4px;
+                padding-left: 8px;
+                padding-right: 8px;
+                spacing: 6px;
                 alignment: start;
 
                 if root.messages.length == 0: VerticalLayout {
-                    padding: 40px;
+                    padding: 36px;
                     spacing: 8px;
                     HorizontalLayout {
                         alignment: center;
@@ -386,6 +388,7 @@ export component ChatView inherits Rectangle {
                     msg: msg;
                     font-px: root.chat-font-px;
                     bubble-layout: root.bubble-layout;
+                    max-bubble-width: Math.max(220px, chat-scroll.visible-width * 0.72);
                     reply-clicked(id, preview) => {
                         root.reply-to-id = id;
                         root.reply-to-preview = preview;
@@ -627,10 +630,10 @@ export component ChatView inherits Rectangle {
             Rectangle { horizontal-stretch: 1; }
         }
 
-        // 7) Barra de entrada limpia (Clip + Emojis + TextEdit multilínea + Enviar acento)
+        // 7) Barra de entrada limpia, responsiva y sin cajas dobles
         HorizontalLayout {
-            padding-left: 16px;
-            padding-right: 16px;
+            padding-left: 14px;
+            padding-right: 14px;
             padding-top: 4px;
             padding-bottom: 14px;
 
@@ -639,7 +642,7 @@ export component ChatView inherits Rectangle {
                 border-radius: Theme.radius-lg;
                 background: Theme.bg-input;
                 border-width: 1px;
-                border-color: msg-editor.has-focus ? Theme.accent : Theme.border-subtle;
+                border-color: msg-input.has-focus ? Theme.accent : Theme.border-subtle;
 
                 HorizontalLayout {
                     padding-left: 8px;
@@ -649,8 +652,7 @@ export component ChatView inherits Rectangle {
                     spacing: 6px;
 
                     VerticalLayout {
-                        alignment: end;
-                        padding-bottom: 2px;
+                        alignment: center;
                         IconButton {
                             icon-name: "attach";
                             active: root.show-attach-menu;
@@ -662,8 +664,7 @@ export component ChatView inherits Rectangle {
                     }
 
                     VerticalLayout {
-                        alignment: end;
-                        padding-bottom: 2px;
+                        alignment: center;
                         IconButton {
                             icon-name: "emoji";
                             active: root.show-emoji-picker;
@@ -676,12 +677,13 @@ export component ChatView inherits Rectangle {
 
                     Rectangle {
                         horizontal-stretch: 1;
-                        min-height: 38px;
+                        height: Math.max(36px, Math.min(104px, msg-input.preferred-height + 12px));
+                        clip: true;
 
                         if root.draft-text == "": Text {
-                            x: 6px;
-                            y: 9px;
-                            width: parent.width - 12px;
+                            x: 4px;
+                            y: 8px;
+                            width: parent.width - 8px;
                             text: root.private-target-id != ""
                                 ? "Mensaje privado para " + root.private-target-nick + "..."
                                 : "Escribe en " + root.active-channel + " (Enter envía, Shift+Enter salto)...";
@@ -690,14 +692,19 @@ export component ChatView inherits Rectangle {
                             overflow: elide;
                         }
 
-                        msg-editor := TextEdit {
-                            width: 100%;
-                            min-height: 38px;
-                            max-height: 108px;
-                            font-size: root.chat-font-px;
+                        msg-input := TextInput {
+                            x: 4px;
+                            y: 6px;
+                            width: parent.width - 8px;
+                            height: Math.max(24px, parent.height - 12px);
+                            single-line: false;
                             wrap: word-wrap;
+                            color: Theme.text-primary;
+                            selection-background-color: Theme.accent;
+                            selection-foreground-color: Theme.accent-fg;
+                            font-size: root.chat-font-px;
                             text <=> root.draft-text;
-                            edited(val) => { root.typing-edited(val); }
+                            edited => { root.typing-edited(self.text); }
                             key-pressed(event) => {
                                 if (event.text == Key.Return && !event.modifiers.shift) {
                                     if (root.draft-text != "") {
@@ -714,8 +721,7 @@ export component ChatView inherits Rectangle {
                     }
 
                     VerticalLayout {
-                        alignment: end;
-                        padding-bottom: 2px;
+                        alignment: center;
                         IconButton {
                             icon-name: "send";
                             primary: true;

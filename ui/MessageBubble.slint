@@ -1,84 +1,81 @@
 import { ChatMessageItem, Theme, FluentIcon } from "./theme.slint";
 
-export component MessageBubble inherits Rectangle {
+export component MessageBubble inherits VerticalLayout {
     in property <ChatMessageItem> msg;
     in property <length> font-px: 14px;
     in property <bool> bubble-layout: true;
+    in property <length> max-bubble-width: 560px;
     callback reply-clicked(int, string);
     callback open-url-clicked(string);
 
-    background: transparent;
+    width: 100%;
 
-    // 1) Mensajes de sistema: centrados, discretos y separados visualmente del chat
+    // 1) Mensajes de sistema: centrados, compactos y discretos
     if root.msg.is-system: HorizontalLayout {
-        padding-top: 6px;
-        padding-bottom: 6px;
+        padding-top: 4px;
+        padding-bottom: 4px;
         padding-left: 16px;
         padding-right: 16px;
-        spacing: 10px;
+        alignment: center;
 
-        VerticalLayout {
-            horizontal-stretch: 1;
-            alignment: center;
-            Rectangle {
-                height: 1px;
-                background: Theme.border-subtle;
-            }
-        }
+        Rectangle {
+            max-width: root.max-bubble-width;
+            border-radius: Theme.radius-md;
+            background: Theme.bg-surface-alt;
+            border-width: 1px;
+            border-color: Theme.border-subtle;
 
-        HorizontalLayout {
-            spacing: 6px;
-            Text {
-                text: root.msg.timestamp != "" ? root.msg.timestamp + " · " + root.msg.text : root.msg.text;
-                color: Theme.text-muted;
-                font-size: 12px;
-                wrap: word-wrap;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-            }
-            if root.msg.link-url != "": VerticalLayout {
-                alignment: center;
-                Rectangle {
-                    height: 22px;
-                    border-radius: Theme.radius-sm;
-                    background: sys-url-touch.has-hover ? Theme.bg-hover : Theme.bg-surface;
-                    border-width: 1px;
-                    border-color: Theme.border-subtle;
-                    HorizontalLayout {
-                        padding-left: 8px;
-                        padding-right: 8px;
-                        spacing: 4px;
-                        VerticalLayout {
-                            alignment: center;
-                            FluentIcon {
-                                width: 12px;
-                                height: 12px;
-                                icon-name: "link";
-                                icon-color: Theme.accent;
+            HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 12px;
+                padding-top: 5px;
+                padding-bottom: 5px;
+                spacing: 8px;
+
+                Text {
+                    text: root.msg.timestamp != "" ? root.msg.timestamp + " · " + root.msg.text : root.msg.text;
+                    color: Theme.text-muted;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+
+                if root.msg.link-url != "": VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        height: 22px;
+                        border-radius: Theme.radius-sm;
+                        background: sys-url-touch.has-hover ? Theme.bg-hover : Theme.bg-surface;
+                        border-width: 1px;
+                        border-color: Theme.border-subtle;
+                        HorizontalLayout {
+                            padding-left: 8px;
+                            padding-right: 8px;
+                            spacing: 4px;
+                            VerticalLayout {
+                                alignment: center;
+                                FluentIcon {
+                                    width: 12px;
+                                    height: 12px;
+                                    icon-name: "link";
+                                    icon-color: Theme.accent;
+                                }
+                            }
+                            Text {
+                                text: "Abrir";
+                                color: Theme.accent;
+                                font-size: 11px;
+                                font-weight: 600;
+                                vertical-alignment: center;
                             }
                         }
-                        Text {
-                            text: "Abrir";
-                            color: Theme.accent;
-                            font-size: 11px;
-                            font-weight: 600;
-                            vertical-alignment: center;
+                        sys-url-touch := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.open-url-clicked(root.msg.link-url); }
                         }
                     }
-                    sys-url-touch := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => { root.open-url-clicked(root.msg.link-url); }
-                    }
                 }
-            }
-        }
-
-        VerticalLayout {
-            horizontal-stretch: 1;
-            alignment: center;
-            Rectangle {
-                height: 1px;
-                background: Theme.border-subtle;
             }
         }
     }
@@ -87,12 +84,12 @@ export component MessageBubble inherits Rectangle {
     if !root.msg.is-system: HorizontalLayout {
         padding-top: root.bubble-layout ? 4px : 2px;
         padding-bottom: root.bubble-layout ? 4px : 2px;
-        padding-left: 8px;
-        padding-right: 8px;
+        padding-left: 10px;
+        padding-right: 10px;
         spacing: 8px;
 
         // Empuja a la derecha los mensajes propios
-        if root.msg.is-own: Rectangle { horizontal-stretch: 1; min-width: 48px; }
+        if root.msg.is-own: Rectangle { horizontal-stretch: 1; min-width: 28px; }
 
         // Avatar discreto a la izquierda para mensajes recibidos
         if !root.msg.is-own: VerticalLayout {
@@ -117,9 +114,9 @@ export component MessageBubble inherits Rectangle {
             }
         }
 
-        // Tarjeta / fila de mensaje
+        // Tarjeta / fila de mensaje con altura calculada por VerticalLayout
         bubble-rect := Rectangle {
-            max-width: 620px;
+            max-width: root.max-bubble-width;
             border-radius: root.bubble-layout ? Theme.radius-lg : Theme.radius-md;
             background: !root.bubble-layout
                 ? (msg-hover.has-hover ? Theme.bg-surface : transparent)
@@ -145,7 +142,6 @@ export component MessageBubble inherits Rectangle {
                 padding-bottom: 8px;
                 spacing: 4px;
 
-                // Cabecera del mensaje: remitente + timestamp a un lado + acción responder
                 HorizontalLayout {
                     spacing: 8px;
                     Text {
@@ -185,7 +181,6 @@ export component MessageBubble inherits Rectangle {
                     }
                 }
 
-                // Cuerpo del mensaje legible
                 Text {
                     text: root.msg.text;
                     color: Theme.text-primary;
@@ -194,7 +189,6 @@ export component MessageBubble inherits Rectangle {
                     wrap: word-wrap;
                 }
 
-                // Enlace URL clicable si existe
                 if root.msg.link-url != "": HorizontalLayout {
                     padding-top: 4px;
                     Rectangle {
@@ -222,7 +216,7 @@ export component MessageBubble inherits Rectangle {
                                 font-size: 12px;
                                 font-weight: 600;
                                 overflow: elide;
-                                max-width: 320px;
+                                max-width: Math.max(120px, root.max-bubble-width - 64px);
                                 vertical-alignment: center;
                             }
                         }
@@ -237,6 +231,6 @@ export component MessageBubble inherits Rectangle {
         }
 
         // Empuja a la izquierda los mensajes recibidos
-        if !root.msg.is-own: Rectangle { horizontal-stretch: 1; min-width: 48px; }
+        if !root.msg.is-own: Rectangle { horizontal-stretch: 1; min-width: 28px; }
     }
 }

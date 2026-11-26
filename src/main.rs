@@ -26,7 +26,6 @@ use platform::windows::{
     show_toast_notification, start_system_event_listener,
 };
 use slint::{CloseRequestResponse, ComponentHandle, Model, ModelRc, VecModel};
-use std::cell::RefCell;
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -41,18 +40,6 @@ use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 
 slint::include_modules!();
-
-thread_local! {
-    static MAIN_TRAY: RefCell<Option<Rc<TrayController>>> = const { RefCell::new(None) };
-}
-
-fn update_tray_tooltip_on_ui(profile: &str, unread: usize) {
-    MAIN_TRAY.with(|cell| {
-        if let Some(tray) = cell.borrow().as_ref() {
-            tray.update_tooltip(profile, unread);
-        }
-    });
-}
 
 #[derive(Clone)]
 struct PeerDirEntry {
@@ -484,11 +471,11 @@ fn run() -> Result<()> {
     main_window.set_chat_font_px(f32::from(config.appearance.chat_font_size.clamp(10, 26)));
     main_window.set_bubble_layout(config.appearance.message_layout == MessageLayout::Bubbles);
     main_window.set_settings(to_settings_data(&config, &paths.downloads_dir));
-    main_window.invoke_apply_theme_mode(match config.appearance.theme {
-        ThemeMode::System => 0,
-        ThemeMode::Light => 1,
-        ThemeMode::Dark => 2,
-    });
+    match config.appearance.theme {
+        ThemeMode::Light => main_window.invoke_apply_theme_mode(1),
+        ThemeMode::Dark => main_window.invoke_apply_theme_mode(2),
+        ThemeMode::System => {}
+    }
 
     if config.general.check_firewall_on_startup && !is_firewall_rule_present() {
         main_window.set_show_firewall_banner(true);
@@ -541,7 +528,7 @@ fn run() -> Result<()> {
     let status_tray = current_status.clone();
     let title_tray = window_title.clone();
 
-    let tray_ctrl = Rc::new(TrayController::new(
+    let tray_ctrl = TrayController::new(
         &paths.profile_name,
         config.notifications.mute_all,
         move |action| {
@@ -603,10 +590,7 @@ fn run() -> Result<()> {
                 }
             });
         },
-    )?);
-    MAIN_TRAY.with(|cell| {
-        *cell.borrow_mut() = Some(tray_ctrl.clone());
-    });
+    )?;
 
     {
         let cfg_close = shared_config.clone();
@@ -643,7 +627,7 @@ fn run() -> Result<()> {
         let ui_weak_hk = main_window.as_weak();
         let vis_hk = is_window_visible.clone();
         let unread_hk = unread_count.clone();
-        let prof_hk = paths.profile_name.clone();
+        let tray_hk = tray_ctrl.clone();
         let h_hk = p2p_handle.clone();
         let rt_hk = rt.handle().clone();
         let dir_dd = peer_directory.clone();
@@ -658,7 +642,7 @@ fn run() -> Result<()> {
                             let ui_w = ui_weak_hk.clone();
                             let vis = vis_hk.clone();
                             let unread = unread_hk.clone();
-                            let prof = prof_hk.clone();
+                            let tray = tray_hk.clone();
                             let title = title_dd.clone();
                             let _ = slint::invoke_from_event_loop(move || {
                                 let Some(ui) = ui_w.upgrade() else {
@@ -674,7 +658,7 @@ fn run() -> Result<()> {
                                     enable_drag_drop_by_title(&title);
                                     vis.store(true, Ordering::SeqCst);
                                     unread.store(0, Ordering::SeqCst);
-                                    update_tray_tooltip_on_ui(&prof, 0);
+                                    tray.update_tooltip(0);
                                 }
                             });
                         }
@@ -1992,7 +1976,7 @@ fn run() -> Result<()> {
     let status_events = current_status;
     let vis_events = is_window_visible;
     let unread_events = unread_count;
-    let prof_events = paths.profile_name;
+    let tray_events = tray_ctrl.clone();
     let title_events = window_title;
 
     rt.spawn(async move {
@@ -2124,12 +2108,12 @@ fn run() -> Result<()> {
                 None
             };
 
+            if let Some(count) = unread_tooltip {
+                tray_events.update_tooltip(count);
+            }
+
             let ui_weak = ui_weak_events.clone();
-            let prof_ev = prof_events.clone();
             let _ = slint::invoke_from_event_loop(move || {
-                if let Some(count) = unread_tooltip {
-                    update_tray_tooltip_on_ui(&prof_ev, count);
-                }
                 let Some(ui) = ui_weak.upgrade() else {
                     return;
                 };
@@ -2433,9 +2417,7 @@ fn run() -> Result<()> {
     }
 
     let _ = rt.block_on(p2p_handle.send_command(NetCommand::Shutdown));
-    MAIN_TRAY.with(|cell| {
-        *cell.borrow_mut() = None;
-    });
+    tray_ctrl.shutdown();
     Ok(())
 }
 
