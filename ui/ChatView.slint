@@ -22,6 +22,7 @@ export component ChatView inherits Rectangle {
     in property <int> transfers-count: 0;
     in-out property <int> reply-to-id: 0;
     in-out property <string> reply-to-preview: "";
+    in property <int> scroll-seq: 0;
     in-out property <string> draft-text: "";
 
     callback send-input(string);
@@ -44,8 +45,12 @@ export component ChatView inherits Rectangle {
     callback clear-chat-clicked();
     callback native-emoji-clicked();
 
+    changed scroll-seq => {
+        chat-scroll.content-y = Math.min(0px, chat-scroll.visible-height - chat-scroll.content-height);
+    }
+
     public function scroll-to-bottom() {
-        chat-scroll.viewport-y = Math.min(0px, chat-scroll.visible-height - chat-scroll.viewport-height);
+        chat-scroll.content-y = Math.min(0px, chat-scroll.visible-height - chat-scroll.content-height);
     }
 
     property <string> join-channel-name: "#equipo";
@@ -783,7 +788,9 @@ export component ChatView inherits Rectangle {
             padding-bottom: 6px;
 
             Rectangle {
-                width: Math.min(340px, root.width - 32px);
+                min-width: 248px;
+                max-width: 340px;
+                horizontal-stretch: 10;
                 border-radius: Theme.radius-lg;
                 background: Theme.bg-base;
                 border-width: 1px;
@@ -795,16 +802,16 @@ export component ChatView inherits Rectangle {
 
                     // Categorías + botón nativo Windows (Win + .)
                     HorizontalLayout {
-                        spacing: 4px;
+                        spacing: 3px;
                         for cat[idx] in ["😀", "👍", "🔥", "💻", "❤️"]: Rectangle {
-                            width: 30px;
+                            width: 26px;
                             height: 26px;
                             border-radius: Theme.radius-sm;
                             background: root.emoji-category == idx ? Theme.bg-selected :
                                 (cat-t.has-hover ? Theme.bg-hover : transparent);
                             Text {
                                 text: cat;
-                                font-size: 14px;
+                                font-size: 13px;
                                 horizontal-alignment: center;
                                 vertical-alignment: center;
                             }
@@ -871,9 +878,9 @@ export component ChatView inherits Rectangle {
                         ]
                     ): HorizontalLayout {
                         spacing: 4px;
-                        alignment: space-between;
                         for em in row: Rectangle {
-                            width: 34px;
+                            min-width: 24px;
+                            horizontal-stretch: 1;
                             height: 32px;
                             border-radius: Theme.radius-sm;
                             background: em-touch.has-hover ? Theme.bg-hover : transparent;
@@ -895,7 +902,7 @@ export component ChatView inherits Rectangle {
                     }
                 }
             }
-            Rectangle { horizontal-stretch: 1; }
+            Rectangle { horizontal-stretch: 1; min-width: 0px; }
         }
 
         // 7) Barra de entrada limpia con indicador explícito del destino actual

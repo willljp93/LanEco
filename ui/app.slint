@@ -90,8 +90,10 @@ export component MainWindow inherits Window {
     callback clear-trusted-clicked();
     callback clear-blocked-clicked();
 
+    property <int> scroll-seq: 0;
+
     public function scroll-chat-to-bottom() {
-        chat-view.scroll-to-bottom();
+        root.scroll-seq += 1;
     }
 
     property <ColorScheme> os-color-scheme: ColorScheme.light;
@@ -176,7 +178,7 @@ export component MainWindow inherits Window {
             open-settings-clicked => { root.show-settings = true; }
         }
 
-        chat-view := ChatView {
+        ChatView {
             horizontal-stretch: 1;
             active-channel: root.active-channel;
             channel-topic: root.channel-topic;
@@ -197,6 +199,7 @@ export component MainWindow inherits Window {
             transfers-count: root.transfers.length;
             reply-to-id <=> root.reply-to-id;
             reply-to-preview <=> root.reply-to-preview;
+            scroll-seq: root.scroll-seq;
             draft-text <=> root.draft-text;
 
             send-input(txt) => { root.send-input(txt); }
