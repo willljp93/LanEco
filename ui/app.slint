@@ -457,9 +457,14 @@ export component MainWindow inherits Window {
     }
 
     // Vista de Configuración completa con estilo Fluent Windows 11
-    if root.show-settings: VerticalLayout {
-        padding: 18px;
-        spacing: 14px;
+    if root.show-settings: Rectangle {
+        background: Theme.bg-base;
+        width: 100%;
+        height: 100%;
+
+        VerticalLayout {
+            padding: 18px;
+            spacing: 14px;
 
         HorizontalLayout {
             spacing: 12px;

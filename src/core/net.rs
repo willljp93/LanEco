@@ -30,7 +30,7 @@ use tokio::time::{Instant, interval};
 use tracing::{debug, info, warn};
 
 const MDNS_SERVICE_TYPE: &str = "_laneco._udp.local.";
-const DISCOVERY_INTERVAL_SECS: u64 = 4;
+const DISCOVERY_INTERVAL_SECS: u64 = 12;
 const NUDGE_COOLDOWN_SECS: u64 = 10;
 
 #[derive(Debug, Clone)]
@@ -1722,6 +1722,12 @@ async fn run_udp_discovery(
                     && beacon.protocol_version == PROTOCOL_VERSION
                     && beacon.peer_id != state.identity.peer_id()
                 {
+                    {
+                        let peers = state.peers.read().await;
+                        if peers.contains_key(&beacon.peer_id) {
+                            continue;
+                        }
+                    }
                     let mut target = src_addr;
                     target.set_port(beacon.quic_port);
                     let st = state.clone();
@@ -1813,6 +1819,7 @@ fn start_mdns_discovery(state: Arc<SharedState>, endpoint: Endpoint) -> Option<S
     if let Ok(receiver) = daemon.browse(MDNS_SERVICE_TYPE) {
         let rt_handle = tokio::runtime::Handle::current();
         let local_peer_hex = peer_hex;
+        let st_for_mdns = state.clone();
         let _ = std::thread::Builder::new()
             .name("laneco-mdns".to_string())
             .spawn(move || {
@@ -1822,10 +1829,20 @@ fn start_mdns_discovery(state: Arc<SharedState>, endpoint: Endpoint) -> Option<S
                         {
                             continue;
                         }
+                        if let Some(peer_hex_str) = resolved.get_property_val_str("peer_id") {
+                            if let Ok(p_id) = PeerId::from_hex(peer_hex_str) {
+                                let already = rt_handle.block_on(async {
+                                    st_for_mdns.peers.read().await.contains_key(&p_id)
+                                });
+                                if already {
+                                    continue;
+                                }
+                            }
+                        }
                         let port = resolved.get_port();
                         for ipv4 in resolved.get_addresses_v4() {
                             let target = SocketAddr::V4(SocketAddrV4::new(ipv4, port));
-                            let st = state.clone();
+                            let st = st_for_mdns.clone();
                             let ep = endpoint.clone();
                             rt_handle.spawn(async move {
                                 try_connect_peer(st, ep, target).await;

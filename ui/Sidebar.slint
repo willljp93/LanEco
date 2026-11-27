@@ -67,39 +67,40 @@ export component Sidebar inherits Rectangle {
                 background: Theme.bg-surface;
                 border-width: 1px;
                 border-color: Theme.border-subtle;
+                max-height: 104px;
 
                 VerticalLayout {
-                    padding: 10px;
-                    spacing: 8px;
+                    padding: 8px;
+                    spacing: 6px;
 
                     HorizontalLayout {
-                        spacing: 10px;
+                        spacing: 8px;
 
                         // Avatar + indicador de estado propio
                         VerticalLayout {
                             alignment: center;
                             Rectangle {
-                                width: 36px;
-                                height: 36px;
+                                width: 34px;
+                                height: 34px;
 
                                 Rectangle {
-                                    width: 36px;
-                                    height: 36px;
-                                    border-radius: 18px;
+                                    width: 34px;
+                                    height: 34px;
+                                    border-radius: 17px;
                                     background: Theme.accent;
                                     FluentIcon {
                                         x: (parent.width - self.width) / 2;
                                         y: (parent.height - self.height) / 2;
-                                        width: 18px;
-                                        height: 18px;
+                                        width: 16px;
+                                        height: 16px;
                                         icon-name: "user";
                                         icon-color: Theme.accent-fg;
                                     }
                                 }
 
                                 Rectangle {
-                                    x: 24px;
-                                    y: 24px;
+                                    x: 22px;
+                                    y: 22px;
                                     width: 12px;
                                     height: 12px;
                                     border-radius: 6px;
@@ -128,12 +129,12 @@ export component Sidebar inherits Rectangle {
                             Text {
                                 text: root.nickname;
                                 color: Theme.text-primary;
-                                font-size: 14px;
+                                font-size: 13px;
                                 font-weight: 700;
                                 overflow: elide;
                             }
                             ComboBox {
-                                height: 26px;
+                                height: 24px;
                                 model: ["Disponible", "Ausente", "No molestar", "Invisible"];
                                 current-index <=> root.status-index;
                                 selected => {
@@ -144,11 +145,14 @@ export component Sidebar inherits Rectangle {
                     }
 
                     LineEdit {
-                        height: 28px;
-                        font-size: 12px;
+                        height: 26px;
+                        font-size: 11px;
                         placeholder-text: "Estado rápido...";
                         text <=> root.status-message;
-                        accepted(val) => { root.status-changed(root.status-index, val); }
+                        accepted(val) => {
+                            root.status-message = val;
+                            root.status-changed(root.status-index, val);
+                        }
                     }
                 }
             }

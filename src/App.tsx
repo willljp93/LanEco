@@ -77,6 +77,8 @@ interface ChatTabItem {
 
 interface SettingsState {
   nickname: string;
+  statusMessage: string;
+  avatarUrl: string;
   languageIndex: number;
   launchStartup: boolean;
   startMinimized: boolean;
@@ -324,6 +326,8 @@ export default function App() {
 
   const [settings, setSettings] = useState<SettingsState>({
     nickname: 'Nodo2',
+    statusMessage: 'Listo en LAN',
+    avatarUrl: '',
     languageIndex: 0,
     launchStartup: false,
     startMinimized: false,
@@ -416,6 +420,7 @@ export default function App() {
 
   const chatBottomRef = useRef<HTMLDivElement>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   const isDark =
     settings.themeIndex === 2 ? true : settings.themeIndex === 1 ? false : osDark;
@@ -847,7 +852,12 @@ export default function App() {
       {/* CONTENIDO PRINCIPAL */}
       {!showSettings ? (
         <div
-          className={`flex-1 min-h-0 flex overflow-hidden ${isShaking ? 'animate-pulse' : ''}`}
+          className={`flex-1 min-h-0 overflow-hidden ${isShaking ? 'animate-pulse' : ''}`}
+          style={{
+            display: 'grid',
+            gridTemplateColumns: `${effectiveShowSidebar ? sidebarWidth : 0}px minmax(0, 1fr) ${showDetailsPanel ? panelWidth : 0}px`,
+            transition: 'grid-template-columns 0.15s ease-in-out',
+          }}
         >
           {/* 1) SIDEBAR IZQUIERDO (colapsable y auto-ocultable en ventanas estrechas) */}
           {effectiveShowSidebar && (
@@ -894,22 +904,41 @@ export default function App() {
                 }}
               >
                 <div className="flex items-center gap-2.5">
-                  <button
-                    type="button"
-                    onClick={() => setStatusIndex((i) => (i + 1) % 4)}
-                    className="relative w-9 h-9 rounded-full flex items-center justify-center shrink-0 cursor-pointer"
-                    style={{ background: palette.accent, color: palette.accentFg }}
-                    title="Clic para cambiar estado"
-                  >
-                    <User className="w-4.5 h-4.5" />
-                    <span
-                      className="absolute bottom-0 right-0 w-3 h-3 rounded-full"
-                      style={{
-                        background: statusColor(STATUS_LABELS[statusIndex]),
-                        border: `2px solid ${palette.bgSurface}`,
+                  <div className="relative shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => fileInputRef.current?.click()}
+                      className="relative w-9 h-9 rounded-full flex items-center justify-center cursor-pointer overflow-hidden shadow-sm"
+                      style={{ background: palette.accent, color: palette.accentFg }}
+                      title="Clic para seleccionar imagen de perfil"
+                    >
+                      {settings.avatarUrl ? (
+                        <img src={settings.avatarUrl} alt="Avatar" className="w-full h-full object-cover" />
+                      ) : (
+                        <User className="w-4.5 h-4.5" />
+                      )}
+                      <span
+                        className="absolute bottom-0 right-0 w-3 h-3 rounded-full"
+                        style={{
+                          background: statusColor(STATUS_LABELS[statusIndex]),
+                          border: `2px solid ${palette.bgSurface}`,
+                        }}
+                      />
+                    </button>
+                    <input
+                      type="file"
+                      ref={fileInputRef}
+                      className="hidden"
+                      accept="image/*"
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        if (file) {
+                          const url = URL.createObjectURL(file);
+                          setSettings(prev => ({ ...prev, avatarUrl: url }));
+                        }
                       }}
                     />
-                  </button>
+                  </div>
 
                   <div className="min-w-0 flex-1 flex flex-col gap-1">
                     <div
@@ -941,6 +970,12 @@ export default function App() {
                   type="text"
                   value={statusMessage}
                   onChange={(e) => setStatusMessage(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.currentTarget.blur();
+                      setSettings(prev => ({ ...prev, statusMessage: statusMessage }));
+                    }
+                  }}
                   placeholder="Estado rápido..."
                   className="h-7 px-2 rounded text-xs outline-none"
                   style={{
@@ -1171,7 +1206,7 @@ export default function App() {
 
           {/* 2) ÁREA CENTRAL DE CHAT */}
           <main
-            className="flex-1 min-w-0 h-full flex flex-col"
+            className="min-w-0 h-full flex flex-col overflow-hidden"
             style={{ background: palette.bgBase }}
           >
             {/* Cabecera del Chat */}
