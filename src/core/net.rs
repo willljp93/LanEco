@@ -1829,14 +1829,14 @@ fn start_mdns_discovery(state: Arc<SharedState>, endpoint: Endpoint) -> Option<S
                         {
                             continue;
                         }
-                        if let Some(peer_hex_str) = resolved.get_property_val_str("peer_id") {
-                            if let Ok(p_id) = PeerId::from_hex(peer_hex_str) {
-                                let already = rt_handle.block_on(async {
-                                    st_for_mdns.peers.read().await.contains_key(&p_id)
-                                });
-                                if already {
-                                    continue;
-                                }
+                        if let Some(peer_hex_str) = resolved.get_property_val_str("peer_id")
+                            && let Some(p_id) = PeerId::from_hex(peer_hex_str)
+                        {
+                            let already = rt_handle.block_on(async {
+                                st_for_mdns.peers.read().await.contains_key(&p_id)
+                            });
+                            if already {
+                                continue;
                             }
                         }
                         let port = resolved.get_port();

@@ -21,6 +21,19 @@ impl PeerId {
         Self(*hash.as_bytes())
     }
 
+    /// Reconstruye un `PeerId` desde su representación hexadecimal completa de 64 caracteres.
+    pub fn from_hex(hex: &str) -> Option<Self> {
+        if hex.len() != 64 {
+            return None;
+        }
+        let mut bytes = [0u8; 32];
+        for (i, slot) in bytes.iter_mut().enumerate() {
+            let chunk = hex.get(i * 2..i * 2 + 2)?;
+            *slot = u8::from_str_radix(chunk, 16).ok()?;
+        }
+        Some(Self(bytes))
+    }
+
     /// Huella corta legible (primeros 8 bytes en hex) para UI/logs/tooltips.
     pub fn short_hex(&self) -> String {
         self.0[..8]
