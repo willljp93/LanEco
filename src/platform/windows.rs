@@ -435,15 +435,7 @@ mod win32_impl {
             let icon_str = icon_path.to_string_lossy().to_string();
             let _ = Command::new("reg")
                 .args([
-                    "add",
-                    &key,
-                    "/v",
-                    "IconUri",
-                    "/t",
-                    "REG_SZ",
-                    "/d",
-                    &icon_str,
-                    "/f",
+                    "add", &key, "/v", "IconUri", "/t", "REG_SZ", "/d", &icon_str, "/f",
                 ])
                 .creation_flags(CREATE_NO_WINDOW)
                 .output();
@@ -749,6 +741,6 @@ pub use win32_impl::{
     acquire_profile_mutex, attach_or_alloc_console, enable_drag_drop_by_title,
     flash_taskbar_by_title, idle_seconds, is_firewall_rule_present, open_external_url,
     open_local_file, open_native_emoji_picker, register_windows_toast_identity,
-    request_firewall_rule_uac, set_windows_startup, shake_window_by_title,
-    show_toast_notification, start_system_event_listener,
+    request_firewall_rule_uac, set_windows_startup, shake_window_by_title, show_toast_notification,
+    start_system_event_listener,
 };

@@ -2013,15 +2013,7 @@ fn run() -> Result<()> {
                             push_chat_item(
                                 &ui,
                                 build_chat_item(
-                                    0,
-                                    db_id,
-                                    "",
-                                    &my_nick,
-                                    ts_str,
-                                    &body,
-                                    false,
-                                    true,
-                                    false,
+                                    0, db_id, "", &my_nick, ts_str, &body, false, true, false,
                                 ),
                             );
                         }
@@ -2119,15 +2111,7 @@ fn run() -> Result<()> {
                         push_chat_item(
                             &ui,
                             build_chat_item(
-                                0,
-                                db_id,
-                                "",
-                                &my_nick,
-                                ts_str,
-                                &body,
-                                false,
-                                true,
-                                false,
+                                0, db_id, "", &my_nick, ts_str, &body, false, true, false,
                             ),
                         );
                     }
