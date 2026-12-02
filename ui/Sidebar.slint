@@ -56,6 +56,7 @@ export component Sidebar inherits Rectangle {
 
             // Cabecera de marca + configuración
             HorizontalLayout {
+                vertical-stretch: 0;
                 min-width: 0px;
                 spacing: 8px;
                 VerticalLayout {
@@ -88,6 +89,7 @@ export component Sidebar inherits Rectangle {
 
             // Tarjeta de perfil del usuario actual
             Rectangle {
+                vertical-stretch: 0;
                 min-width: 0px;
                 clip: true;
                 border-radius: Theme.radius-lg;
@@ -97,6 +99,7 @@ export component Sidebar inherits Rectangle {
 
                 VerticalLayout {
                     min-width: 0px;
+                    alignment: start;
                     padding: 8px;
                     spacing: 6px;
 
@@ -181,7 +184,8 @@ export component Sidebar inherits Rectangle {
                         VerticalLayout {
                             horizontal-stretch: 1;
                             min-width: 0px;
-                            spacing: 2px;
+                            alignment: center;
+                            spacing: 4px;
                             Text {
                                 text: root.nickname;
                                 color: Theme.text-primary;
@@ -246,6 +250,7 @@ export component Sidebar inherits Rectangle {
 
             // Sección: Canales y grupos
             VerticalLayout {
+                vertical-stretch: 0;
                 min-width: 0px;
                 spacing: 4px;
 
@@ -435,6 +440,7 @@ export component Sidebar inherits Rectangle {
                 }
 
                 if root.peers.length == 0: Rectangle {
+                    vertical-stretch: 0;
                     height: 74px;
                     min-width: 0px;
                     border-radius: Theme.radius-md;
@@ -459,6 +465,10 @@ export component Sidebar inherits Rectangle {
                             horizontal-alignment: center;
                         }
                     }
+                }
+
+                if root.peers.length == 0: Rectangle {
+                    vertical-stretch: 1;
                 }
 
                 if root.peers.length > 0: peer-scroll := ScrollView {

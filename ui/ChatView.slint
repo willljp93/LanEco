@@ -379,6 +379,7 @@ export component ChatView inherits Rectangle {
 
         // 2) Banners contextuales estilo Fluent InfoBar
         if root.show-firewall-banner: Rectangle {
+            vertical-stretch: 0;
             background: Theme.warning-bg;
             border-width: 1px;
             border-color: Theme.warning-border;
@@ -424,6 +425,7 @@ export component ChatView inherits Rectangle {
         }
 
         if root.mass-banner != "": Rectangle {
+            vertical-stretch: 0;
             background: Theme.info-bg;
             border-width: 1px;
             border-color: Theme.accent;
@@ -464,6 +466,7 @@ export component ChatView inherits Rectangle {
         }
 
         if root.show-mass-compose: Rectangle {
+            vertical-stretch: 0;
             background: Theme.bg-surface;
             border-width: 1px;
             border-color: Theme.border-subtle;
@@ -517,6 +520,7 @@ export component ChatView inherits Rectangle {
         }
 
         if root.show-channel-join: Rectangle {
+            vertical-stretch: 0;
             background: Theme.bg-surface;
             border-width: 1px;
             border-color: Theme.border-subtle;
@@ -676,6 +680,7 @@ export component ChatView inherits Rectangle {
 
         // 5) Vista previa de edición activa
         if root.is-editing: HorizontalLayout {
+            vertical-stretch: 0;
             padding-left: 16px;
             padding-right: 16px;
             padding-bottom: 6px;
@@ -727,6 +732,7 @@ export component ChatView inherits Rectangle {
 
         // 5.5) Vista previa de cita / respuesta
         if root.reply-to-preview != "" && !root.is-editing: HorizontalLayout {
+            vertical-stretch: 0;
             padding-left: 16px;
             padding-right: 16px;
             padding-bottom: 6px;
@@ -771,6 +777,7 @@ export component ChatView inherits Rectangle {
 
         // 6) Popovers sobre la barra de entrada (Adjuntos y Selector de Emojis)
         if root.show-attach-menu: HorizontalLayout {
+            vertical-stretch: 0;
             padding-left: 16px;
             padding-right: 16px;
             padding-bottom: 6px;
@@ -941,6 +948,7 @@ export component ChatView inherits Rectangle {
         }
 
         if root.show-emoji-picker: HorizontalLayout {
+            vertical-stretch: 0;
             padding-left: 16px;
             padding-right: 16px;
             padding-bottom: 6px;
@@ -1064,6 +1072,7 @@ export component ChatView inherits Rectangle {
 
         // 7) Barra de entrada limpia con indicador explícito del destino actual
         HorizontalLayout {
+            vertical-stretch: 0;
             padding-left: 14px;
             padding-right: 14px;
             padding-top: 4px;

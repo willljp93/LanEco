@@ -384,6 +384,7 @@ export component TransferPanel inherits Rectangle {
             spacing: 8px;
 
             if root.transfers.length > 0: HorizontalLayout {
+                vertical-stretch: 0;
                 spacing: 8px;
                 Text {
                     text: "Recibidos y enviados (" + root.transfers.length + ")";
