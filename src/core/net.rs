@@ -1658,6 +1658,12 @@ async fn run_peer_session(
                                             image_bytes,
                                         })
                                         .await;
+                                } else {
+                                    warn!(
+                                        peer = %peer_id.short_hex(),
+                                        bytes = image_bytes.len(),
+                                        "Avatar entrante supera 2 MB y fue ignorado"
+                                    );
                                 }
                             }
                             _ => {}
