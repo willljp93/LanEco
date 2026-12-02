@@ -13,6 +13,8 @@ export struct PeerItem {
 
 export struct ChatMessageItem {
     msg-id: int,
+    db-id: int,
+    wire-id: string,
     sender: string,
     timestamp: string,
     text: string,
@@ -21,6 +23,7 @@ export struct ChatMessageItem {
     has-image: bool,
     is-system: bool,
     is-own: bool,
+    is-edited: bool,
 }
 
 export struct ChatTabItem {
@@ -63,6 +66,9 @@ export struct SettingsData {
     allow-mass-popups: bool,
     mute-all: bool,
     nudge-cooldown-secs: string,
+    toast-app-name: string,
+    toast-show-preview: bool,
+    toast-show-channel: bool,
     snd-public-enabled: bool,
     snd-public-wav: string,
     snd-private-enabled: bool,
@@ -87,17 +93,34 @@ export struct SettingsData {
     theme-index: int,
     font-size: string,
     show-timestamps: bool,
+    short-timestamps: bool,
     layout-index: int,
+    accent-index: int,
+    show-avatars-in-chat: bool,
+    message-density: int,
+    bubble-radius: int,
+}
+
+export global TooltipBar {
+    in-out property <string> active-text: "";
 }
 
 export global Theme {
+    in-out property <int> accent-index: 0; // 0=Azul, 1=Esmeralda, 2=Violeta, 3=Ámbar, 4=Coral
+    out property <color> custom-accent:
+        root.accent-index == 1 ? #10B981 :
+        root.accent-index == 2 ? #8B5CF6 :
+        root.accent-index == 3 ? #F59E0B :
+        root.accent-index == 4 ? #F43F5E :
+        #0078D4;
+
     // Derivado directamente de Palette para sincronizar 100% con Fluent (Sistema/Claro/Oscuro)
     out property <brush> bg-base: Palette.background;
     out property <brush> bg-sidebar: Palette.alternate-background;
     out property <brush> bg-surface: Palette.control-background;
     out property <brush> bg-surface-alt: Palette.alternate-background;
-    out property <brush> bg-hover: #808080.transparentize(0.86);
-    out property <brush> bg-selected: #0078D4.transparentize(0.82);
+    out property <brush> bg-hover: #808080.transparentize(0.84);
+    out property <brush> bg-selected: root.custom-accent.transparentize(0.82);
     out property <brush> bg-input: Palette.control-background;
     out property <brush> border-subtle: Palette.border;
     out property <brush> border-strong: Palette.border;
@@ -106,10 +129,10 @@ export global Theme {
     out property <brush> text-secondary: Palette.control-foreground;
     out property <color> text-muted: #858590;
 
-    out property <brush> accent: Palette.accent-background;
-    out property <brush> accent-fg: Palette.accent-foreground;
-    out property <brush> own-bubble-bg: #0078D4.transparentize(0.84);
-    out property <brush> own-bubble-border: #0078D4.transparentize(0.55);
+    out property <brush> accent: root.accent-index == 0 ? Palette.accent-background : root.custom-accent;
+    out property <brush> accent-fg: root.accent-index == 0 ? Palette.accent-foreground : #FFFFFF;
+    out property <brush> own-bubble-bg: root.custom-accent.transparentize(0.84);
+    out property <brush> own-bubble-border: root.custom-accent.transparentize(0.55);
 
     // Estados semánticos
     out property <color> status-online: #22C55E;
@@ -120,7 +143,7 @@ export global Theme {
     out property <color> warning-border: #F59E0B;
     out property <brush> danger-bg: #EF4444.transparentize(0.84);
     out property <color> danger-fg: #EF4444;
-    out property <brush> info-bg: #0078D4.transparentize(0.86);
+    out property <brush> info-bg: root.custom-accent.transparentize(0.86);
     out property <color> channel-accent: #10B981;
     out property <brush> channel-tint: #10B981.transparentize(0.86);
     out property <color> private-accent: #A855F7;
@@ -173,6 +196,9 @@ export component FluentIcon inherits Path {
         root.icon-name == "lock" ? "M18 8h-1V6c0-2.76-2.24-5-5-5S7 3.24 7 6v2H6c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V10c0-1.1-.9-2-2-2zm-6 9c-1.1 0-2-.9-2-2s.9-2 2-2 2 .9 2 2-.9 2-2 2zm3.1-9H8.9V6c0-1.71 1.39-3.1 3.1-3.1 1.71 0 3.1 1.39 3.1 3.1v2z" :
         root.icon-name == "check" ? "M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z" :
         root.icon-name == "camera" ? "M9 2L7.17 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2h-3.17L15 2H9zm3 15c-2.76 0-5-2.24-5-5s2.24-5 5-5 5 2.24 5 5-2.24 5-5 5z" :
+        root.icon-name == "edit" ? "M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04c.39-.39.39-1.02 0-1.41l-2.34-2.34a.9959.9959 0 0 0-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z" :
+        root.icon-name == "forward" ? "M12 8V4l8 8-8 8v-4H4V8z" :
+        root.icon-name == "leave" ? "M10.09 15.59L11.5 17l5-5-5-5-1.41 1.41L12.67 11H3v2h9.67l-2.58 2.59zM19 3H5c-1.11 0-2 .9-2 2v4h2V5h14v14H5v-4H3v4c0 1.1.89 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2z" :
         "M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-6h2v6zm0-8h-2V7h2v2z";
 }
 
@@ -180,8 +206,10 @@ export component IconButton inherits Rectangle {
     in property <string> icon-name: "info";
     in property <bool> active: false;
     in property <bool> primary: false;
+    in property <bool> danger: false;
     in property <bool> enabled: true;
     in property <string> badge-text: "";
+    in property <string> tooltip: "";
     in property <length> icon-size: 18px;
     callback clicked();
 
@@ -190,23 +218,26 @@ export component IconButton inherits Rectangle {
     border-radius: Theme.radius-md;
     background: !root.enabled ? transparent :
         root.primary ? Theme.accent :
-        touch.pressed ? Theme.bg-selected :
-        touch.has-hover ? Theme.bg-hover :
+        touch.pressed ? (root.danger ? Theme.danger-bg : Theme.bg-selected) :
+        touch.has-hover ? (root.danger ? Theme.danger-bg : Theme.bg-hover) :
         root.active ? Theme.bg-selected : transparent;
-    border-width: root.active && !root.primary ? 1px : 0px;
-    border-color: Theme.border-strong;
+    border-width: (root.active && !root.primary) || (touch.has-hover && root.enabled && !root.primary) ? 1px : 0px;
+    border-color: touch.has-hover && root.danger ? Theme.danger-fg :
+        touch.has-hover ? Theme.accent : Theme.border-strong;
     opacity: root.enabled ? 1.0 : 0.4;
 
-    animate background { duration: 120ms; }
+    animate background, border-color { duration: 120ms; easing: ease-out; }
 
     FluentIcon {
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
-        width: root.icon-size;
-        height: root.icon-size;
+        width: root.icon-size + (touch.has-hover && root.enabled ? 1.5px : 0px);
+        height: root.icon-size + (touch.has-hover && root.enabled ? 1.5px : 0px);
         icon-name: root.icon-name;
         icon-color: root.primary ? Theme.accent-fg :
-            root.active ? Theme.accent : Theme.text-primary;
+            (touch.has-hover && root.danger) ? Theme.danger-fg :
+            (root.active || (touch.has-hover && root.enabled)) ? Theme.accent : Theme.text-primary;
+        animate width, height { duration: 120ms; easing: ease-out; }
     }
 
     if root.badge-text != "": Rectangle {
@@ -230,5 +261,14 @@ export component IconButton inherits Rectangle {
         enabled: root.enabled;
         mouse-cursor: root.enabled ? pointer : default;
         clicked => { root.clicked(); }
+        changed has-hover => {
+            if (root.tooltip != "") {
+                if (self.has-hover) {
+                    TooltipBar.active-text = root.tooltip;
+                } else if (TooltipBar.active-text == root.tooltip) {
+                    TooltipBar.active-text = "";
+                }
+            }
+        }
     }
 }

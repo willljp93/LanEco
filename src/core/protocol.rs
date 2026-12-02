@@ -160,6 +160,17 @@ pub enum WirePayload {
     AvatarUpdate {
         image_bytes: Vec<u8>,
     },
+
+    EditMessage {
+        scope: ChatScope,
+        target_msg_id: u64,
+        new_text: String,
+    },
+
+    DeleteMessage {
+        scope: ChatScope,
+        target_msg_id: u64,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

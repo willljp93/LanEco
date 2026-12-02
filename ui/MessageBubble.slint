@@ -1,44 +1,118 @@
-import { ChatMessageItem, Theme, FluentIcon } from "./theme.slint";
+import { ChatMessageItem, Theme, FluentIcon, TooltipBar } from "./theme.slint";
+
+component MsgActionBtn inherits Rectangle {
+    in property <string> icon-name: "info";
+    in property <string> tooltip: "";
+    in property <bool> danger: false;
+    in property <bool> shown: true;
+    out property <bool> hovered: act-touch.has-hover;
+    callback clicked();
+
+    width: root.shown ? 24px : 0px;
+    height: 22px;
+    visible: root.shown;
+    clip: true;
+    border-radius: Theme.radius-sm;
+    background: act-touch.pressed ? (root.danger ? Theme.danger-bg : Theme.bg-selected) :
+        act-touch.has-hover ? (root.danger ? Theme.danger-bg : Theme.bg-hover) : transparent;
+    border-width: act-touch.has-hover ? 1px : 0px;
+    border-color: root.danger ? Theme.danger-fg : Theme.border-strong;
+
+    animate background, border-color { duration: 100ms; }
+
+    FluentIcon {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: act-touch.has-hover ? 13px : 12px;
+        height: act-touch.has-hover ? 13px : 12px;
+        icon-name: root.icon-name;
+        icon-color: root.danger && act-touch.has-hover ? Theme.danger-fg :
+            act-touch.has-hover ? Theme.accent : Theme.text-secondary;
+        animate width, height { duration: 100ms; }
+    }
+
+    act-touch := TouchArea {
+        enabled: root.shown;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+        changed has-hover => {
+            if (root.tooltip != "") {
+                if (self.has-hover) {
+                    TooltipBar.active-text = root.tooltip;
+                } else if (TooltipBar.active-text == root.tooltip) {
+                    TooltipBar.active-text = "";
+                }
+            }
+        }
+    }
+}
 
 export component MessageBubble inherits VerticalLayout {
     in property <ChatMessageItem> msg;
     in property <length> font-px: 14px;
-    in property <bool> bubble-layout: true;
+    in property <int> layout-style: 1; // 0=Compacto, 1=Burbujas, 2=Tarjetas, 3=IRC
+    in property <bool> show-avatar: true;
+    in property <int> density: 0; // 0=Normal, 1=Compacta, 2=Amplia
+    in property <int> radius-mode: 1; // 0=Recto, 1=Medio, 2=Redondeado
     in property <length> max-bubble-width: 560px;
+
     callback reply-clicked(int, string);
+    callback copy-clicked(string);
+    callback forward-clicked(string, string, string);
+    callback edit-clicked(int, string, string);
+    callback delete-clicked(int, string, bool);
     callback open-url-clicked(string);
+
+    property <length> pad-v: root.density == 1 ? 2px : root.density == 2 ? 7px : 4px;
+    property <length> inner-v: root.density == 1 ? 5px : root.density == 2 ? 10px : 8px;
+    property <length> bubble-rad: root.radius-mode == 0 ? 3px : root.radius-mode == 2 ? 15px : 8px;
+    property <bool> can-edit: !root.msg.is-system && root.msg.is-own && !root.msg.has-image && root.msg.text != "";
+    property <bool> can-delete: !root.msg.is-system && (root.msg.db-id > 0 || root.msg.wire-id != "");
+    property <string> copy-payload: root.msg.text != "" ? root.msg.text : root.msg.link-url;
 
     width: 100%;
 
-    // 1) Mensajes de sistema: centrados, compactos y discretos
+    // 1) Mensajes de sistema / comandos (/help, /whois, estado): nunca se cortan ni comprimen verticalmente
     if root.msg.is-system: HorizontalLayout {
-        padding-top: 4px;
-        padding-bottom: 4px;
-        padding-left: 16px;
-        padding-right: 16px;
+        padding-top: root.pad-v;
+        padding-bottom: root.pad-v;
+        padding-left: 14px;
+        padding-right: 14px;
         alignment: center;
 
         Rectangle {
-            max-width: root.max-bubble-width;
+            width: 0px;
+            height: 0px;
+            clip: true;
+            sys-probe := Text {
+                visible: false;
+                font-size: 12px;
+                text: root.msg.timestamp != "" ? root.msg.timestamp + " · " + root.msg.text : root.msg.text;
+            }
+        }
+
+        Rectangle {
+            width: Math.min(root.max-bubble-width, Math.max(120px, sys-probe.preferred-width + (root.msg.link-url != "" ? 96px : 32px)));
             border-radius: Theme.radius-md;
             background: Theme.bg-surface-alt;
             border-width: 1px;
             border-color: Theme.border-subtle;
 
             HorizontalLayout {
+                width: 100%;
                 padding-left: 12px;
                 padding-right: 12px;
-                padding-top: 5px;
-                padding-bottom: 5px;
+                padding-top: 7px;
+                padding-bottom: 7px;
                 spacing: 8px;
 
                 Text {
+                    horizontal-stretch: 1;
                     text: root.msg.timestamp != "" ? root.msg.timestamp + " · " + root.msg.text : root.msg.text;
-                    color: Theme.text-muted;
+                    color: Theme.text-secondary;
                     font-size: 12px;
                     wrap: word-wrap;
                     horizontal-alignment: center;
-                    vertical-alignment: center;
                 }
 
                 if root.msg.link-url != "": VerticalLayout {
@@ -80,70 +154,193 @@ export component MessageBubble inherits VerticalLayout {
         }
     }
 
-    // 2) Mensajes de usuario: propios a la derecha, otros a la izquierda
-    if !root.msg.is-system: HorizontalLayout {
-        padding-top: root.bubble-layout ? 4px : 2px;
-        padding-bottom: root.bubble-layout ? 4px : 2px;
+    // 2) Estilo IRC / Clásico (filas en línea tipo terminal)
+    if !root.msg.is-system && root.layout-style == 3: Rectangle {
+        property <bool> irc-active: irc-touch.has-hover || irc-reply.hovered || irc-copy.hovered || irc-fwd.hovered || irc-edit.hovered || irc-del.hovered;
+        border-radius: Theme.radius-sm;
+        background: irc-active ? Theme.bg-surface : transparent;
+
+        animate background { duration: 90ms; }
+
+        irc-touch := TouchArea {}
+
+        HorizontalLayout {
+            padding-left: 10px;
+            padding-right: 10px;
+            padding-top: root.density == 1 ? 2px : root.density == 2 ? 6px : 4px;
+            padding-bottom: root.density == 1 ? 2px : root.density == 2 ? 6px : 4px;
+            spacing: 8px;
+
+            if root.msg.timestamp != "": Text {
+                text: "[" + root.msg.timestamp + "]";
+                color: Theme.text-muted;
+                font-size: 11px;
+                vertical-alignment: start;
+            }
+
+            Text {
+                text: "<" + root.msg.sender + ">";
+                color: root.msg.is-own ? Theme.accent : Theme.channel-accent;
+                font-size: root.font-px - 1px;
+                font-weight: 700;
+                vertical-alignment: start;
+            }
+
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 4px;
+
+                if root.msg.text != "": Text {
+                    text: root.msg.text + (root.msg.is-edited ? " (editado)" : "");
+                    color: Theme.text-primary;
+                    font-size: root.font-px;
+                    wrap: word-wrap;
+                }
+
+                if root.msg.has-image: Rectangle {
+                    border-radius: Theme.radius-md;
+                    background: Theme.bg-base;
+                    border-width: 1px;
+                    border-color: Theme.border-subtle;
+                    clip: true;
+                    width: Math.min(280px, Math.max(150px, root.max-bubble-width - 40px));
+                    height: 170px;
+                    Image {
+                        source: root.msg.image;
+                        width: 100%;
+                        height: 100%;
+                        image-fit: contain;
+                    }
+                    if root.msg.link-url != "": TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.open-url-clicked(root.msg.link-url); }
+                    }
+                }
+
+                if root.msg.link-url != "" && !root.msg.has-image: Text {
+                    text: root.msg.link-url;
+                    color: Theme.accent;
+                    font-size: 12px;
+                    overflow: elide;
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.open-url-clicked(root.msg.link-url); }
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 2px;
+                opacity: irc-active ? 1.0 : 0.0;
+                animate opacity { duration: 100ms; }
+
+                irc-reply := MsgActionBtn {
+                    shown: root.msg.msg-id > 0;
+                    icon-name: "reply";
+                    tooltip: "Responder citando este mensaje";
+                    clicked => { root.reply-clicked(root.msg.msg-id, root.msg.sender + ": " + root.msg.text); }
+                }
+                irc-copy := MsgActionBtn {
+                    icon-name: "copy";
+                    tooltip: "Copiar texto del mensaje";
+                    clicked => { root.copy-clicked(root.copy-payload); }
+                }
+                irc-fwd := MsgActionBtn {
+                    icon-name: "forward";
+                    tooltip: "Reenviar mensaje a otro canal o usuario";
+                    clicked => { root.forward-clicked(root.msg.text, root.msg.sender, root.msg.link-url); }
+                }
+                irc-edit := MsgActionBtn {
+                    shown: root.can-edit;
+                    icon-name: "edit";
+                    tooltip: "Editar tu mensaje";
+                    clicked => { root.edit-clicked(root.msg.db-id, root.msg.wire-id, root.msg.text); }
+                }
+                irc-del := MsgActionBtn {
+                    shown: root.can-delete;
+                    icon-name: "trash";
+                    danger: true;
+                    tooltip: root.msg.is-own ? "Eliminar para todos" : "Eliminar de mi historial";
+                    clicked => { root.delete-clicked(root.msg.db-id, root.msg.wire-id, root.msg.is-own); }
+                }
+            }
+        }
+    }
+
+    // 3) Estilos Compacto (0), Burbujas (1) y Tarjetas (2)
+    if !root.msg.is-system && root.layout-style != 3: HorizontalLayout {
+        padding-top: root.pad-v;
+        padding-bottom: root.pad-v;
         padding-left: 10px;
         padding-right: 10px;
         spacing: 8px;
 
-        // Empuja a la derecha los mensajes propios
-        if root.msg.is-own: Rectangle { horizontal-stretch: 1; min-width: 28px; }
+        // En Burbujas (1), mensajes propios van a la derecha
+        if root.layout-style == 1 && root.msg.is-own: Rectangle { horizontal-stretch: 1; min-width: 24px; }
 
-        // Avatar discreto a la izquierda para mensajes recibidos
-        if !root.msg.is-own: VerticalLayout {
+        // Avatar discreto a la izquierda
+        if root.show-avatar && (!root.msg.is-own || root.layout-style != 1): VerticalLayout {
             alignment: start;
             padding-top: 2px;
             Rectangle {
                 width: 30px;
                 height: 30px;
                 border-radius: 15px;
-                background: Theme.bg-surface;
+                background: root.msg.is-own ? Theme.own-bubble-bg : Theme.bg-surface;
                 border-width: 1px;
-                border-color: Theme.border-subtle;
+                border-color: root.msg.is-own ? Theme.own-bubble-border : Theme.border-subtle;
 
                 FluentIcon {
                     x: (parent.width - self.width) / 2;
                     y: (parent.height - self.height) / 2;
-                    width: 16px;
-                    height: 16px;
+                    width: 15px;
+                    height: 15px;
                     icon-name: "user";
                     icon-color: Theme.accent;
                 }
             }
         }
 
-        // Tarjeta / fila de mensaje con altura calculada por VerticalLayout
+        // Tarjeta / Burbuja / Fila compacta
         bubble-rect := Rectangle {
-            max-width: root.max-bubble-width;
-            border-radius: root.bubble-layout ? Theme.radius-lg : Theme.radius-md;
-            background: !root.bubble-layout
-                ? (msg-hover.has-hover ? Theme.bg-surface : transparent)
+            property <bool> card-active: bubble-touch.has-hover || btn-reply.hovered || btn-copy.hovered || btn-forward.hovered || btn-edit.hovered || btn-delete.hovered;
+            horizontal-stretch: root.layout-style == 2 ? 1 : 0;
+            max-width: root.layout-style == 2 ? 9999px : root.max-bubble-width;
+            border-radius: root.layout-style == 1 ? root.bubble-rad : Theme.radius-md;
+            background:
+                root.layout-style == 0
+                    ? (card-active ? Theme.bg-surface : transparent)
                 : (root.msg.is-own ? Theme.own-bubble-bg : Theme.bg-surface);
-            border-width: root.bubble-layout ? 1px : 0px;
-            border-color: root.msg.is-own ? Theme.own-bubble-border : Theme.border-subtle;
+            border-width: root.layout-style == 0 ? (card-active ? 1px : 0px) : 1px;
+            border-color:
+                root.msg.is-own && root.layout-style != 0
+                    ? Theme.own-bubble-border
+                    : Theme.border-subtle;
 
-            animate background { duration: 100ms; }
+            animate background, border-color { duration: 100ms; }
 
-            msg-hover := TouchArea {
-                mouse-cursor: root.msg.msg-id > 0 ? pointer : default;
-                clicked => {
-                    if (root.msg.msg-id > 0) {
-                        root.reply-clicked(root.msg.msg-id, root.msg.sender + ": " + root.msg.text);
-                    }
-                }
+            bubble-touch := TouchArea {}
+
+            // Barra de acento lateral en estilo Tarjetas (2)
+            if root.layout-style == 2: Rectangle {
+                x: 0px;
+                y: 6px;
+                width: 3px;
+                height: parent.height - 12px;
+                border-radius: 1.5px;
+                background: root.msg.is-own ? Theme.accent : Theme.channel-accent;
             }
 
             VerticalLayout {
-                padding-left: 12px;
+                padding-left: root.layout-style == 2 ? 14px : 12px;
                 padding-right: 12px;
-                padding-top: 8px;
-                padding-bottom: 8px;
+                padding-top: root.inner-v;
+                padding-bottom: root.inner-v;
                 spacing: 4px;
 
                 HorizontalLayout {
-                    spacing: 8px;
+                    spacing: 6px;
+
                     Text {
                         text: root.msg.sender;
                         color: root.msg.is-own ? Theme.accent : Theme.text-primary;
@@ -157,25 +354,58 @@ export component MessageBubble inherits VerticalLayout {
                         font-size: 11px;
                         vertical-alignment: center;
                     }
-                    Rectangle { horizontal-stretch: 1; }
-                    if root.msg.msg-id > 0: Rectangle {
-                        width: 22px;
-                        height: 20px;
-                        border-radius: Theme.radius-sm;
-                        opacity: (msg-hover.has-hover || reply-touch.has-hover) ? 1.0 : 0.0;
-                        background: reply-touch.has-hover ? Theme.bg-hover : transparent;
-                        FluentIcon {
-                            x: (parent.width - self.width) / 2;
-                            y: (parent.height - self.height) / 2;
-                            width: 13px;
-                            height: 13px;
+                    if root.msg.is-edited: Text {
+                        text: "(editado)";
+                        color: Theme.text-muted;
+                        font-size: 10px;
+                        font-italic: true;
+                        vertical-alignment: center;
+                    }
+                    Rectangle { horizontal-stretch: 1; min-width: 8px; }
+
+                    // Barra de acciones rápidas (Responder, Copiar, Reenviar, Editar, Eliminar)
+                    HorizontalLayout {
+                        spacing: 2px;
+                        opacity: card-active ? 1.0 : 0.0;
+                        animate opacity { duration: 100ms; }
+
+                        btn-reply := MsgActionBtn {
+                            shown: root.msg.msg-id > 0;
                             icon-name: "reply";
-                            icon-color: Theme.text-secondary;
-                        }
-                        reply-touch := TouchArea {
-                            mouse-cursor: pointer;
+                            tooltip: "Responder citando este mensaje";
                             clicked => {
                                 root.reply-clicked(root.msg.msg-id, root.msg.sender + ": " + root.msg.text);
+                            }
+                        }
+                        btn-copy := MsgActionBtn {
+                            icon-name: "copy";
+                            tooltip: "Copiar texto del mensaje";
+                            clicked => {
+                                root.copy-clicked(root.copy-payload);
+                            }
+                        }
+                        btn-forward := MsgActionBtn {
+                            icon-name: "forward";
+                            tooltip: "Reenviar mensaje a otro canal o usuario";
+                            clicked => {
+                                root.forward-clicked(root.msg.text, root.msg.sender, root.msg.link-url);
+                            }
+                        }
+                        btn-edit := MsgActionBtn {
+                            shown: root.can-edit;
+                            icon-name: "edit";
+                            tooltip: "Editar tu mensaje";
+                            clicked => {
+                                root.edit-clicked(root.msg.db-id, root.msg.wire-id, root.msg.text);
+                            }
+                        }
+                        btn-delete := MsgActionBtn {
+                            shown: root.can-delete;
+                            icon-name: "trash";
+                            danger: true;
+                            tooltip: root.msg.is-own ? "Eliminar mensaje para todos" : "Eliminar mensaje del historial local";
+                            clicked => {
+                                root.delete-clicked(root.msg.db-id, root.msg.wire-id, root.msg.is-own);
                             }
                         }
                     }
@@ -252,7 +482,7 @@ export component MessageBubble inherits VerticalLayout {
             }
         }
 
-        // Empuja a la izquierda los mensajes recibidos
-        if !root.msg.is-own: Rectangle { horizontal-stretch: 1; min-width: 28px; }
+        // Empuja a la izquierda los mensajes recibidos en Burbujas
+        if root.layout-style == 1 && !root.msg.is-own: Rectangle { horizontal-stretch: 1; min-width: 24px; }
     }
 }

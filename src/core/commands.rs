@@ -22,6 +22,9 @@ pub enum IrcCommand {
         channel: String,
         password: Option<String>,
     },
+    Leave {
+        channel: Option<String>,
+    },
     Clear,
     Whois {
         target: String,
@@ -112,6 +115,17 @@ pub fn parse_chat_input(raw: &str) -> ParsedInput {
                 password,
             })
         }
+        "/leave" | "/part" => {
+            let ch = rest.split_whitespace().next().unwrap_or("").trim();
+            let channel = if ch.is_empty() {
+                None
+            } else if ch.starts_with('#') {
+                Some(ch.to_string())
+            } else {
+                Some(format!("#{ch}"))
+            };
+            ParsedInput::Command(IrcCommand::Leave { channel })
+        }
         "/clear" => ParsedInput::Command(IrcCommand::Clear),
         "/whois" => {
             if rest.is_empty() {
@@ -161,6 +175,16 @@ mod tests {
                 channel: "#soporte".to_string(),
                 password: Some("clave123".to_string()),
             })
+        );
+        assert_eq!(
+            parse_chat_input("/leave equipo"),
+            ParsedInput::Command(IrcCommand::Leave {
+                channel: Some("#equipo".to_string()),
+            })
+        );
+        assert_eq!(
+            parse_chat_input("/part"),
+            ParsedInput::Command(IrcCommand::Leave { channel: None })
         );
         assert_eq!(
             parse_chat_input("/msg Nodo2 Hola en privado"),

@@ -111,6 +111,7 @@ export component TransferPanel inherits Rectangle {
             IconButton {
                 icon-name: "close";
                 icon-size: 16px;
+                tooltip: "Ocultar panel lateral derecho";
                 clicked => { root.close-requested(); }
             }
         }
@@ -355,6 +356,7 @@ export component TransferPanel inherits Rectangle {
                                 height: 26px;
                                 icon-size: 14px;
                                 icon-name: "copy";
+                                tooltip: "Copiar tu PeerId criptográfico";
                                 clicked => { root.copy-peer-id-clicked(); }
                             }
                         }
@@ -493,6 +495,7 @@ export component TransferPanel inherits Rectangle {
                                         height: 24px;
                                         icon-size: 13px;
                                         icon-name: "close";
+                                        tooltip: "Quitar transferencia de la lista";
                                         clicked => { root.remove-transfer-clicked(tr.transfer-id); }
                                     }
                                 }

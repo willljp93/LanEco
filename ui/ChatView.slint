@@ -1,5 +1,5 @@
 import { Button, LineEdit, ScrollView } from "std-widgets.slint";
-import { ChatMessageItem, ChatTabItem, Theme, FluentIcon, IconButton } from "./theme.slint";
+import { ChatMessageItem, ChatTabItem, Theme, FluentIcon, IconButton, TooltipBar } from "./theme.slint";
 import { MessageBubble } from "./MessageBubble.slint";
 
 export component ChatView inherits Rectangle {
@@ -11,7 +11,10 @@ export component ChatView inherits Rectangle {
     in property <[ChatTabItem]> chat-tabs: [];
     in property <[ChatMessageItem]> messages: [];
     in property <length> chat-font-px: 14px;
-    in property <bool> bubble-layout: true;
+    in property <int> layout-style: 1;
+    in property <bool> show-avatars-in-chat: true;
+    in property <int> message-density: 0;
+    in property <int> bubble-radius: 1;
     in property <string> typing-hint: "";
     in property <string> mass-banner: "";
     in property <bool> show-firewall-banner: false;
@@ -22,6 +25,9 @@ export component ChatView inherits Rectangle {
     in property <int> transfers-count: 0;
     in-out property <int> reply-to-id: 0;
     in-out property <string> reply-to-preview: "";
+    in-out property <int> editing-db-id: 0;
+    in-out property <string> editing-wire-id: "";
+    in-out property <string> editing-preview: "";
     in property <int> scroll-seq: 0;
     in-out property <string> draft-text: "";
 
@@ -30,6 +36,7 @@ export component ChatView inherits Rectangle {
     callback nudge-clicked();
     callback mass-clicked(string);
     callback join-channel-clicked(string, string);
+    callback leave-channel-clicked(string);
     callback exit-private-clicked();
     callback open-url-clicked(string);
     callback attach-images-clicked(string);
@@ -45,6 +52,10 @@ export component ChatView inherits Rectangle {
     callback close-chat-tab(string, string);
     callback clear-chat-clicked();
     callback native-emoji-clicked();
+    callback copy-message-clicked(string);
+    callback forward-message-clicked(string, string, string);
+    callback edit-message-submitted(int, string, string);
+    callback delete-message-clicked(int, string, bool);
 
     changed scroll-seq => {
         chat-scroll.content-y = Math.min(0px, chat-scroll.visible-height - chat-scroll.content-height);
@@ -62,11 +73,13 @@ export component ChatView inherits Rectangle {
     property <bool> show-attach-menu: false;
     property <bool> is-private-scope: root.private-target-id != "";
     property <bool> is-main-scope: !root.is-private-scope && root.active-channel == "#Main";
+    property <bool> is-editing: root.editing-db-id > 0 || root.editing-wire-id != "";
 
     background: Theme.bg-base;
+    min-width: 0px;
 
     VerticalLayout {
-        // 1) Cabecera limpia y responsiva con toggle de sidebar y selector de acciones
+        // 1) Cabecera limpia y responsiva con toggle de sidebar y acciones con tooltip
         Rectangle {
             height: 52px;
             background: Theme.bg-base;
@@ -81,6 +94,7 @@ export component ChatView inherits Rectangle {
                     IconButton {
                         icon-name: "sidebar";
                         active: root.show-sidebar;
+                        tooltip: root.show-sidebar ? "Ocultar barra lateral" : "Mostrar barra lateral";
                         clicked => { root.toggle-sidebar(); }
                     }
                 }
@@ -112,10 +126,12 @@ export component ChatView inherits Rectangle {
 
                 VerticalLayout {
                     horizontal-stretch: 1;
+                    min-width: 0px;
                     alignment: center;
                     spacing: 2px;
 
                     HorizontalLayout {
+                        min-width: 0px;
                         spacing: 6px;
                         Text {
                             text: root.is-private-scope
@@ -125,6 +141,7 @@ export component ChatView inherits Rectangle {
                             font-size: 15px;
                             font-weight: 700;
                             overflow: elide;
+                            min-width: 0px;
                             vertical-alignment: center;
                         }
                         VerticalLayout {
@@ -152,7 +169,7 @@ export component ChatView inherits Rectangle {
                                 }
                             }
                         }
-                        Rectangle { horizontal-stretch: 1; }
+                        Rectangle { horizontal-stretch: 1; min-width: 0px; }
                     }
                     Text {
                         text: root.is-private-scope
@@ -161,6 +178,7 @@ export component ChatView inherits Rectangle {
                         color: Theme.text-secondary;
                         font-size: 11px;
                         overflow: elide;
+                        min-width: 0px;
                     }
                 }
 
@@ -169,26 +187,37 @@ export component ChatView inherits Rectangle {
                     HorizontalLayout {
                         spacing: 4px;
 
+                        if !root.is-private-scope && !root.is-main-scope: IconButton {
+                            icon-name: "leave";
+                            icon-size: 16px;
+                            danger: true;
+                            tooltip: "Salir de este grupo (" + root.active-channel + ")";
+                            clicked => { root.leave-channel-clicked(root.active-channel); }
+                        }
                         IconButton {
                             icon-name: "trash";
                             icon-size: 16px;
+                            tooltip: "Limpiar historial visible de este chat";
                             clicked => { root.clear-chat-clicked(); }
                         }
                         IconButton {
                             icon-name: "bell";
                             icon-size: 17px;
+                            tooltip: "Enviar zumbido de atención";
                             clicked => { root.nudge-clicked(); }
                         }
                         IconButton {
                             icon-name: "megaphone";
                             icon-size: 17px;
                             active: root.show-mass-compose;
+                            tooltip: "Enviar aviso masivo a toda la red";
                             clicked => { root.show-mass-compose = !root.show-mass-compose; }
                         }
                         IconButton {
                             icon-name: "plus";
                             icon-size: 17px;
                             active: root.show-channel-join;
+                            tooltip: "Unirse o crear un canal o grupo";
                             clicked => { root.show-channel-join = !root.show-channel-join; }
                         }
                         IconButton {
@@ -196,6 +225,9 @@ export component ChatView inherits Rectangle {
                             icon-size: 17px;
                             active: root.show-details-panel;
                             badge-text: root.transfers-count > 0 ? ("" + root.transfers-count) : "";
+                            tooltip: root.show-details-panel
+                                ? "Ocultar panel de detalles y transferencias"
+                                : "Mostrar detalles del nodo y transferencias";
                             clicked => { root.toggle-details-panel(); }
                         }
                     }
@@ -210,7 +242,7 @@ export component ChatView inherits Rectangle {
             }
         }
 
-        // 1.5) Pestañas superiores tipo Material 3 (Primary Tabs) diferenciadas: Main / Canal / Privado
+        // 1.5) Pestañas superiores tipo Material 3 (Primary Tabs)
         Rectangle {
             height: 44px;
             background: Theme.bg-sidebar;
@@ -228,10 +260,12 @@ export component ChatView inherits Rectangle {
 
                     for tab in root.chat-tabs: Rectangle {
                         height: 44px;
-                        min-width: 112px;
+                        min-width: 104px;
                         background: ((tab.kind == "private" && root.private-target-id == tab.id) || (tab.kind != "private" && root.private-target-id == "" && root.active-channel == tab.id))
                             ? (tab.kind == "private" ? Theme.private-tint : tab.kind == "main" ? Theme.info-bg : Theme.channel-tint)
                             : (tab-touch.has-hover ? Theme.bg-hover : transparent);
+
+                        animate background { duration: 100ms; }
 
                         tab-touch := TouchArea {
                             mouse-cursor: pointer;
@@ -296,24 +330,32 @@ export component ChatView inherits Rectangle {
                                     width: 20px;
                                     height: 20px;
                                     border-radius: 10px;
-                                    background: tab-close.has-hover ? Theme.bg-hover : transparent;
+                                    background: tab-close.has-hover ? Theme.danger-bg : transparent;
                                     FluentIcon {
                                         x: (parent.width - self.width) / 2;
                                         y: (parent.height - self.height) / 2;
                                         width: 12px;
                                         height: 12px;
                                         icon-name: "close";
-                                        icon-color: Theme.text-muted;
+                                        icon-color: tab-close.has-hover ? Theme.danger-fg : Theme.text-muted;
                                     }
                                     tab-close := TouchArea {
                                         mouse-cursor: pointer;
                                         clicked => { root.close-chat-tab(tab.id, tab.kind); }
+                                        changed has-hover => {
+                                            if (self.has-hover) {
+                                                TooltipBar.active-text = tab.kind == "channel"
+                                                    ? ("Salir y cerrar grupo " + tab.title)
+                                                    : ("Cerrar pestaña " + tab.title);
+                                            } else {
+                                                TooltipBar.active-text = "";
+                                            }
+                                        }
                                     }
                                 }
                             }
                         }
 
-                        // Indicador inferior Material 3 Primary Tab (3px redondeado)
                         if (tab.kind == "private" && root.private-target-id == tab.id) || (tab.kind != "private" && root.private-target-id == "" && root.active-channel == tab.id): Rectangle {
                             x: (parent.width - self.width) / 2;
                             y: parent.height - 3px;
@@ -374,6 +416,7 @@ export component ChatView inherits Rectangle {
                         height: 28px;
                         icon-size: 14px;
                         icon-name: "close";
+                        tooltip: "Ocultar aviso de firewall";
                         clicked => { root.dismiss-firewall-banner(); }
                     }
                 }
@@ -413,6 +456,7 @@ export component ChatView inherits Rectangle {
                         height: 28px;
                         icon-size: 14px;
                         icon-name: "close";
+                        tooltip: "Cerrar aviso masivo";
                         clicked => { root.dismiss-mass-banner(); }
                     }
                 }
@@ -465,6 +509,7 @@ export component ChatView inherits Rectangle {
                         height: 30px;
                         icon-size: 15px;
                         icon-name: "close";
+                        tooltip: "Cancelar aviso masivo";
                         clicked => { root.show-mass-compose = false; }
                     }
                 }
@@ -488,8 +533,8 @@ export component ChatView inherits Rectangle {
                     }
                 }
                 LineEdit {
-                    min-width: 110px;
-                    max-width: 160px;
+                    min-width: 100px;
+                    max-width: 155px;
                     horizontal-stretch: 0.35;
                     placeholder-text: "#canal";
                     text <=> root.join-channel-name;
@@ -525,6 +570,7 @@ export component ChatView inherits Rectangle {
                         height: 30px;
                         icon-size: 15px;
                         icon-name: "close";
+                        tooltip: "Cerrar panel de canal";
                         clicked => { root.show-channel-join = false; }
                     }
                 }
@@ -541,7 +587,7 @@ export component ChatView inherits Rectangle {
                 padding-bottom: 12px;
                 padding-left: 8px;
                 padding-right: 8px;
-                spacing: 6px;
+                spacing: root.message-density == 1 ? 2px : root.message-density == 2 ? 10px : 6px;
                 alignment: start;
 
                 if root.messages.length == 0: VerticalLayout {
@@ -566,7 +612,7 @@ export component ChatView inherits Rectangle {
                         horizontal-alignment: center;
                     }
                     Text {
-                        text: "Envía un mensaje, arrastra archivos a la ventana o usa comandos (/msg, /me, /join, /help).";
+                        text: "Envía un mensaje, arrastra archivos a la ventana o usa comandos (/msg, /me, /join, /leave, /help).";
                         color: Theme.text-secondary;
                         font-size: 13px;
                         wrap: word-wrap;
@@ -577,11 +623,36 @@ export component ChatView inherits Rectangle {
                 for msg in root.messages: MessageBubble {
                     msg: msg;
                     font-px: root.chat-font-px;
-                    bubble-layout: root.bubble-layout;
+                    layout-style: root.layout-style;
+                    show-avatar: root.show-avatars-in-chat;
+                    density: root.message-density;
+                    radius-mode: root.bubble-radius;
                     max-bubble-width: Math.max(220px, chat-scroll.visible-width * 0.72);
                     reply-clicked(id, preview) => {
+                        root.editing-db-id = 0;
+                        root.editing-wire-id = "";
+                        root.editing-preview = "";
                         root.reply-to-id = id;
                         root.reply-to-preview = preview;
+                        msg-input.focus();
+                    }
+                    copy-clicked(payload) => {
+                        root.copy-message-clicked(payload);
+                    }
+                    forward-clicked(txt, sender, url) => {
+                        root.forward-message-clicked(txt, sender, url);
+                    }
+                    edit-clicked(db-id, wire-id, current-text) => {
+                        root.reply-to-id = 0;
+                        root.reply-to-preview = "";
+                        root.editing-db-id = db-id;
+                        root.editing-wire-id = wire-id;
+                        root.editing-preview = current-text;
+                        root.draft-text = current-text;
+                        msg-input.focus();
+                    }
+                    delete-clicked(db-id, wire-id, is-own) => {
+                        root.delete-message-clicked(db-id, wire-id, is-own);
                     }
                     open-url-clicked(url) => {
                         root.open-url-clicked(url);
@@ -603,8 +674,59 @@ export component ChatView inherits Rectangle {
             }
         }
 
-        // 5) Vista previa de cita / respuesta
-        if root.reply-to-preview != "": HorizontalLayout {
+        // 5) Vista previa de edición activa
+        if root.is-editing: HorizontalLayout {
+            padding-left: 16px;
+            padding-right: 16px;
+            padding-bottom: 6px;
+
+            Rectangle {
+                horizontal-stretch: 1;
+                border-radius: Theme.radius-md;
+                background: Theme.info-bg;
+                border-width: 1px;
+                border-color: Theme.accent;
+
+                HorizontalLayout {
+                    padding: 8px;
+                    spacing: 10px;
+                    VerticalLayout {
+                        alignment: center;
+                        FluentIcon {
+                            width: 14px;
+                            height: 14px;
+                            icon-name: "edit";
+                            icon-color: Theme.accent;
+                        }
+                    }
+                    Text {
+                        text: "Editando mensaje: " + root.editing-preview;
+                        color: Theme.text-primary;
+                        font-size: 12px;
+                        font-weight: 600;
+                        overflow: elide;
+                        horizontal-stretch: 1;
+                        vertical-alignment: center;
+                    }
+                    IconButton {
+                        width: 24px;
+                        height: 24px;
+                        icon-size: 13px;
+                        icon-name: "close";
+                        tooltip: "Cancelar edición";
+                        clicked => {
+                            root.editing-db-id = 0;
+                            root.editing-wire-id = "";
+                            root.editing-preview = "";
+                            root.draft-text = "";
+                        }
+                    }
+                }
+            }
+        }
+
+        // 5.5) Vista previa de cita / respuesta
+        if root.reply-to-preview != "" && !root.is-editing: HorizontalLayout {
             padding-left: 16px;
             padding-right: 16px;
             padding-bottom: 6px;
@@ -637,6 +759,7 @@ export component ChatView inherits Rectangle {
                         height: 24px;
                         icon-size: 13px;
                         icon-name: "close";
+                        tooltip: "Cancelar respuesta";
                         clicked => {
                             root.reply-to-id = 0;
                             root.reply-to-preview = "";
@@ -646,7 +769,7 @@ export component ChatView inherits Rectangle {
             }
         }
 
-        // 6) Popovers sobre la barra de entrada (Adjuntos y Selector completo de Emojis + Win+.)
+        // 6) Popovers sobre la barra de entrada (Adjuntos y Selector de Emojis)
         if root.show-attach-menu: HorizontalLayout {
             padding-left: 16px;
             padding-right: 16px;
@@ -835,7 +958,6 @@ export component ChatView inherits Rectangle {
                     padding: 8px;
                     spacing: 8px;
 
-                    // Categorías + botón nativo Windows (Win + .)
                     HorizontalLayout {
                         spacing: 3px;
                         for cat[idx] in ["😀", "👍", "🔥", "💻", "❤️"]: Rectangle {
@@ -968,6 +1090,7 @@ export component ChatView inherits Rectangle {
                         IconButton {
                             icon-name: "attach";
                             active: root.show-attach-menu;
+                            tooltip: "Adjuntar imagen, archivo, carpeta o captura";
                             clicked => {
                                 root.show-emoji-picker = false;
                                 root.show-attach-menu = !root.show-attach-menu;
@@ -980,6 +1103,7 @@ export component ChatView inherits Rectangle {
                         IconButton {
                             icon-name: "emoji";
                             active: root.show-emoji-picker;
+                            tooltip: "Insertar emoji o abrir selector de Windows (Win+.)";
                             clicked => {
                                 root.show-attach-menu = false;
                                 root.show-emoji-picker = !root.show-emoji-picker;
@@ -996,7 +1120,9 @@ export component ChatView inherits Rectangle {
                             x: 4px;
                             y: 8px;
                             width: parent.width - 8px;
-                            text: root.is-private-scope
+                            text: root.is-editing
+                                ? "Escribe el nuevo texto del mensaje (Enter guarda)..."
+                                : root.is-private-scope
                                 ? "Mensaje PRIVADO para " + root.private-target-nick + " (Enter envía)..."
                                 : "Mensaje para " + root.active-channel + " (Enter envía, Shift+Enter salto)...";
                             color: Theme.text-muted;
@@ -1020,7 +1146,14 @@ export component ChatView inherits Rectangle {
                             key-pressed(event) => {
                                 if (event.text == Key.Return && !event.modifiers.shift) {
                                     if (root.draft-text != "") {
-                                        root.send-input(root.draft-text);
+                                        if (root.is-editing) {
+                                            root.edit-message-submitted(root.editing-db-id, root.editing-wire-id, root.draft-text);
+                                            root.editing-db-id = 0;
+                                            root.editing-wire-id = "";
+                                            root.editing-preview = "";
+                                        } else {
+                                            root.send-input(root.draft-text);
+                                        }
                                         root.draft-text = "";
                                         root.show-attach-menu = false;
                                         root.show-emoji-picker = false;
@@ -1035,12 +1168,20 @@ export component ChatView inherits Rectangle {
                     VerticalLayout {
                         alignment: center;
                         IconButton {
-                            icon-name: "send";
+                            icon-name: root.is-editing ? "check" : "send";
                             primary: true;
                             enabled: root.draft-text != "";
+                            tooltip: root.is-editing ? "Guardar edición del mensaje" : "Enviar mensaje (Enter)";
                             clicked => {
                                 if (root.draft-text != "") {
-                                    root.send-input(root.draft-text);
+                                    if (root.is-editing) {
+                                        root.edit-message-submitted(root.editing-db-id, root.editing-wire-id, root.draft-text);
+                                        root.editing-db-id = 0;
+                                        root.editing-wire-id = "";
+                                        root.editing-preview = "";
+                                    } else {
+                                        root.send-input(root.draft-text);
+                                    }
                                     root.draft-text = "";
                                     root.show-attach-menu = false;
                                     root.show-emoji-picker = false;

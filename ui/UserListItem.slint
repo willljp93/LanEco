@@ -1,4 +1,4 @@
-import { PeerItem, Theme, FluentIcon } from "./theme.slint";
+import { PeerItem, Theme, FluentIcon, TooltipBar } from "./theme.slint";
 
 export component UserListItem inherits Rectangle {
     in property <PeerItem> peer;
@@ -9,14 +9,17 @@ export component UserListItem inherits Rectangle {
     callback context-requested(string, string);
 
     height: 52px;
+    min-width: 0px;
+    clip: true;
     border-radius: Theme.radius-md;
     background: root.is-dm-active ? Theme.own-bubble-bg :
         root.is-selected ? Theme.bg-selected :
         row-touch.has-hover ? Theme.bg-hover : transparent;
-    border-width: (root.is-selected || root.is-dm-active) ? 1px : 0px;
-    border-color: root.is-dm-active ? Theme.accent : Theme.border-subtle;
+    border-width: (root.is-selected || root.is-dm-active || row-touch.has-hover) ? 1px : 0px;
+    border-color: root.is-dm-active ? Theme.accent :
+        row-touch.has-hover ? Theme.border-strong : Theme.border-subtle;
 
-    animate background { duration: 110ms; }
+    animate background, border-color { duration: 110ms; }
 
     row-touch := TouchArea {
         mouse-cursor: pointer;
@@ -30,11 +33,12 @@ export component UserListItem inherits Rectangle {
     }
 
     HorizontalLayout {
+        min-width: 0px;
         padding-left: 8px;
         padding-right: 6px;
         padding-top: 6px;
         padding-bottom: 6px;
-        spacing: 10px;
+        spacing: 8px;
 
         // Avatar circular + punto de estado
         VerticalLayout {
@@ -87,13 +91,15 @@ export component UserListItem inherits Rectangle {
             }
         }
 
-        // Nombre + subestado (sin metadata técnica ruidosa)
+        // Nombre + subestado
         VerticalLayout {
             horizontal-stretch: 1;
+            min-width: 0px;
             alignment: center;
             spacing: 2px;
 
             HorizontalLayout {
+                min-width: 0px;
                 spacing: 4px;
                 Text {
                     text: root.peer.nickname;
@@ -102,6 +108,7 @@ export component UserListItem inherits Rectangle {
                     font-weight: 600;
                     overflow: elide;
                     horizontal-stretch: 1;
+                    min-width: 0px;
                     vertical-alignment: center;
                 }
                 if root.peer.trust == "Verificado (TOFU)": VerticalLayout {
@@ -120,18 +127,23 @@ export component UserListItem inherits Rectangle {
                 color: Theme.text-secondary;
                 font-size: 11px;
                 overflow: elide;
+                min-width: 0px;
             }
         }
 
-        // Botón discreto contextual al pasar el cursor o seleccionar
+        // Botón contextual al pasar el cursor o seleccionar
         VerticalLayout {
             alignment: center;
             Rectangle {
                 width: 26px;
                 height: 26px;
                 border-radius: Theme.radius-sm;
-                opacity: (row-touch.has-hover || root.is-selected || menu-touch.has-hover) ? 1.0 : 0.0;
+                opacity: (row-touch.has-hover || root.is-selected || menu-touch.has-hover) ? 1.0 : 0.35;
                 background: menu-touch.has-hover ? Theme.bg-surface : transparent;
+                border-width: menu-touch.has-hover ? 1px : 0px;
+                border-color: Theme.accent;
+
+                animate background, opacity { duration: 100ms; }
 
                 FluentIcon {
                     x: (parent.width - self.width) / 2;
@@ -139,13 +151,20 @@ export component UserListItem inherits Rectangle {
                     width: 15px;
                     height: 15px;
                     icon-name: "dots";
-                    icon-color: Theme.text-secondary;
+                    icon-color: menu-touch.has-hover ? Theme.accent : Theme.text-secondary;
                 }
 
                 menu-touch := TouchArea {
                     mouse-cursor: pointer;
                     clicked => {
                         root.context-requested(root.peer.peer-id, root.peer.nickname);
+                    }
+                    changed has-hover => {
+                        if (self.has-hover) {
+                            TooltipBar.active-text = "Opciones del usuario: chat privado, detalles, TOFU o bloquear";
+                        } else if (TooltipBar.active-text == "Opciones del usuario: chat privado, detalles, TOFU o bloquear") {
+                            TooltipBar.active-text = "";
+                        }
                     }
                 }
             }

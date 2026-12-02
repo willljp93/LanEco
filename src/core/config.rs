@@ -95,6 +95,9 @@ pub struct NotificationsConfig {
     pub allow_mass_message_popups: bool,
     pub mute_all: bool,
     pub nudge_cooldown_secs: u64,
+    pub toast_app_name: String,
+    pub toast_show_preview: bool,
+    pub toast_show_channel: bool,
     pub sounds: SoundEventsConfig,
 }
 
@@ -106,6 +109,9 @@ impl Default for NotificationsConfig {
             allow_mass_message_popups: true,
             mute_all: false,
             nudge_cooldown_secs: 15,
+            toast_app_name: "LanEco".to_string(),
+            toast_show_preview: true,
+            toast_show_channel: true,
             sounds: SoundEventsConfig::default(),
         }
     }
@@ -234,7 +240,12 @@ pub struct AppearanceConfig {
     pub theme: ThemeMode,
     pub chat_font_size: u8,
     pub show_timestamps: bool,
+    pub short_timestamps: bool,
     pub message_layout: MessageLayout,
+    pub accent_index: u8,
+    pub show_avatars_in_chat: bool,
+    pub message_density: u8,
+    pub bubble_radius: u8,
 }
 
 impl Default for AppearanceConfig {
@@ -243,7 +254,12 @@ impl Default for AppearanceConfig {
             theme: ThemeMode::System,
             chat_font_size: 14,
             show_timestamps: true,
-            message_layout: MessageLayout::Compact,
+            short_timestamps: false,
+            message_layout: MessageLayout::Bubbles,
+            accent_index: 0,
+            show_avatars_in_chat: true,
+            message_density: 0,
+            bubble_radius: 1,
         }
     }
 }
@@ -260,9 +276,11 @@ pub enum ThemeMode {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum MessageLayout {
-    #[default]
     Compact,
+    #[default]
     Bubbles,
+    Cards,
+    Irc,
 }
 
 impl AppConfig {

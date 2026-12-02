@@ -16,6 +16,7 @@ import {
     Theme,
     FluentIcon,
     IconButton,
+    TooltipBar,
 } from "./theme.slint";
 export { PeerItem, ChatMessageItem, ChatTabItem, TransferItem, SettingsData }
 import { Sidebar } from "./Sidebar.slint";
@@ -49,7 +50,11 @@ export component MainWindow inherits Window {
     in property <string> blocked-peers-summary: "Ninguno";
     in property <string> debug-log-path: "";
     in-out property <length> chat-font-px: 14px;
-    in-out property <bool> bubble-layout: true;
+    in-out property <int> layout-style: 1;
+    in-out property <bool> show-avatars-in-chat: true;
+    in-out property <int> message-density: 0;
+    in-out property <int> bubble-radius: 1;
+    in-out property <string> toast-text: "";
     in property <[PeerItem]> peers: [];
     in property <[ChatTabItem]> chat-tabs: [];
     in property <[ChatMessageItem]> messages: [];
@@ -64,18 +69,24 @@ export component MainWindow inherits Window {
     callback send-input(string);
     callback typing-edited(string);
     callback status-changed(int, string);
+    callback status-saved(int, string);
     callback select-avatar-clicked();
     callback clear-avatar-clicked();
     callback rediscover-clicked();
     callback nudge-clicked();
     callback mass-clicked(string);
     callback join-channel-clicked(string, string);
+    callback leave-channel-clicked(string);
     callback select-chat-tab-clicked(string, string);
     callback close-chat-tab-clicked(string, string);
     callback open-private-clicked(string, string);
     callback clear-chat-clicked();
     callback native-emoji-clicked();
     callback open-url-clicked(string);
+    callback copy-message-clicked(string);
+    callback forward-message-clicked(string, string, string, string, string, string);
+    callback edit-message-submitted(int, string, string);
+    callback delete-message-clicked(int, string, bool);
     callback copy-peer-id-clicked();
     callback open-debug-log-clicked();
     callback export-debug-log-clicked();
@@ -95,6 +106,7 @@ export component MainWindow inherits Window {
     callback browse-download-dir();
     callback browse-sound-wav(int);
     callback save-settings(SettingsData);
+    callback test-toast-clicked(string);
     callback pin-peer-clicked(string);
     callback block-peer-clicked(string);
     callback clear-trusted-clicked();
@@ -122,11 +134,29 @@ export component MainWindow inherits Window {
         }
     }
 
+    public function apply-appearance(
+        accent: int,
+        layout: int,
+        show-avatars: bool,
+        density: int,
+        radius: int,
+    ) {
+        Theme.accent-index = accent;
+        root.layout-style = layout;
+        root.show-avatars-in-chat = show-avatars;
+        root.message-density = density;
+        root.bubble-radius = radius;
+    }
+
     property <string> draft-text: "";
     property <string> selected-peer-id: "";
     property <string> selected-peer-nick: "";
     property <string> context-peer-id: "";
     property <string> context-peer-nick: "";
+    property <bool> show-forward-modal: false;
+    property <string> forward-text: "";
+    property <string> forward-sender: "";
+    property <string> forward-link-url: "";
     property <bool> user-hid-sidebar: false;
     property <bool> sidebar-forced-open: false;
     property <bool> effective-show-sidebar: root.width < 840px ? root.sidebar-forced-open : !root.user-hid-sidebar;
@@ -143,7 +173,7 @@ export component MainWindow inherits Window {
     // Vista Principal (3 columnas Fluent con sidebar auto-ocultable y panel derecho colapsable)
     if !root.show-settings: HorizontalLayout {
         if root.effective-show-sidebar: Sidebar {
-            sidebar-width: root.width < 940px ? 204px : 248px;
+            sidebar-width: root.width < 940px ? 226px : 254px;
             nickname: root.nickname;
             status-index <=> root.status-index;
             status-message <=> root.status-message;
@@ -157,9 +187,13 @@ export component MainWindow inherits Window {
             selected-peer-id: root.selected-peer-id;
 
             status-changed(idx, msg) => { root.status-changed(idx, msg); }
+            status-saved(idx, msg) => { root.status-saved(idx, msg); }
             select-avatar-clicked => { root.select-avatar-clicked(); }
             channel-selected(ch) => {
                 root.select-chat-tab-clicked(ch, ch == "#Main" ? "main" : "channel");
+            }
+            leave-channel-clicked(ch) => {
+                root.leave-channel-clicked(ch);
             }
             open-join-channel => {
                 root.show-channel-join = !root.show-channel-join;
@@ -172,6 +206,9 @@ export component MainWindow inherits Window {
                 root.selected-peer-nick = pnick;
                 root.details-tab = 0;
                 root.show-details-panel = true;
+                if (root.width < 840px) {
+                    root.sidebar-forced-open = false;
+                }
             }
             peer-double-clicked(pid, pnick) => {
                 root.selected-peer-id = pid;
@@ -201,7 +238,10 @@ export component MainWindow inherits Window {
             chat-tabs: root.chat-tabs;
             messages: root.messages;
             chat-font-px: root.chat-font-px;
-            bubble-layout: root.bubble-layout;
+            layout-style: root.layout-style;
+            show-avatars-in-chat: root.show-avatars-in-chat;
+            message-density: root.message-density;
+            bubble-radius: root.bubble-radius;
             typing-hint: root.typing-hint;
             mass-banner: root.mass-banner;
             show-firewall-banner: root.show-firewall-banner;
@@ -222,6 +262,9 @@ export component MainWindow inherits Window {
             join-channel-clicked(ch, pass) => {
                 root.join-channel-clicked(ch, pass);
             }
+            leave-channel-clicked(ch) => {
+                root.leave-channel-clicked(ch);
+            }
             exit-private-clicked => {
                 root.select-chat-tab-clicked(root.active-channel, root.active-channel == "#Main" ? "main" : "channel");
             }
@@ -237,6 +280,21 @@ export component MainWindow inherits Window {
             native-emoji-clicked => {
                 root.native-emoji-clicked();
             }
+            copy-message-clicked(payload) => {
+                root.copy-message-clicked(payload);
+            }
+            forward-message-clicked(txt, sender, url) => {
+                root.forward-text = txt;
+                root.forward-sender = sender;
+                root.forward-link-url = url;
+                root.show-forward-modal = true;
+            }
+            edit-message-submitted(db-id, wire-id, new-text) => {
+                root.edit-message-submitted(db-id, wire-id, new-text);
+            }
+            delete-message-clicked(db-id, wire-id, is-own) => {
+                root.delete-message-clicked(db-id, wire-id, is-own);
+            }
             open-url-clicked(url) => { root.open-url-clicked(url); }
             attach-images-clicked(pid) => { root.attach-images-clicked(pid); }
             attach-files-clicked(pid) => { root.attach-files-clicked(pid); }
@@ -247,10 +305,16 @@ export component MainWindow inherits Window {
             dismiss-mass-banner => { root.dismiss-mass-banner(); }
             toggle-details-panel => {
                 root.show-details-panel = !root.show-details-panel;
+                if (root.width < 840px && root.show-details-panel) {
+                    root.sidebar-forced-open = false;
+                }
             }
             toggle-sidebar => {
                 if (root.width < 840px) {
                     root.sidebar-forced-open = !root.sidebar-forced-open;
+                    if (root.sidebar-forced-open) {
+                        root.show-details-panel = false;
+                    }
                 } else {
                     root.user-hid-sidebar = !root.user-hid-sidebar;
                 }
@@ -290,11 +354,11 @@ export component MainWindow inherits Window {
         }
     }
 
-    // Menú contextual flotante al hacer clic derecho o "..." sobre un usuario
+    // Menú contextual flotante compacto al hacer clic derecho o "..." sobre un usuario
     if !root.show-settings && root.context-peer-id != "": Rectangle {
         width: 100%;
         height: 100%;
-        background: transparent;
+        background: #000000.transparentize(0.86);
 
         TouchArea {
             clicked => {
@@ -304,35 +368,40 @@ export component MainWindow inherits Window {
         }
 
         Rectangle {
-            x: Math.min(root.width - 232px, root.width < 880px ? 190px : 234px);
-            y: Math.min(root.height - 200px, 220px);
-            width: 220px;
+            x: Math.max(8px, Math.min(root.width - 236px, root.effective-show-sidebar ? (root.width < 940px ? 212px : 240px) : 16px));
+            y: Math.max(60px, Math.min(root.height - ctx-col.preferred-height - 16px, 230px));
+            width: 224px;
+            height: ctx-col.preferred-height;
+            clip: true;
             border-radius: Theme.radius-lg;
             background: Theme.bg-base;
             border-width: 1px;
             border-color: Theme.border-strong;
 
-            VerticalLayout {
+            ctx-col := VerticalLayout {
+                width: 100%;
+                alignment: start;
                 padding: 8px;
                 spacing: 4px;
 
                 HorizontalLayout {
+                    height: 24px;
                     padding-left: 8px;
                     padding-right: 8px;
-                    padding-top: 4px;
-                    padding-bottom: 4px;
                     Text {
                         text: root.context-peer-nick;
                         color: Theme.text-muted;
                         font-size: 11px;
                         font-weight: 700;
                         overflow: elide;
+                        vertical-alignment: center;
                     }
                 }
 
                 Rectangle { height: 1px; background: Theme.border-subtle; }
 
                 Rectangle {
+                    width: 100%;
                     height: 32px;
                     border-radius: Theme.radius-sm;
                     background: ctx-dm.has-hover ? Theme.bg-hover : transparent;
@@ -370,6 +439,7 @@ export component MainWindow inherits Window {
                 }
 
                 Rectangle {
+                    width: 100%;
                     height: 32px;
                     border-radius: Theme.radius-sm;
                     background: ctx-det.has-hover ? Theme.bg-hover : transparent;
@@ -404,6 +474,7 @@ export component MainWindow inherits Window {
                 }
 
                 Rectangle {
+                    width: 100%;
                     height: 32px;
                     border-radius: Theme.radius-sm;
                     background: ctx-pin.has-hover ? Theme.bg-hover : transparent;
@@ -437,6 +508,7 @@ export component MainWindow inherits Window {
                 }
 
                 Rectangle {
+                    width: 100%;
                     height: 32px;
                     border-radius: Theme.radius-sm;
                     background: ctx-blk.has-hover ? Theme.danger-bg : transparent;
@@ -472,6 +544,210 @@ export component MainWindow inherits Window {
         }
     }
 
+    // Modal de Reenviar mensaje
+    if !root.show-settings && root.show-forward-modal: Rectangle {
+        width: 100%;
+        height: 100%;
+        background: #000000.transparentize(0.65);
+
+        TouchArea {
+            clicked => { root.show-forward-modal = false; }
+        }
+
+        Rectangle {
+            width: Math.min(380px, root.width - 32px);
+            height: Math.min(430px, root.height - 48px);
+            x: (root.width - self.width) / 2;
+            y: (root.height - self.height) / 2;
+            border-radius: Theme.radius-lg;
+            background: Theme.bg-base;
+            border-width: 1px;
+            border-color: Theme.border-strong;
+
+            TouchArea {} // Absorbe clics dentro del modal
+
+            VerticalLayout {
+                padding: 14px;
+                spacing: 10px;
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    VerticalLayout {
+                        alignment: center;
+                        FluentIcon {
+                            width: 16px;
+                            height: 16px;
+                            icon-name: "forward";
+                            icon-color: Theme.accent;
+                        }
+                    }
+                    Text {
+                        text: "Reenviar mensaje";
+                        color: Theme.text-primary;
+                        font-size: 15px;
+                        font-weight: 700;
+                        horizontal-stretch: 1;
+                        vertical-alignment: center;
+                    }
+                    IconButton {
+                        width: 28px;
+                        height: 28px;
+                        icon-size: 14px;
+                        icon-name: "close";
+                        tooltip: "Cerrar ventana de reenvío";
+                        clicked => { root.show-forward-modal = false; }
+                    }
+                }
+
+                Rectangle {
+                    border-radius: Theme.radius-md;
+                    background: Theme.bg-surface;
+                    border-width: 1px;
+                    border-color: Theme.border-subtle;
+                    VerticalLayout {
+                        padding: 8px;
+                        spacing: 2px;
+                        Text {
+                            text: "De: " + root.forward-sender;
+                            color: Theme.accent;
+                            font-size: 11px;
+                            font-weight: 700;
+                        }
+                        Text {
+                            text: root.forward-text != "" ? root.forward-text : root.forward-link-url;
+                            color: Theme.text-secondary;
+                            font-size: 12px;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+
+                Text {
+                    text: "Selecciona el canal o usuario destino:";
+                    color: Theme.text-muted;
+                    font-size: 11px;
+                    font-weight: 700;
+                }
+
+                fwd-scroll := ScrollView {
+                    vertical-stretch: 1;
+
+                    VerticalLayout {
+                        width: fwd-scroll.visible-width;
+                        spacing: 4px;
+                        alignment: start;
+
+                        for ch in root.channels: Rectangle {
+                            height: 36px;
+                            border-radius: Theme.radius-md;
+                            background: fwd-ch-touch.has-hover ? Theme.bg-hover : Theme.bg-surface;
+                            border-width: 1px;
+                            border-color: Theme.border-subtle;
+
+                            HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 10px;
+                                spacing: 8px;
+                                VerticalLayout {
+                                    alignment: center;
+                                    FluentIcon {
+                                        width: 15px;
+                                        height: 15px;
+                                        icon-name: ch == "#Main" ? "globe" : "hash";
+                                        icon-color: Theme.channel-accent;
+                                    }
+                                }
+                                Text {
+                                    text: ch;
+                                    color: Theme.text-primary;
+                                    font-size: 13px;
+                                    font-weight: 600;
+                                    horizontal-stretch: 1;
+                                    vertical-alignment: center;
+                                }
+                                Text {
+                                    text: "Enviar";
+                                    color: Theme.accent;
+                                    font-size: 11px;
+                                    font-weight: 700;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            fwd-ch-touch := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    root.forward-message-clicked(
+                                        ch == "#Main" ? "main" : "channel",
+                                        ch,
+                                        ch,
+                                        root.forward-text,
+                                        root.forward-sender,
+                                        root.forward-link-url,
+                                    );
+                                    root.show-forward-modal = false;
+                                }
+                            }
+                        }
+
+                        for peer in root.peers: Rectangle {
+                            height: 36px;
+                            border-radius: Theme.radius-md;
+                            background: fwd-p-touch.has-hover ? Theme.bg-hover : Theme.bg-surface;
+                            border-width: 1px;
+                            border-color: Theme.border-subtle;
+
+                            HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 10px;
+                                spacing: 8px;
+                                VerticalLayout {
+                                    alignment: center;
+                                    FluentIcon {
+                                        width: 15px;
+                                        height: 15px;
+                                        icon-name: "lock";
+                                        icon-color: Theme.private-accent;
+                                    }
+                                }
+                                Text {
+                                    text: "Privado · " + peer.nickname;
+                                    color: Theme.text-primary;
+                                    font-size: 13px;
+                                    font-weight: 600;
+                                    horizontal-stretch: 1;
+                                    vertical-alignment: center;
+                                }
+                                Text {
+                                    text: "Enviar";
+                                    color: Theme.accent;
+                                    font-size: 11px;
+                                    font-weight: 700;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            fwd-p-touch := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    root.forward-message-clicked(
+                                        "private",
+                                        peer.peer-id,
+                                        peer.nickname,
+                                        root.forward-text,
+                                        root.forward-sender,
+                                        root.forward-link-url,
+                                    );
+                                    root.show-forward-modal = false;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     // Vista de Configuración completa con estilo Fluent Windows 11
     if root.show-settings: Rectangle {
         background: Theme.bg-base;
@@ -482,544 +758,695 @@ export component MainWindow inherits Window {
             padding: 18px;
             spacing: 14px;
 
-        HorizontalLayout {
-            spacing: 12px;
-            VerticalLayout {
-                alignment: center;
-                IconButton {
-                    icon-name: "arrow-left";
-                    clicked => { root.show-settings = false; }
+            HorizontalLayout {
+                spacing: 12px;
+                VerticalLayout {
+                    alignment: center;
+                    IconButton {
+                        icon-name: "arrow-left";
+                        tooltip: "Volver al chat sin guardar cambios";
+                        clicked => { root.show-settings = false; }
+                    }
+                }
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    spacing: 2px;
+                    Text {
+                        text: "Configuración de LanEco";
+                        color: Theme.text-primary;
+                        font-size: 18px;
+                        font-weight: 700;
+                    }
+                    Text {
+                        text: "Perfil: " + root.active-profile + " · " + root.storage-info;
+                        color: Theme.text-secondary;
+                        font-size: 12px;
+                        overflow: elide;
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Button {
+                        text: "Volver al chat";
+                        clicked => { root.show-settings = false; }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Button {
+                        text: "Guardar cambios";
+                        primary: true;
+                        clicked => {
+                            root.save-settings(root.settings);
+                            root.apply-theme-mode(root.settings.theme-index);
+                            root.apply-appearance(
+                                root.settings.accent-index,
+                                root.settings.layout-index,
+                                root.settings.show-avatars-in-chat,
+                                root.settings.message-density,
+                                root.settings.bubble-radius,
+                            );
+                            root.show-settings = false;
+                        }
+                    }
                 }
             }
-            VerticalLayout {
-                horizontal-stretch: 1;
-                alignment: center;
-                spacing: 2px;
-                Text {
-                    text: "Configuración de LanEco";
-                    color: Theme.text-primary;
-                    font-size: 18px;
-                    font-weight: 700;
+
+            TabWidget {
+                vertical-stretch: 1;
+
+                Tab {
+                    title: "General";
+                    tab1-scroll := ScrollView {
+                        VerticalLayout {
+                            width: tab1-scroll.visible-width;
+                            alignment: start;
+                            padding: 16px;
+                            spacing: 12px;
+
+                            HorizontalLayout {
+                                spacing: 10px;
+                                Text {
+                                    text: "Nickname:";
+                                    color: Theme.text-primary;
+                                    font-size: 13px;
+                                    width: root.width < 860px ? 155px : 210px;
+                                    wrap: word-wrap;
+                                    vertical-alignment: center;
+                                }
+                                LineEdit { text <=> root.settings.nickname; horizontal-stretch: 1; }
+                            }
+                            HorizontalLayout {
+                                spacing: 10px;
+                                Text {
+                                    text: "Foto de perfil:";
+                                    color: Theme.text-primary;
+                                    font-size: 13px;
+                                    width: root.width < 860px ? 155px : 210px;
+                                    wrap: word-wrap;
+                                    vertical-alignment: center;
+                                }
+                                Rectangle {
+                                    width: 38px;
+                                    height: 38px;
+                                    border-radius: 19px;
+                                    clip: true;
+                                    background: Theme.accent;
+                                    if root.has-avatar: Image {
+                                        source: root.avatar-image;
+                                        width: 100%;
+                                        height: 100%;
+                                        image-fit: cover;
+                                    }
+                                    if !root.has-avatar: FluentIcon {
+                                        x: (parent.width - self.width) / 2;
+                                        y: (parent.height - self.height) / 2;
+                                        width: 18px;
+                                        height: 18px;
+                                        icon-name: "user";
+                                        icon-color: Theme.accent-fg;
+                                    }
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    Button {
+                                        text: "Cambiar foto...";
+                                        clicked => { root.select-avatar-clicked(); }
+                                    }
+                                }
+                                if root.has-avatar: VerticalLayout {
+                                    alignment: center;
+                                    Button {
+                                        text: "Quitar";
+                                        clicked => { root.clear-avatar-clicked(); }
+                                    }
+                                }
+                                Rectangle { horizontal-stretch: 1; }
+                            }
+                            HorizontalLayout {
+                                spacing: 10px;
+                                Text {
+                                    text: "Idioma / Language:";
+                                    color: Theme.text-primary;
+                                    font-size: 13px;
+                                    width: root.width < 860px ? 155px : 210px;
+                                    wrap: word-wrap;
+                                    vertical-alignment: center;
+                                }
+                                ComboBox {
+                                    horizontal-stretch: 1;
+                                    model: ["Español", "English"];
+                                    current-index <=> root.settings.language-index;
+                                }
+                            }
+                            CheckBox { text: "Iniciar con Windows (HKCU)"; checked <=> root.settings.launch-startup; }
+                            CheckBox { text: "Iniciar minimizado en bandeja"; checked <=> root.settings.start-minimized; }
+                            CheckBox { text: "Cerrar a la bandeja (no salir con X)"; checked <=> root.settings.close-to-tray; }
+                            CheckBox { text: "Comprobar regla de Firewall al iniciar"; checked <=> root.settings.check-firewall; }
+                            HorizontalLayout {
+                                spacing: 10px;
+                                Text {
+                                    text: "Atajo global (Hotkey):";
+                                    color: Theme.text-primary;
+                                    font-size: 13px;
+                                    width: root.width < 860px ? 155px : 210px;
+                                    wrap: word-wrap;
+                                    vertical-alignment: center;
+                                }
+                                LineEdit { text <=> root.settings.global-hotkey; horizontal-stretch: 1; }
+                            }
+                            Rectangle { height: 1px; background: Theme.border-subtle; }
+                            HorizontalLayout {
+                                spacing: 10px;
+                                Text {
+                                    text: "PeerId público: " + root.local-peer-full;
+                                    color: Theme.text-muted;
+                                    wrap: word-wrap;
+                                    font-size: 12px;
+                                    horizontal-stretch: 1;
+                                    vertical-alignment: center;
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    Button { text: "Copiar PeerId"; clicked => { root.copy-peer-id-clicked(); } }
+                                }
+                            }
+                            Rectangle { height: 1px; background: Theme.border-subtle; }
+                            HorizontalLayout {
+                                spacing: 10px;
+                                Text {
+                                    text: "Log de depuración (errores desarrollo): " + root.debug-log-path;
+                                    color: Theme.text-muted;
+                                    wrap: word-wrap;
+                                    font-size: 12px;
+                                    horizontal-stretch: 1;
+                                    vertical-alignment: center;
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    Button { text: "Abrir log"; clicked => { root.open-debug-log-clicked(); } }
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    Button { text: "Exportar log..."; clicked => { root.export-debug-log-clicked(); } }
+                                }
+                            }
+                        }
+                    }
                 }
-                Text {
-                    text: "Perfil: " + root.active-profile + " · " + root.storage-info;
-                    color: Theme.text-secondary;
-                    font-size: 12px;
-                    overflow: elide;
+
+                Tab {
+                    title: "Red P2P";
+                    tab2-scroll := ScrollView {
+                        VerticalLayout {
+                            width: tab2-scroll.visible-width;
+                            alignment: start;
+                            padding: 16px;
+                            spacing: 12px;
+
+                            HorizontalLayout {
+                                spacing: 10px;
+                                Text {
+                                    text: "Puerto QUIC/UDP:";
+                                    color: Theme.text-primary;
+                                    font-size: 13px;
+                                    width: root.width < 860px ? 155px : 220px;
+                                    wrap: word-wrap;
+                                    vertical-alignment: center;
+                                }
+                                LineEdit { text <=> root.settings.quic-port; horizontal-stretch: 1; }
+                            }
+                            HorizontalLayout {
+                                spacing: 10px;
+                                Text {
+                                    text: "Puerto descubrimiento UDP:";
+                                    color: Theme.text-primary;
+                                    font-size: 13px;
+                                    width: root.width < 860px ? 155px : 220px;
+                                    wrap: word-wrap;
+                                    vertical-alignment: center;
+                                }
+                                LineEdit { text <=> root.settings.discovery-port; horizontal-stretch: 1; }
+                            }
+                            CheckBox { text: "Habilitar mDNS (DNS-SD)"; checked <=> root.settings.enable-mdns; }
+                            CheckBox { text: "Habilitar UDP Multicast"; checked <=> root.settings.enable-multicast; }
+                            HorizontalLayout {
+                                spacing: 10px;
+                                Text {
+                                    text: "Grupo Multicast:";
+                                    color: Theme.text-primary;
+                                    font-size: 13px;
+                                    width: root.width < 860px ? 155px : 220px;
+                                    wrap: word-wrap;
+                                    vertical-alignment: center;
+                                }
+                                LineEdit { text <=> root.settings.multicast-group; horizontal-stretch: 1; }
+                            }
+                            CheckBox { text: "Broadcast fallback"; checked <=> root.settings.enable-broadcast; }
+                            HorizontalLayout {
+                                spacing: 10px;
+                                Text {
+                                    text: "Interfaz preferida (NIC):";
+                                    color: Theme.text-primary;
+                                    font-size: 13px;
+                                    width: root.width < 860px ? 155px : 220px;
+                                    wrap: word-wrap;
+                                    vertical-alignment: center;
+                                }
+                                LineEdit { text <=> root.settings.preferred-nic; placeholder-text: "Vacío = automática (ignora Docker/WSL)"; horizontal-stretch: 1; }
+                            }
+                            Text {
+                                text: "NICs detectadas: " + root.available-nics-text;
+                                color: Theme.text-muted;
+                                wrap: word-wrap;
+                                font-size: 12px;
+                            }
+                            HorizontalLayout {
+                                spacing: 10px;
+                                Text {
+                                    text: "Pares estáticos (IP:Puerto, coma):";
+                                    color: Theme.text-primary;
+                                    font-size: 13px;
+                                    width: root.width < 860px ? 155px : 220px;
+                                    wrap: word-wrap;
+                                    vertical-alignment: center;
+                                }
+                                LineEdit { text <=> root.settings.static-peers-csv; horizontal-stretch: 1; }
+                            }
+                            HorizontalLayout {
+                                spacing: 10px;
+                                Text {
+                                    text: "Timeout de desconexión (seg):";
+                                    color: Theme.text-primary;
+                                    font-size: 13px;
+                                    width: root.width < 860px ? 155px : 220px;
+                                    wrap: word-wrap;
+                                    vertical-alignment: center;
+                                }
+                                LineEdit { text <=> root.settings.peer-timeout-secs; horizontal-stretch: 1; }
+                            }
+                        }
+                    }
                 }
-            }
-            VerticalLayout {
-                alignment: center;
-                Button {
-                    text: "Volver al chat";
-                    clicked => { root.show-settings = false; }
+
+                Tab {
+                    title: "Notificaciones y Sonidos";
+                    tab3-scroll := ScrollView {
+                        VerticalLayout {
+                            width: tab3-scroll.visible-width;
+                            alignment: start;
+                            padding: 16px;
+                            spacing: 10px;
+
+                            CheckBox { text: "Notificaciones Toast de Windows 10/11 (con identidad LanEco)"; checked <=> root.settings.enable-toast; }
+                            HorizontalLayout {
+                                spacing: 10px;
+                                Text {
+                                    text: "Nombre en notificación Windows:";
+                                    color: Theme.text-primary;
+                                    font-size: 13px;
+                                    width: root.width < 860px ? 175px : 245px;
+                                    wrap: word-wrap;
+                                    vertical-alignment: center;
+                                }
+                                LineEdit {
+                                    text <=> root.settings.toast-app-name;
+                                    placeholder-text: "LanEco";
+                                    horizontal-stretch: 1;
+                                }
+                                Button {
+                                    text: "Probar notificación";
+                                    clicked => {
+                                        root.test-toast-clicked(root.settings.toast-app-name);
+                                    }
+                                }
+                            }
+                            CheckBox { text: "Mostrar vista previa del mensaje en la notificación"; checked <=> root.settings.toast-show-preview; }
+                            CheckBox { text: "Mostrar canal o destino en el título del Toast"; checked <=> root.settings.toast-show-channel; }
+                            CheckBox { text: "Respetar No Molestar (DND)"; checked <=> root.settings.respect-dnd; }
+                            CheckBox { text: "Permitir popups de mensajes masivos"; checked <=> root.settings.allow-mass-popups; }
+                            CheckBox { text: "Silenciar todos los sonidos"; checked <=> root.settings.mute-all; }
+                            HorizontalLayout {
+                                spacing: 10px;
+                                Text {
+                                    text: "Cooldown anti-spam de zumbido (seg):";
+                                    color: Theme.text-primary;
+                                    font-size: 13px;
+                                    width: root.width < 860px ? 175px : 245px;
+                                    wrap: word-wrap;
+                                    vertical-alignment: center;
+                                }
+                                LineEdit { text <=> root.settings.nudge-cooldown-secs; horizontal-stretch: 1; }
+                            }
+                            Rectangle { height: 1px; background: Theme.border-subtle; }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                CheckBox { text: "Sonido msg público"; width: root.width < 860px ? 160px : 190px; checked <=> root.settings.snd-public-enabled; }
+                                LineEdit { text <=> root.settings.snd-public-wav; placeholder-text: "WAV embebido por defecto"; horizontal-stretch: 1; }
+                                Button { text: "WAV..."; clicked => { root.browse-sound-wav(0); } }
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                CheckBox { text: "Sonido msg privado"; width: root.width < 860px ? 160px : 190px; checked <=> root.settings.snd-private-enabled; }
+                                LineEdit { text <=> root.settings.snd-private-wav; placeholder-text: "WAV embebido por defecto"; horizontal-stretch: 1; }
+                                Button { text: "WAV..."; clicked => { root.browse-sound-wav(1); } }
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                CheckBox { text: "Sonido archivo"; width: root.width < 860px ? 160px : 190px; checked <=> root.settings.snd-file-enabled; }
+                                LineEdit { text <=> root.settings.snd-file-wav; placeholder-text: "WAV embebido por defecto"; horizontal-stretch: 1; }
+                                Button { text: "WAV..."; clicked => { root.browse-sound-wav(2); } }
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                CheckBox { text: "Sonido conexión/desc."; width: root.width < 860px ? 160px : 190px; checked <=> root.settings.snd-presence-enabled; }
+                                LineEdit { text <=> root.settings.snd-presence-wav; placeholder-text: "WAV embebido por defecto"; horizontal-stretch: 1; }
+                                Button { text: "WAV..."; clicked => { root.browse-sound-wav(3); } }
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                CheckBox { text: "Sonido zumbido"; width: root.width < 860px ? 160px : 190px; checked <=> root.settings.snd-nudge-enabled; }
+                                LineEdit { text <=> root.settings.snd-nudge-wav; placeholder-text: "WAV embebido por defecto"; horizontal-stretch: 1; }
+                                Button { text: "WAV..."; clicked => { root.browse-sound-wav(4); } }
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                CheckBox { text: "Sonido aviso masivo"; width: root.width < 860px ? 160px : 190px; checked <=> root.settings.snd-mass-enabled; }
+                                LineEdit { text <=> root.settings.snd-mass-wav; placeholder-text: "WAV embebido por defecto"; horizontal-stretch: 1; }
+                                Button { text: "WAV..."; clicked => { root.browse-sound-wav(5); } }
+                            }
+                        }
+                    }
                 }
-            }
-            VerticalLayout {
-                alignment: center;
-                Button {
-                    text: "Guardar cambios";
-                    primary: true;
-                    clicked => {
-                        root.save-settings(root.settings);
-                        root.apply-theme-mode(root.settings.theme-index);
-                        root.bubble-layout = root.settings.layout-index == 1;
-                        root.show-settings = false;
+
+                Tab {
+                    title: "Privacidad y Seguridad";
+                    tab4-scroll := ScrollView {
+                        VerticalLayout {
+                            width: tab4-scroll.visible-width;
+                            alignment: start;
+                            padding: 16px;
+                            spacing: 12px;
+
+                            CheckBox { text: "Guardar historial local (SQLite)"; checked <=> root.settings.save-history; }
+                            CheckBox { text: "Modo efímero / incógnito (sin persistencia)"; checked <=> root.settings.ephemeral-mode; }
+                            CheckBox { text: "Enviar indicador 'está escribiendo...'"; checked <=> root.settings.send-typing; }
+                            HorizontalLayout {
+                                spacing: 10px;
+                                Text {
+                                    text: "Auto-Away (minutos inactivo, 0=off):";
+                                    color: Theme.text-primary;
+                                    font-size: 13px;
+                                    width: root.width < 860px ? 175px : 245px;
+                                    wrap: word-wrap;
+                                    vertical-alignment: center;
+                                }
+                                LineEdit { text <=> root.settings.auto-away-minutes; horizontal-stretch: 1; }
+                            }
+                            Rectangle { height: 1px; background: Theme.border-subtle; }
+                            HorizontalLayout {
+                                spacing: 10px;
+                                Text {
+                                    text: "Contactos verificados (TOFU): " + root.trusted-peers-summary;
+                                    color: Theme.text-primary;
+                                    font-size: 13px;
+                                    wrap: word-wrap;
+                                    horizontal-stretch: 1;
+                                    vertical-alignment: center;
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    Button { text: "Limpiar verificados"; clicked => { root.clear-trusted-clicked(); } }
+                                }
+                            }
+                            HorizontalLayout {
+                                spacing: 10px;
+                                Text {
+                                    text: "Pares bloqueados: " + root.blocked-peers-summary;
+                                    color: Theme.text-primary;
+                                    font-size: 13px;
+                                    wrap: word-wrap;
+                                    horizontal-stretch: 1;
+                                    vertical-alignment: center;
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    Button { text: "Desbloquear todos"; clicked => { root.clear-blocked-clicked(); } }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Tab {
+                    title: "Transferencias y Apariencia";
+                    tab5-scroll := ScrollView {
+                        VerticalLayout {
+                            width: tab5-scroll.visible-width;
+                            alignment: start;
+                            padding: 16px;
+                            spacing: 12px;
+
+                            HorizontalLayout {
+                                spacing: 10px;
+                                Text {
+                                    text: "Carpeta de descargas:";
+                                    color: Theme.text-primary;
+                                    font-size: 13px;
+                                    width: root.width < 860px ? 155px : 220px;
+                                    wrap: word-wrap;
+                                    vertical-alignment: center;
+                                }
+                                LineEdit { text <=> root.settings.download-dir; horizontal-stretch: 1; }
+                                Button { text: "Examinar..."; clicked => { root.browse-download-dir(); } }
+                            }
+                            HorizontalLayout {
+                                spacing: 10px;
+                                Text {
+                                    text: "Política de aceptación:";
+                                    color: Theme.text-primary;
+                                    font-size: 13px;
+                                    width: root.width < 860px ? 155px : 220px;
+                                    wrap: word-wrap;
+                                    vertical-alignment: center;
+                                }
+                                ComboBox {
+                                    horizontal-stretch: 1;
+                                    model: ["Preguntar siempre", "Auto-aceptar contactos verificados", "Auto-aceptar menores al límite MB"];
+                                    current-index <=> root.settings.accept-policy-index;
+                                }
+                            }
+                            HorizontalLayout {
+                                spacing: 10px;
+                                Text {
+                                    text: "Auto-aceptar <= (MB):";
+                                    color: Theme.text-primary;
+                                    font-size: 13px;
+                                    width: root.width < 860px ? 155px : 220px;
+                                    wrap: word-wrap;
+                                    vertical-alignment: center;
+                                }
+                                LineEdit { text <=> root.settings.auto-accept-max-mb; horizontal-stretch: 1; }
+                            }
+                            HorizontalLayout {
+                                spacing: 10px;
+                                Text {
+                                    text: "Límite velocidad (KB/s, vacío=sin límite):";
+                                    color: Theme.text-primary;
+                                    font-size: 13px;
+                                    width: root.width < 860px ? 175px : 245px;
+                                    wrap: word-wrap;
+                                    vertical-alignment: center;
+                                }
+                                LineEdit { text <=> root.settings.bw-limit-kbps; horizontal-stretch: 1; }
+                            }
+                            HorizontalLayout {
+                                spacing: 10px;
+                                Text {
+                                    text: "Si archivo ya existe:";
+                                    color: Theme.text-primary;
+                                    font-size: 13px;
+                                    width: root.width < 860px ? 155px : 220px;
+                                    wrap: word-wrap;
+                                    vertical-alignment: center;
+                                }
+                                ComboBox {
+                                    horizontal-stretch: 1;
+                                    model: ["Renombrar automáticamente", "Sobrescribir", "Omitir"];
+                                    current-index <=> root.settings.conflict-policy-index;
+                                }
+                            }
+                            Rectangle { height: 1px; background: Theme.border-subtle; }
+                            HorizontalLayout {
+                                spacing: 10px;
+                                Text {
+                                    text: "Tema de interfaz:";
+                                    color: Theme.text-primary;
+                                    font-size: 13px;
+                                    width: root.width < 860px ? 155px : 220px;
+                                    wrap: word-wrap;
+                                    vertical-alignment: center;
+                                }
+                                ComboBox {
+                                    horizontal-stretch: 1;
+                                    model: ["Sistema (Windows)", "Claro", "Oscuro"];
+                                    current-index <=> root.settings.theme-index;
+                                }
+                            }
+                            HorizontalLayout {
+                                spacing: 10px;
+                                Text {
+                                    text: "Color de acento:";
+                                    color: Theme.text-primary;
+                                    font-size: 13px;
+                                    width: root.width < 860px ? 155px : 220px;
+                                    wrap: word-wrap;
+                                    vertical-alignment: center;
+                                }
+                                ComboBox {
+                                    horizontal-stretch: 1;
+                                    model: ["Azul Windows (Sistema)", "Esmeralda LAN", "Violeta Neón", "Ámbar Cálido", "Rosa Coral"];
+                                    current-index <=> root.settings.accent-index;
+                                }
+                            }
+                            HorizontalLayout {
+                                spacing: 10px;
+                                Text {
+                                    text: "Estilo de mensajes:";
+                                    color: Theme.text-primary;
+                                    font-size: 13px;
+                                    width: root.width < 860px ? 155px : 220px;
+                                    wrap: word-wrap;
+                                    vertical-alignment: center;
+                                }
+                                ComboBox {
+                                    horizontal-stretch: 1;
+                                    model: ["Compacto", "Burbujas", "Tarjetas", "IRC / Clásico"];
+                                    current-index <=> root.settings.layout-index;
+                                }
+                            }
+                            HorizontalLayout {
+                                spacing: 10px;
+                                Text {
+                                    text: "Densidad del chat:";
+                                    color: Theme.text-primary;
+                                    font-size: 13px;
+                                    width: root.width < 860px ? 155px : 220px;
+                                    wrap: word-wrap;
+                                    vertical-alignment: center;
+                                }
+                                ComboBox {
+                                    horizontal-stretch: 1;
+                                    model: ["Normal", "Compacta", "Amplia"];
+                                    current-index <=> root.settings.message-density;
+                                }
+                            }
+                            HorizontalLayout {
+                                spacing: 10px;
+                                Text {
+                                    text: "Radio de burbujas:";
+                                    color: Theme.text-primary;
+                                    font-size: 13px;
+                                    width: root.width < 860px ? 155px : 220px;
+                                    wrap: word-wrap;
+                                    vertical-alignment: center;
+                                }
+                                ComboBox {
+                                    horizontal-stretch: 1;
+                                    model: ["Recto (3px)", "Medio (8px)", "Redondeado (15px)"];
+                                    current-index <=> root.settings.bubble-radius;
+                                }
+                            }
+                            HorizontalLayout {
+                                spacing: 10px;
+                                Text {
+                                    text: "Tamaño de fuente (px):";
+                                    color: Theme.text-primary;
+                                    font-size: 13px;
+                                    width: root.width < 860px ? 155px : 220px;
+                                    wrap: word-wrap;
+                                    vertical-alignment: center;
+                                }
+                                LineEdit { text <=> root.settings.font-size; horizontal-stretch: 1; }
+                            }
+                            CheckBox { text: "Mostrar marcas de tiempo en chat"; checked <=> root.settings.show-timestamps; }
+                            CheckBox { text: "Hora corta (HH:MM sin segundos)"; checked <=> root.settings.short-timestamps; }
+                            CheckBox { text: "Mostrar avatares en los mensajes del chat"; checked <=> root.settings.show-avatars-in-chat; }
+                        }
                     }
                 }
             }
         }
+    }
 
-        TabWidget {
-            vertical-stretch: 1;
+    // Ventanita flotante de información al pasar el mouse por los iconos (Tooltip HUD)
+    if TooltipBar.active-text != "": Rectangle {
+        x: Math.max(12px, (root.width - tip-row.preferred-width) / 2);
+        y: 10px;
+        width: Math.min(root.width - 24px, tip-row.preferred-width);
+        height: 30px;
+        border-radius: 15px;
+        background: Theme.bg-base;
+        border-width: 1px;
+        border-color: Theme.accent;
 
-            Tab {
-                title: "General";
-                tab1-scroll := ScrollView {
-                    VerticalLayout {
-                        width: tab1-scroll.visible-width;
-                        alignment: start;
-                        padding: 16px;
-                        spacing: 12px;
-
-                        HorizontalLayout {
-                            spacing: 10px;
-                            Text {
-                                text: "Nickname:";
-                                color: Theme.text-primary;
-                                font-size: 13px;
-                                width: root.width < 860px ? 155px : 210px;
-                                wrap: word-wrap;
-                                vertical-alignment: center;
-                            }
-                            LineEdit { text <=> root.settings.nickname; horizontal-stretch: 1; }
-                        }
-                        HorizontalLayout {
-                            spacing: 10px;
-                            Text {
-                                text: "Foto de perfil:";
-                                color: Theme.text-primary;
-                                font-size: 13px;
-                                width: root.width < 860px ? 155px : 210px;
-                                wrap: word-wrap;
-                                vertical-alignment: center;
-                            }
-                            Rectangle {
-                                width: 38px;
-                                height: 38px;
-                                border-radius: 19px;
-                                clip: true;
-                                background: Theme.accent;
-                                if root.has-avatar: Image {
-                                    source: root.avatar-image;
-                                    width: 100%;
-                                    height: 100%;
-                                    image-fit: cover;
-                                }
-                                if !root.has-avatar: FluentIcon {
-                                    x: (parent.width - self.width) / 2;
-                                    y: (parent.height - self.height) / 2;
-                                    width: 18px;
-                                    height: 18px;
-                                    icon-name: "user";
-                                    icon-color: Theme.accent-fg;
-                                }
-                            }
-                            VerticalLayout {
-                                alignment: center;
-                                Button {
-                                    text: "Cambiar foto...";
-                                    clicked => { root.select-avatar-clicked(); }
-                                }
-                            }
-                            if root.has-avatar: VerticalLayout {
-                                alignment: center;
-                                Button {
-                                    text: "Quitar";
-                                    clicked => { root.clear-avatar-clicked(); }
-                                }
-                            }
-                            Rectangle { horizontal-stretch: 1; }
-                        }
-                        HorizontalLayout {
-                            spacing: 10px;
-                            Text {
-                                text: "Idioma / Language:";
-                                color: Theme.text-primary;
-                                font-size: 13px;
-                                width: root.width < 860px ? 155px : 210px;
-                                wrap: word-wrap;
-                                vertical-alignment: center;
-                            }
-                            ComboBox {
-                                horizontal-stretch: 1;
-                                model: ["Español", "English"];
-                                current-index <=> root.settings.language-index;
-                            }
-                        }
-                        CheckBox { text: "Iniciar con Windows (HKCU)"; checked <=> root.settings.launch-startup; }
-                        CheckBox { text: "Iniciar minimizado en bandeja"; checked <=> root.settings.start-minimized; }
-                        CheckBox { text: "Cerrar a la bandeja (no salir con X)"; checked <=> root.settings.close-to-tray; }
-                        CheckBox { text: "Comprobar regla de Firewall al iniciar"; checked <=> root.settings.check-firewall; }
-                        HorizontalLayout {
-                            spacing: 10px;
-                            Text {
-                                text: "Atajo global (Hotkey):";
-                                color: Theme.text-primary;
-                                font-size: 13px;
-                                width: root.width < 860px ? 155px : 210px;
-                                wrap: word-wrap;
-                                vertical-alignment: center;
-                            }
-                            LineEdit { text <=> root.settings.global-hotkey; horizontal-stretch: 1; }
-                        }
-                        Rectangle { height: 1px; background: Theme.border-subtle; }
-                        HorizontalLayout {
-                            spacing: 10px;
-                            Text {
-                                text: "PeerId público: " + root.local-peer-full;
-                                color: Theme.text-muted;
-                                wrap: word-wrap;
-                                font-size: 12px;
-                                horizontal-stretch: 1;
-                                vertical-alignment: center;
-                            }
-                            VerticalLayout {
-                                alignment: center;
-                                Button { text: "Copiar PeerId"; clicked => { root.copy-peer-id-clicked(); } }
-                            }
-                        }
-                        Rectangle { height: 1px; background: Theme.border-subtle; }
-                        HorizontalLayout {
-                            spacing: 10px;
-                            Text {
-                                text: "Log de depuración (errores desarrollo): " + root.debug-log-path;
-                                color: Theme.text-muted;
-                                wrap: word-wrap;
-                                font-size: 12px;
-                                horizontal-stretch: 1;
-                                vertical-alignment: center;
-                            }
-                            VerticalLayout {
-                                alignment: center;
-                                Button { text: "Abrir log"; clicked => { root.open-debug-log-clicked(); } }
-                            }
-                            VerticalLayout {
-                                alignment: center;
-                                Button { text: "Exportar log..."; clicked => { root.export-debug-log-clicked(); } }
-                            }
-                        }
-                    }
+        tip-row := HorizontalLayout {
+            padding-left: 12px;
+            padding-right: 12px;
+            spacing: 6px;
+            VerticalLayout {
+                alignment: center;
+                FluentIcon {
+                    width: 14px;
+                    height: 14px;
+                    icon-name: "info";
+                    icon-color: Theme.accent;
                 }
             }
-
-            Tab {
-                title: "Red P2P";
-                tab2-scroll := ScrollView {
-                    VerticalLayout {
-                        width: tab2-scroll.visible-width;
-                        alignment: start;
-                        padding: 16px;
-                        spacing: 12px;
-
-                        HorizontalLayout {
-                            spacing: 10px;
-                            Text {
-                                text: "Puerto QUIC/UDP:";
-                                color: Theme.text-primary;
-                                font-size: 13px;
-                                width: root.width < 860px ? 155px : 220px;
-                                wrap: word-wrap;
-                                vertical-alignment: center;
-                            }
-                            LineEdit { text <=> root.settings.quic-port; horizontal-stretch: 1; }
-                        }
-                        HorizontalLayout {
-                            spacing: 10px;
-                            Text {
-                                text: "Puerto descubrimiento UDP:";
-                                color: Theme.text-primary;
-                                font-size: 13px;
-                                width: root.width < 860px ? 155px : 220px;
-                                wrap: word-wrap;
-                                vertical-alignment: center;
-                            }
-                            LineEdit { text <=> root.settings.discovery-port; horizontal-stretch: 1; }
-                        }
-                        CheckBox { text: "Habilitar mDNS (DNS-SD)"; checked <=> root.settings.enable-mdns; }
-                        CheckBox { text: "Habilitar UDP Multicast"; checked <=> root.settings.enable-multicast; }
-                        HorizontalLayout {
-                            spacing: 10px;
-                            Text {
-                                text: "Grupo Multicast:";
-                                color: Theme.text-primary;
-                                font-size: 13px;
-                                width: root.width < 860px ? 155px : 220px;
-                                wrap: word-wrap;
-                                vertical-alignment: center;
-                            }
-                            LineEdit { text <=> root.settings.multicast-group; horizontal-stretch: 1; }
-                        }
-                        CheckBox { text: "Broadcast fallback"; checked <=> root.settings.enable-broadcast; }
-                        HorizontalLayout {
-                            spacing: 10px;
-                            Text {
-                                text: "Interfaz preferida (NIC):";
-                                color: Theme.text-primary;
-                                font-size: 13px;
-                                width: root.width < 860px ? 155px : 220px;
-                                wrap: word-wrap;
-                                vertical-alignment: center;
-                            }
-                            LineEdit { text <=> root.settings.preferred-nic; placeholder-text: "Vacío = automática (ignora Docker/WSL)"; horizontal-stretch: 1; }
-                        }
-                        Text {
-                            text: "NICs detectadas: " + root.available-nics-text;
-                            color: Theme.text-muted;
-                            wrap: word-wrap;
-                            font-size: 12px;
-                        }
-                        HorizontalLayout {
-                            spacing: 10px;
-                            Text {
-                                text: "Pares estáticos (IP:Puerto, coma):";
-                                color: Theme.text-primary;
-                                font-size: 13px;
-                                width: root.width < 860px ? 155px : 220px;
-                                wrap: word-wrap;
-                                vertical-alignment: center;
-                            }
-                            LineEdit { text <=> root.settings.static-peers-csv; horizontal-stretch: 1; }
-                        }
-                        HorizontalLayout {
-                            spacing: 10px;
-                            Text {
-                                text: "Timeout de desconexión (seg):";
-                                color: Theme.text-primary;
-                                font-size: 13px;
-                                width: root.width < 860px ? 155px : 220px;
-                                wrap: word-wrap;
-                                vertical-alignment: center;
-                            }
-                            LineEdit { text <=> root.settings.peer-timeout-secs; horizontal-stretch: 1; }
-                        }
-                    }
-                }
-            }
-
-            Tab {
-                title: "Notificaciones y Sonidos";
-                tab3-scroll := ScrollView {
-                    VerticalLayout {
-                        width: tab3-scroll.visible-width;
-                        alignment: start;
-                        padding: 16px;
-                        spacing: 10px;
-
-                        CheckBox { text: "Notificaciones Toast de Windows 10/11"; checked <=> root.settings.enable-toast; }
-                        CheckBox { text: "Respetar No Molestar (DND)"; checked <=> root.settings.respect-dnd; }
-                        CheckBox { text: "Permitir popups de mensajes masivos"; checked <=> root.settings.allow-mass-popups; }
-                        CheckBox { text: "Silenciar todos los sonidos"; checked <=> root.settings.mute-all; }
-                        HorizontalLayout {
-                            spacing: 10px;
-                            Text {
-                                text: "Cooldown anti-spam de zumbido (seg):";
-                                color: Theme.text-primary;
-                                font-size: 13px;
-                                width: root.width < 860px ? 175px : 245px;
-                                wrap: word-wrap;
-                                vertical-alignment: center;
-                            }
-                            LineEdit { text <=> root.settings.nudge-cooldown-secs; horizontal-stretch: 1; }
-                        }
-                        Rectangle { height: 1px; background: Theme.border-subtle; }
-                        HorizontalLayout {
-                            spacing: 8px;
-                            CheckBox { text: "Sonido msg público"; width: root.width < 860px ? 160px : 190px; checked <=> root.settings.snd-public-enabled; }
-                            LineEdit { text <=> root.settings.snd-public-wav; placeholder-text: "WAV embebido por defecto"; horizontal-stretch: 1; }
-                            Button { text: "WAV..."; clicked => { root.browse-sound-wav(0); } }
-                        }
-                        HorizontalLayout {
-                            spacing: 8px;
-                            CheckBox { text: "Sonido msg privado"; width: root.width < 860px ? 160px : 190px; checked <=> root.settings.snd-private-enabled; }
-                            LineEdit { text <=> root.settings.snd-private-wav; placeholder-text: "WAV embebido por defecto"; horizontal-stretch: 1; }
-                            Button { text: "WAV..."; clicked => { root.browse-sound-wav(1); } }
-                        }
-                        HorizontalLayout {
-                            spacing: 8px;
-                            CheckBox { text: "Sonido archivo"; width: root.width < 860px ? 160px : 190px; checked <=> root.settings.snd-file-enabled; }
-                            LineEdit { text <=> root.settings.snd-file-wav; placeholder-text: "WAV embebido por defecto"; horizontal-stretch: 1; }
-                            Button { text: "WAV..."; clicked => { root.browse-sound-wav(2); } }
-                        }
-                        HorizontalLayout {
-                            spacing: 8px;
-                            CheckBox { text: "Sonido conexión/desc."; width: root.width < 860px ? 160px : 190px; checked <=> root.settings.snd-presence-enabled; }
-                            LineEdit { text <=> root.settings.snd-presence-wav; placeholder-text: "WAV embebido por defecto"; horizontal-stretch: 1; }
-                            Button { text: "WAV..."; clicked => { root.browse-sound-wav(3); } }
-                        }
-                        HorizontalLayout {
-                            spacing: 8px;
-                            CheckBox { text: "Sonido zumbido"; width: root.width < 860px ? 160px : 190px; checked <=> root.settings.snd-nudge-enabled; }
-                            LineEdit { text <=> root.settings.snd-nudge-wav; placeholder-text: "WAV embebido por defecto"; horizontal-stretch: 1; }
-                            Button { text: "WAV..."; clicked => { root.browse-sound-wav(4); } }
-                        }
-                        HorizontalLayout {
-                            spacing: 8px;
-                            CheckBox { text: "Sonido aviso masivo"; width: root.width < 860px ? 160px : 190px; checked <=> root.settings.snd-mass-enabled; }
-                            LineEdit { text <=> root.settings.snd-mass-wav; placeholder-text: "WAV embebido por defecto"; horizontal-stretch: 1; }
-                            Button { text: "WAV..."; clicked => { root.browse-sound-wav(5); } }
-                        }
-                    }
-                }
-            }
-
-            Tab {
-                title: "Privacidad y Seguridad";
-                tab4-scroll := ScrollView {
-                    VerticalLayout {
-                        width: tab4-scroll.visible-width;
-                        alignment: start;
-                        padding: 16px;
-                        spacing: 12px;
-
-                        CheckBox { text: "Guardar historial local (SQLite)"; checked <=> root.settings.save-history; }
-                        CheckBox { text: "Modo efímero / incógnito (sin persistencia)"; checked <=> root.settings.ephemeral-mode; }
-                        CheckBox { text: "Enviar indicador 'está escribiendo...'"; checked <=> root.settings.send-typing; }
-                        HorizontalLayout {
-                            spacing: 10px;
-                            Text {
-                                text: "Auto-Away (minutos inactivo, 0=off):";
-                                color: Theme.text-primary;
-                                font-size: 13px;
-                                width: root.width < 860px ? 175px : 245px;
-                                wrap: word-wrap;
-                                vertical-alignment: center;
-                            }
-                            LineEdit { text <=> root.settings.auto-away-minutes; horizontal-stretch: 1; }
-                        }
-                        Rectangle { height: 1px; background: Theme.border-subtle; }
-                        HorizontalLayout {
-                            spacing: 10px;
-                            Text {
-                                text: "Contactos verificados (TOFU): " + root.trusted-peers-summary;
-                                color: Theme.text-primary;
-                                font-size: 13px;
-                                wrap: word-wrap;
-                                horizontal-stretch: 1;
-                                vertical-alignment: center;
-                            }
-                            VerticalLayout {
-                                alignment: center;
-                                Button { text: "Limpiar verificados"; clicked => { root.clear-trusted-clicked(); } }
-                            }
-                        }
-                        HorizontalLayout {
-                            spacing: 10px;
-                            Text {
-                                text: "Pares bloqueados: " + root.blocked-peers-summary;
-                                color: Theme.text-primary;
-                                font-size: 13px;
-                                wrap: word-wrap;
-                                horizontal-stretch: 1;
-                                vertical-alignment: center;
-                            }
-                            VerticalLayout {
-                                alignment: center;
-                                Button { text: "Desbloquear todos"; clicked => { root.clear-blocked-clicked(); } }
-                            }
-                        }
-                    }
-                }
-            }
-
-            Tab {
-                title: "Transferencias y Apariencia";
-                tab5-scroll := ScrollView {
-                    VerticalLayout {
-                        width: tab5-scroll.visible-width;
-                        alignment: start;
-                        padding: 16px;
-                        spacing: 12px;
-
-                        HorizontalLayout {
-                            spacing: 10px;
-                            Text {
-                                text: "Carpeta de descargas:";
-                                color: Theme.text-primary;
-                                font-size: 13px;
-                                width: root.width < 860px ? 155px : 220px;
-                                wrap: word-wrap;
-                                vertical-alignment: center;
-                            }
-                            LineEdit { text <=> root.settings.download-dir; horizontal-stretch: 1; }
-                            Button { text: "Examinar..."; clicked => { root.browse-download-dir(); } }
-                        }
-                        HorizontalLayout {
-                            spacing: 10px;
-                            Text {
-                                text: "Política de aceptación:";
-                                color: Theme.text-primary;
-                                font-size: 13px;
-                                width: root.width < 860px ? 155px : 220px;
-                                wrap: word-wrap;
-                                vertical-alignment: center;
-                            }
-                            ComboBox {
-                                horizontal-stretch: 1;
-                                model: ["Preguntar siempre", "Auto-aceptar contactos verificados", "Auto-aceptar menores al límite MB"];
-                                current-index <=> root.settings.accept-policy-index;
-                            }
-                        }
-                        HorizontalLayout {
-                            spacing: 10px;
-                            Text {
-                                text: "Auto-aceptar <= (MB):";
-                                color: Theme.text-primary;
-                                font-size: 13px;
-                                width: root.width < 860px ? 155px : 220px;
-                                wrap: word-wrap;
-                                vertical-alignment: center;
-                            }
-                            LineEdit { text <=> root.settings.auto-accept-max-mb; horizontal-stretch: 1; }
-                        }
-                        HorizontalLayout {
-                            spacing: 10px;
-                            Text {
-                                text: "Límite velocidad (KB/s, vacío=sin límite):";
-                                color: Theme.text-primary;
-                                font-size: 13px;
-                                width: root.width < 860px ? 175px : 245px;
-                                wrap: word-wrap;
-                                vertical-alignment: center;
-                            }
-                            LineEdit { text <=> root.settings.bw-limit-kbps; horizontal-stretch: 1; }
-                        }
-                        HorizontalLayout {
-                            spacing: 10px;
-                            Text {
-                                text: "Si archivo ya existe:";
-                                color: Theme.text-primary;
-                                font-size: 13px;
-                                width: root.width < 860px ? 155px : 220px;
-                                wrap: word-wrap;
-                                vertical-alignment: center;
-                            }
-                            ComboBox {
-                                horizontal-stretch: 1;
-                                model: ["Renombrar automáticamente", "Sobrescribir", "Omitir"];
-                                current-index <=> root.settings.conflict-policy-index;
-                            }
-                        }
-                        Rectangle { height: 1px; background: Theme.border-subtle; }
-                        HorizontalLayout {
-                            spacing: 10px;
-                            Text {
-                                text: "Tema de interfaz:";
-                                color: Theme.text-primary;
-                                font-size: 13px;
-                                width: root.width < 860px ? 155px : 220px;
-                                wrap: word-wrap;
-                                vertical-alignment: center;
-                            }
-                            ComboBox {
-                                horizontal-stretch: 1;
-                                model: ["Sistema (Windows)", "Claro", "Oscuro"];
-                                current-index <=> root.settings.theme-index;
-                            }
-                        }
-                        HorizontalLayout {
-                            spacing: 10px;
-                            Text {
-                                text: "Estilo de mensajes:";
-                                color: Theme.text-primary;
-                                font-size: 13px;
-                                width: root.width < 860px ? 155px : 220px;
-                                wrap: word-wrap;
-                                vertical-alignment: center;
-                            }
-                            ComboBox {
-                                horizontal-stretch: 1;
-                                model: ["Compacto", "Burbujas"];
-                                current-index <=> root.settings.layout-index;
-                            }
-                        }
-                        HorizontalLayout {
-                            spacing: 10px;
-                            Text {
-                                text: "Tamaño de fuente (px):";
-                                color: Theme.text-primary;
-                                font-size: 13px;
-                                width: root.width < 860px ? 155px : 220px;
-                                wrap: word-wrap;
-                                vertical-alignment: center;
-                            }
-                            LineEdit { text <=> root.settings.font-size; horizontal-stretch: 1; }
-                        }
-                        CheckBox { text: "Mostrar marcas de tiempo en chat"; checked <=> root.settings.show-timestamps; }
-                    }
-                }
+            Text {
+                text: TooltipBar.active-text;
+                color: Theme.text-primary;
+                font-size: 12px;
+                font-weight: 600;
+                overflow: elide;
+                vertical-alignment: center;
             }
         }
-      }
+    }
+
+    // Notificación flotante dentro de la app (confirmación de guardado, copia, etc.)
+    if root.toast-text != "": Rectangle {
+        x: Math.max(12px, root.width - toast-row.preferred-width - 16px);
+        y: 58px;
+        width: Math.min(root.width - 24px, toast-row.preferred-width);
+        height: 34px;
+        border-radius: Theme.radius-md;
+        background: Theme.bg-base;
+        border-width: 1px;
+        border-color: Theme.status-online;
+
+        toast-row := HorizontalLayout {
+            padding-left: 12px;
+            padding-right: 12px;
+            spacing: 8px;
+            VerticalLayout {
+                alignment: center;
+                FluentIcon {
+                    width: 15px;
+                    height: 15px;
+                    icon-name: "check";
+                    icon-color: Theme.status-online;
+                }
+            }
+            Text {
+                text: root.toast-text;
+                color: Theme.text-primary;
+                font-size: 12px;
+                font-weight: 600;
+                overflow: elide;
+                vertical-alignment: center;
+            }
+        }
     }
 }

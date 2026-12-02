@@ -189,7 +189,8 @@ mod win32_impl {
         RegisterHotKey, SendInput, UnregisterHotKey, VIRTUAL_KEY, VK_LWIN, VK_OEM_PERIOD,
     };
     use windows::Win32::UI::Shell::{
-        DragAcceptFiles, DragFinish, DragQueryFileW, HDROP, ShellExecuteW,
+        DragAcceptFiles, DragFinish, DragQueryFileW, HDROP,
+        SetCurrentProcessExplicitAppUserModelID, ShellExecuteW,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         CallWindowProcW, CreateWindowExW, DefWindowProcW, DispatchMessageW, FLASHW_TIMERNOFG,
@@ -203,7 +204,10 @@ mod win32_impl {
 
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     const FIREWALL_RULE_NAME: &str = "LanEco P2P";
+    const LANECO_AUMID: &str = "LanEco.Desktop";
+    const TOAST_ICON_PNG: &[u8] = include_bytes!("../../assets/icon.png");
 
+    static AUMID_SET: OnceLock<()> = OnceLock::new();
     static WIN_EVENT_TX: OnceLock<Sender<WinSystemEvent>> = OnceLock::new();
     static PREV_MAIN_WNDPROC: AtomicIsize = AtomicIsize::new(0);
 
@@ -350,11 +354,104 @@ mod win32_impl {
         Ok(())
     }
 
+    fn ensure_toast_icon_file() -> Option<PathBuf> {
+        let base_dir = std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .map(|p| p.join("LanEco"))
+            .unwrap_or_else(std::env::temp_dir);
+        let _ = std::fs::create_dir_all(&base_dir);
+        let icon_path = base_dir.join("laneco-toast-icon.png");
+        let needs_write = std::fs::metadata(&icon_path)
+            .map(|m| m.len() as usize != TOAST_ICON_PNG.len())
+            .unwrap_or(true);
+        if needs_write {
+            std::fs::write(&icon_path, TOAST_ICON_PNG).ok()?;
+        }
+        Some(icon_path)
+    }
+
+    pub fn register_windows_toast_identity(app_name: &str) {
+        AUMID_SET.get_or_init(|| {
+            // SAFETY: Literal UTF-16 constante y válido para el AppUserModelId del proceso.
+            unsafe {
+                let _ = SetCurrentProcessExplicitAppUserModelID(w!("LanEco.Desktop"));
+            }
+        });
+
+        let clean_name = app_name.trim();
+        let display_name = if clean_name.is_empty() {
+            "LanEco"
+        } else {
+            clean_name
+        };
+
+        let key = format!("HKCU\\Software\\Classes\\AppUserModelId\\{LANECO_AUMID}");
+        let _ = Command::new("reg")
+            .args([
+                "add",
+                &key,
+                "/v",
+                "DisplayName",
+                "/t",
+                "REG_SZ",
+                "/d",
+                display_name,
+                "/f",
+            ])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output();
+
+        let _ = Command::new("reg")
+            .args([
+                "add",
+                &key,
+                "/v",
+                "IconBackgroundColor",
+                "/t",
+                "REG_SZ",
+                "/d",
+                "FF0E7490",
+                "/f",
+            ])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output();
+
+        let _ = Command::new("reg")
+            .args([
+                "add",
+                &key,
+                "/v",
+                "ShowInSettings",
+                "/t",
+                "REG_DWORD",
+                "/d",
+                "1",
+                "/f",
+            ])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output();
+
+        if let Some(icon_path) = ensure_toast_icon_file() {
+            let icon_str = icon_path.to_string_lossy().to_string();
+            let _ = Command::new("reg")
+                .args([
+                    "add",
+                    &key,
+                    "/v",
+                    "IconUri",
+                    "/t",
+                    "REG_SZ",
+                    "/d",
+                    &icon_str,
+                    "/f",
+                ])
+                .creation_flags(CREATE_NO_WINDOW)
+                .output();
+        }
+    }
+
     pub fn show_toast_notification(title: &str, body: &str) {
-        let _ = Toast::new(Toast::POWERSHELL_APP_ID)
-            .title(title)
-            .text1(body)
-            .show();
+        let _ = Toast::new(LANECO_AUMID).title(title).text1(body).show();
     }
 
     pub fn flash_taskbar_by_title(window_title: &str) {
@@ -633,6 +730,7 @@ mod win32_impl {
     pub fn request_firewall_rule_uac() -> Result<()> {
         Ok(())
     }
+    pub fn register_windows_toast_identity(_app_name: &str) {}
     pub fn show_toast_notification(_title: &str, _body: &str) {}
     pub fn flash_taskbar_by_title(_title: &str) {}
     pub fn shake_window_by_title(_title: &str) {}
@@ -650,6 +748,7 @@ mod win32_impl {
 pub use win32_impl::{
     acquire_profile_mutex, attach_or_alloc_console, enable_drag_drop_by_title,
     flash_taskbar_by_title, idle_seconds, is_firewall_rule_present, open_external_url,
-    open_local_file, open_native_emoji_picker, request_firewall_rule_uac, set_windows_startup,
-    shake_window_by_title, show_toast_notification, start_system_event_listener,
+    open_local_file, open_native_emoji_picker, register_windows_toast_identity,
+    request_firewall_rule_uac, set_windows_startup, shake_window_by_title,
+    show_toast_notification, start_system_event_listener,
 };

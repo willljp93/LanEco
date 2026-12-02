@@ -171,6 +171,17 @@ pub enum NetEvent {
         transfer_id: u64,
         reason: String,
     },
+    MessageEdited {
+        from_peer: PeerId,
+        scope: ChatScope,
+        target_msg_id: u64,
+        new_text: String,
+    },
+    MessageDeleted {
+        from_peer: PeerId,
+        scope: ChatScope,
+        target_msg_id: u64,
+    },
     DiscoveryWarning(String),
 }
 
@@ -181,15 +192,29 @@ pub enum NetCommand {
         channel: String,
         password: Option<String>,
     },
+    LeaveChannel(String),
     SendChannelMessage {
         channel: String,
         text: String,
         reply_to_msg_id: Option<u64>,
+        client_msg_id: Option<u64>,
     },
     SendPrivateMessage {
         target_peer: PeerId,
         text: String,
         reply_to_msg_id: Option<u64>,
+        client_msg_id: Option<u64>,
+    },
+    EditMessage {
+        scope: ChatScope,
+        target_peer: Option<PeerId>,
+        target_msg_id: u64,
+        new_text: String,
+    },
+    DeleteMessage {
+        scope: ChatScope,
+        target_peer: Option<PeerId>,
+        target_msg_id: u64,
     },
     SetChannelTopic {
         channel: String,
@@ -474,10 +499,16 @@ impl P2pEngine {
                             NetCommand::JoinChannel { channel, password } => {
                                 state.channel_keys.write().await.insert(channel, password);
                             }
+                            NetCommand::LeaveChannel(channel) => {
+                                if channel != "#Main" {
+                                    state.channel_keys.write().await.remove(&channel);
+                                }
+                            }
                             NetCommand::SendChannelMessage {
                                 channel,
                                 text,
                                 reply_to_msg_id,
+                                client_msg_id,
                             } => {
                                 let key_opt = state
                                     .channel_keys
@@ -500,7 +531,7 @@ impl P2pEngine {
 
                                 let env = WireEnvelope {
                                     protocol_version: PROTOCOL_VERSION,
-                                    msg_id: state.next_id(),
+                                    msg_id: client_msg_id.unwrap_or_else(|| state.next_id()),
                                     timestamp_unix_ms: now_unix_ms(),
                                     payload: WirePayload::ChannelMessage {
                                         channel,
@@ -514,10 +545,11 @@ impl P2pEngine {
                                 target_peer,
                                 text,
                                 reply_to_msg_id,
+                                client_msg_id,
                             } => {
                                 let env = WireEnvelope {
                                     protocol_version: PROTOCOL_VERSION,
-                                    msg_id: state.next_id(),
+                                    msg_id: client_msg_id.unwrap_or_else(|| state.next_id()),
                                     timestamp_unix_ms: now_unix_ms(),
                                     payload: WirePayload::PrivateMessage {
                                         group_id: None,
@@ -526,6 +558,46 @@ impl P2pEngine {
                                     },
                                 };
                                 send_to_peer(&state, target_peer, env).await;
+                            }
+                            NetCommand::EditMessage {
+                                scope,
+                                target_peer,
+                                target_msg_id,
+                                new_text,
+                            } => {
+                                let env = WireEnvelope {
+                                    protocol_version: PROTOCOL_VERSION,
+                                    msg_id: state.next_id(),
+                                    timestamp_unix_ms: now_unix_ms(),
+                                    payload: WirePayload::EditMessage {
+                                        scope,
+                                        target_msg_id,
+                                        new_text,
+                                    },
+                                };
+                                match target_peer {
+                                    Some(p) => send_to_peer(&state, p, env).await,
+                                    None => broadcast_envelope(&state, env).await,
+                                }
+                            }
+                            NetCommand::DeleteMessage {
+                                scope,
+                                target_peer,
+                                target_msg_id,
+                            } => {
+                                let env = WireEnvelope {
+                                    protocol_version: PROTOCOL_VERSION,
+                                    msg_id: state.next_id(),
+                                    timestamp_unix_ms: now_unix_ms(),
+                                    payload: WirePayload::DeleteMessage {
+                                        scope,
+                                        target_msg_id,
+                                    },
+                                };
+                                match target_peer {
+                                    Some(p) => send_to_peer(&state, p, env).await,
+                                    None => broadcast_envelope(&state, env).await,
+                                }
                             }
                             NetCommand::SetChannelTopic { channel, topic } => {
                                 let env = WireEnvelope {
@@ -1664,6 +1736,50 @@ async fn run_peer_session(
                                         bytes = image_bytes.len(),
                                         "Avatar entrante supera 2 MB y fue ignorado"
                                     );
+                                }
+                            }
+                            WirePayload::EditMessage {
+                                scope,
+                                target_msg_id,
+                                new_text,
+                            } => {
+                                let allowed = match &scope {
+                                    ChatScope::Channel(ch) => {
+                                        ch == "#Main"
+                                            || state.channel_keys.read().await.contains_key(ch)
+                                    }
+                                    ChatScope::Private | ChatScope::Group(_) => true,
+                                };
+                                if allowed {
+                                    state
+                                        .emit(NetEvent::MessageEdited {
+                                            from_peer: peer_id,
+                                            scope,
+                                            target_msg_id,
+                                            new_text,
+                                        })
+                                        .await;
+                                }
+                            }
+                            WirePayload::DeleteMessage {
+                                scope,
+                                target_msg_id,
+                            } => {
+                                let allowed = match &scope {
+                                    ChatScope::Channel(ch) => {
+                                        ch == "#Main"
+                                            || state.channel_keys.read().await.contains_key(ch)
+                                    }
+                                    ChatScope::Private | ChatScope::Group(_) => true,
+                                };
+                                if allowed {
+                                    state
+                                        .emit(NetEvent::MessageDeleted {
+                                            from_peer: peer_id,
+                                            scope,
+                                            target_msg_id,
+                                        })
+                                        .await;
                                 }
                             }
                             _ => {}

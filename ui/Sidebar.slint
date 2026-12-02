@@ -1,5 +1,5 @@
 import { ScrollView, ComboBox, LineEdit } from "std-widgets.slint";
-import { PeerItem, Theme, FluentIcon, IconButton } from "./theme.slint";
+import { PeerItem, Theme, FluentIcon, IconButton, TooltipBar } from "./theme.slint";
 import { UserListItem } from "./UserListItem.slint";
 
 export component Sidebar inherits Rectangle {
@@ -16,8 +16,10 @@ export component Sidebar inherits Rectangle {
     in property <string> selected-peer-id: "";
 
     callback status-changed(int, string);
+    callback status-saved(int, string);
     callback select-avatar-clicked();
     callback channel-selected(string);
+    callback leave-channel-clicked(string);
     callback open-join-channel();
     callback exit-private-clicked();
     callback peer-selected(string, string);
@@ -27,17 +29,37 @@ export component Sidebar inherits Rectangle {
     callback open-settings-clicked();
 
     in property <length> sidebar-width: 248px;
+    property <string> last-committed-status: "";
+
+    init => {
+        root.last-committed-status = root.status-message;
+    }
+
     width: root.sidebar-width;
+    min-width: root.sidebar-width;
+    max-width: root.sidebar-width;
+    clip: true;
     background: Theme.bg-sidebar;
 
+    quick-status-blur := FocusScope {
+        width: 0px;
+        height: 0px;
+    }
+
     HorizontalLayout {
+        width: 100%;
+        height: 100%;
+        min-width: 0px;
+
         VerticalLayout {
             horizontal-stretch: 1;
-            padding: 12px;
-            spacing: 12px;
+            min-width: 0px;
+            padding: 10px;
+            spacing: 10px;
 
             // Cabecera de marca + configuración
             HorizontalLayout {
+                min-width: 0px;
                 spacing: 8px;
                 VerticalLayout {
                     alignment: center;
@@ -53,6 +75,8 @@ export component Sidebar inherits Rectangle {
                     font-size: 16px;
                     font-weight: 700;
                     horizontal-stretch: 1;
+                    min-width: 0px;
+                    overflow: elide;
                     vertical-alignment: center;
                 }
                 IconButton {
@@ -60,23 +84,27 @@ export component Sidebar inherits Rectangle {
                     height: 30px;
                     icon-size: 16px;
                     icon-name: "settings";
+                    tooltip: "Abrir configuración de LanEco";
                     clicked => { root.open-settings-clicked(); }
                 }
             }
 
             // Tarjeta de perfil del usuario actual
             Rectangle {
+                min-width: 0px;
+                clip: true;
                 border-radius: Theme.radius-lg;
                 background: Theme.bg-surface;
                 border-width: 1px;
                 border-color: Theme.border-subtle;
-                max-height: 104px;
 
                 VerticalLayout {
+                    min-width: 0px;
                     padding: 8px;
                     spacing: 6px;
 
                     HorizontalLayout {
+                        min-width: 0px;
                         spacing: 8px;
 
                         // Avatar seleccionable + indicador de estado propio
@@ -89,6 +117,13 @@ export component Sidebar inherits Rectangle {
                                 avatar-touch := TouchArea {
                                     mouse-cursor: pointer;
                                     clicked => { root.select-avatar-clicked(); }
+                                    changed has-hover => {
+                                        if (self.has-hover) {
+                                            TooltipBar.active-text = "Cambiar tu foto de perfil";
+                                        } else if (TooltipBar.active-text == "Cambiar tu foto de perfil") {
+                                            TooltipBar.active-text = "";
+                                        }
+                                    }
                                 }
 
                                 Rectangle {
@@ -148,6 +183,7 @@ export component Sidebar inherits Rectangle {
 
                         VerticalLayout {
                             horizontal-stretch: 1;
+                            min-width: 0px;
                             spacing: 2px;
                             Text {
                                 text: root.nickname;
@@ -155,8 +191,11 @@ export component Sidebar inherits Rectangle {
                                 font-size: 13px;
                                 font-weight: 700;
                                 overflow: elide;
+                                min-width: 0px;
                             }
                             ComboBox {
+                                min-width: 0px;
+                                horizontal-stretch: 1;
                                 height: 24px;
                                 model: ["Disponible", "Ausente", "No molestar", "Invisible"];
                                 current-index <=> root.status-index;
@@ -168,8 +207,10 @@ export component Sidebar inherits Rectangle {
                     }
 
                     HorizontalLayout {
+                        min-width: 0px;
                         spacing: 4px;
-                        LineEdit {
+                        status-input := LineEdit {
+                            min-width: 0px;
                             horizontal-stretch: 1;
                             height: 26px;
                             font-size: 11px;
@@ -177,11 +218,14 @@ export component Sidebar inherits Rectangle {
                             text <=> root.status-message;
                             accepted(val) => {
                                 root.status-message = val;
-                                root.status-changed(root.status-index, val);
+                                root.last-committed-status = val;
+                                quick-status-blur.focus();
+                                root.status-saved(root.status-index, val);
                             }
                             changed has-focus => {
-                                if (!self.has-focus) {
-                                    root.status-changed(root.status-index, root.status-message);
+                                if (!self.has-focus && root.status-message != root.last-committed-status) {
+                                    root.last-committed-status = root.status-message;
+                                    root.status-saved(root.status-index, root.status-message);
                                 }
                             }
                         }
@@ -190,19 +234,24 @@ export component Sidebar inherits Rectangle {
                             height: 26px;
                             icon-size: 14px;
                             icon-name: "check";
+                            tooltip: "Guardar estado rápido";
                             clicked => {
-                                root.status-changed(root.status-index, root.status-message);
+                                root.last-committed-status = root.status-message;
+                                quick-status-blur.focus();
+                                root.status-saved(root.status-index, root.status-message);
                             }
                         }
                     }
                 }
             }
 
-            // Sección: Canales
+            // Sección: Canales y grupos
             VerticalLayout {
+                min-width: 0px;
                 spacing: 4px;
 
                 HorizontalLayout {
+                    min-width: 0px;
                     padding-left: 4px;
                     padding-right: 2px;
                     Text {
@@ -212,6 +261,7 @@ export component Sidebar inherits Rectangle {
                         font-weight: 700;
                         letter-spacing: 0.6px;
                         horizontal-stretch: 1;
+                        min-width: 0px;
                         vertical-alignment: center;
                     }
                     IconButton {
@@ -219,71 +269,104 @@ export component Sidebar inherits Rectangle {
                         height: 24px;
                         icon-size: 15px;
                         icon-name: "plus";
+                        tooltip: "Unirse o crear un canal/grupo";
                         clicked => { root.open-join-channel(); }
                     }
                 }
 
-                for ch in root.channels: Rectangle {
-                    height: 34px;
-                    border-radius: Theme.radius-md;
-                    background: (ch == root.active-channel && root.private-target-id == "")
-                        ? Theme.bg-selected
-                        : (ch-touch.has-hover ? Theme.bg-hover : transparent);
+                channels-scroll := ScrollView {
+                    min-width: 0px;
+                    height: Math.min(136px, channels-col.preferred-height);
 
-                    animate background { duration: 100ms; }
+                    channels-col := VerticalLayout {
+                        width: channels-scroll.visible-width;
+                        min-width: 0px;
+                        spacing: 2px;
+                        alignment: start;
 
-                    HorizontalLayout {
-                        padding-left: 8px;
-                        padding-right: 8px;
-                        spacing: 8px;
+                        for ch in root.channels: Rectangle {
+                            height: 34px;
+                            min-width: 0px;
+                            clip: true;
+                            border-radius: Theme.radius-md;
+                            background: (ch == root.active-channel && root.private-target-id == "")
+                                ? Theme.bg-selected
+                                : (ch-touch.has-hover ? Theme.bg-hover : transparent);
 
-                        if ch == root.active-channel && root.private-target-id == "": VerticalLayout {
-                            alignment: center;
-                            Rectangle {
-                                width: 3px;
-                                height: 16px;
-                                border-radius: 1.5px;
-                                background: Theme.accent;
+                            animate background { duration: 100ms; }
+
+                            ch-touch := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.channel-selected(ch); }
+                            }
+
+                            HorizontalLayout {
+                                min-width: 0px;
+                                padding-left: 8px;
+                                padding-right: 4px;
+                                spacing: 6px;
+
+                                if ch == root.active-channel && root.private-target-id == "": VerticalLayout {
+                                    alignment: center;
+                                    Rectangle {
+                                        width: 3px;
+                                        height: 16px;
+                                        border-radius: 1.5px;
+                                        background: Theme.accent;
+                                    }
+                                }
+
+                                VerticalLayout {
+                                    alignment: center;
+                                    FluentIcon {
+                                        width: 15px;
+                                        height: 15px;
+                                        icon-name: "hash";
+                                        icon-color: (ch == root.active-channel && root.private-target-id == "")
+                                            ? Theme.accent : Theme.text-secondary;
+                                    }
+                                }
+
+                                Text {
+                                    text: ch;
+                                    color: (ch == root.active-channel && root.private-target-id == "")
+                                        ? Theme.text-primary : Theme.text-secondary;
+                                    font-size: 13px;
+                                    font-weight: (ch == root.active-channel && root.private-target-id == "") ? 600 : 500;
+                                    overflow: elide;
+                                    min-width: 0px;
+                                    horizontal-stretch: 1;
+                                    vertical-alignment: center;
+                                }
+
+                                if ch != "#Main": VerticalLayout {
+                                    alignment: center;
+                                    IconButton {
+                                        width: 24px;
+                                        height: 24px;
+                                        icon-size: 13px;
+                                        icon-name: "leave";
+                                        danger: true;
+                                        tooltip: "Salir del grupo " + ch;
+                                        clicked => { root.leave-channel-clicked(ch); }
+                                    }
+                                }
                             }
                         }
-
-                        VerticalLayout {
-                            alignment: center;
-                            FluentIcon {
-                                width: 15px;
-                                height: 15px;
-                                icon-name: "hash";
-                                icon-color: (ch == root.active-channel && root.private-target-id == "")
-                                    ? Theme.accent : Theme.text-secondary;
-                            }
-                        }
-
-                        Text {
-                            text: ch;
-                            color: (ch == root.active-channel && root.private-target-id == "")
-                                ? Theme.text-primary : Theme.text-secondary;
-                            font-size: 13px;
-                            font-weight: (ch == root.active-channel && root.private-target-id == "") ? 600 : 500;
-                            overflow: elide;
-                            horizontal-stretch: 1;
-                            vertical-alignment: center;
-                        }
-                    }
-
-                    ch-touch := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => { root.channel-selected(ch); }
                     }
                 }
 
                 if root.private-target-id != "": Rectangle {
                     height: 34px;
+                    min-width: 0px;
+                    clip: true;
                     border-radius: Theme.radius-md;
                     background: Theme.own-bubble-bg;
                     border-width: 1px;
                     border-color: Theme.own-bubble-border;
 
                     HorizontalLayout {
+                        min-width: 0px;
                         padding-left: 8px;
                         padding-right: 4px;
                         spacing: 6px;
@@ -302,6 +385,7 @@ export component Sidebar inherits Rectangle {
                             font-size: 12px;
                             font-weight: 600;
                             overflow: elide;
+                            min-width: 0px;
                             horizontal-stretch: 1;
                             vertical-alignment: center;
                         }
@@ -312,6 +396,7 @@ export component Sidebar inherits Rectangle {
                                 height: 24px;
                                 icon-size: 13px;
                                 icon-name: "close";
+                                tooltip: "Volver al canal anterior";
                                 clicked => { root.exit-private-clicked(); }
                             }
                         }
@@ -322,9 +407,12 @@ export component Sidebar inherits Rectangle {
             // Sección: Usuarios en Red (scroll independiente)
             VerticalLayout {
                 vertical-stretch: 1;
+                min-height: 86px;
+                min-width: 0px;
                 spacing: 6px;
 
                 HorizontalLayout {
+                    min-width: 0px;
                     padding-left: 4px;
                     padding-right: 2px;
                     Text {
@@ -334,6 +422,8 @@ export component Sidebar inherits Rectangle {
                         font-weight: 700;
                         letter-spacing: 0.6px;
                         horizontal-stretch: 1;
+                        min-width: 0px;
+                        overflow: elide;
                         vertical-alignment: center;
                     }
                     IconButton {
@@ -341,12 +431,14 @@ export component Sidebar inherits Rectangle {
                         height: 24px;
                         icon-size: 14px;
                         icon-name: "refresh";
+                        tooltip: "Buscar nuevamente nodos en la red LAN";
                         clicked => { root.rediscover-clicked(); }
                     }
                 }
 
                 if root.peers.length == 0: Rectangle {
                     height: 74px;
+                    min-width: 0px;
                     border-radius: Theme.radius-md;
                     background: Theme.bg-surface;
                     border-width: 1px;
@@ -373,9 +465,12 @@ export component Sidebar inherits Rectangle {
 
                 if root.peers.length > 0: peer-scroll := ScrollView {
                     vertical-stretch: 1;
+                    min-height: 60px;
+                    min-width: 0px;
 
                     VerticalLayout {
                         width: peer-scroll.visible-width;
+                        min-width: 0px;
                         spacing: 3px;
                         alignment: start;
 
