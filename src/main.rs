@@ -2953,7 +2953,7 @@ fn run() -> Result<()> {
             {
                 let short = peer_id.short_hex();
                 let (scope_type, scope_name) = match scope {
-                    ChatScope::Channel(ch) => ("channel", ch.clone()),
+                    ChatScope::Channel(ch) | ChatScope::Group(ch) => ("channel", ch.clone()),
                     ChatScope::Private => ("private", short.clone()),
                 };
                 if let Err(err) = hist_events.insert_message(&StoredMessage {
@@ -3466,7 +3466,7 @@ fn run() -> Result<()> {
                         if !outbound {
                             let short = peer_id.short_hex();
                             let (tab_id, tab_title, tab_kind, is_ch) = match &scope {
-                                ChatScope::Channel(ch) => (
+                                ChatScope::Channel(ch) | ChatScope::Group(ch) => (
                                     ch.clone(),
                                     ch.clone(),
                                     if ch == "#Main" { "main" } else { "channel" },
@@ -3481,7 +3481,7 @@ fn run() -> Result<()> {
                             }
                             ensure_chat_tab(&ui, &tab_id, &tab_title, tab_kind);
                             let is_viewing = match &scope {
-                                ChatScope::Channel(ch) => {
+                                ChatScope::Channel(ch) | ChatScope::Group(ch) => {
                                     ui.get_private_target_id().is_empty()
                                         && ui.get_active_channel().as_str() == ch
                                 }
