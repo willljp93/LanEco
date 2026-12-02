@@ -175,7 +175,7 @@ export component MessageBubble inherits VerticalLayout {
                 text: "[" + root.msg.timestamp + "]";
                 color: Theme.text-muted;
                 font-size: 11px;
-                vertical-alignment: start;
+                vertical-alignment: top;
             }
 
             Text {
@@ -183,7 +183,7 @@ export component MessageBubble inherits VerticalLayout {
                 color: root.msg.is-own ? Theme.accent : Theme.channel-accent;
                 font-size: root.font-px - 1px;
                 font-weight: 700;
-                vertical-alignment: start;
+                vertical-alignment: top;
             }
 
             VerticalLayout {
