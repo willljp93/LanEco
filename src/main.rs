@@ -13,6 +13,9 @@ use core::config::{
     TrustedPeerEntry,
 };
 use core::crypto::{NodeIdentity, bytes_to_hex};
+use core::debug_log::{
+    export_debug_log, init_debug_logging, log_startup_banner, record_fatal_error,
+};
 use core::net::{NetCommand, NetEvent, P2pEngine, is_image_file_ext, list_network_interfaces};
 use core::protocol::{ChatScope, PeerId, PresenceStatus};
 use core::storage::{HistoryStore, StoredMessage};
@@ -33,11 +36,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use tracing::{info, warn};
-use tracing_appender::non_blocking::WorkerGuard;
-use tracing_subscriber::EnvFilter;
-use tracing_subscriber::layer::SubscriberExt;
-use tracing_subscriber::util::SubscriberInitExt;
+use tracing::{error, info, warn};
 
 slint::include_modules!();
 
@@ -46,36 +45,6 @@ struct PeerDirEntry {
     peer_id: PeerId,
     ed25519_pubkey: [u8; 32],
     nickname: String,
-}
-
-fn init_logging(logs_dir: &std::path::Path, with_console: bool) -> WorkerGuard {
-    let file_appender = tracing_appender::rolling::daily(logs_dir, "laneco.log");
-    let (non_blocking_file, guard) = tracing_appender::non_blocking(file_appender);
-
-    let env_filter =
-        EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("laneco=info,info"));
-
-    let file_layer = tracing_subscriber::fmt::layer()
-        .with_writer(non_blocking_file)
-        .with_ansi(false);
-
-    if with_console {
-        let stderr_layer = tracing_subscriber::fmt::layer()
-            .with_writer(std::io::stderr)
-            .with_ansi(true);
-        tracing_subscriber::registry()
-            .with(env_filter)
-            .with(file_layer)
-            .with(stderr_layer)
-            .init();
-    } else {
-        tracing_subscriber::registry()
-            .with(env_filter)
-            .with(file_layer)
-            .init();
-    }
-
-    guard
 }
 
 fn now_unix_ms() -> u64 {
@@ -123,7 +92,13 @@ fn detect_image_ext(bytes: &[u8]) -> &'static str {
 }
 
 fn load_slint_image(path: &Path) -> Option<slint::Image> {
-    slint::Image::load_from_path(path).ok()
+    match slint::Image::load_from_path(path) {
+        Ok(img) => Some(img),
+        Err(err) => {
+            warn!(path = %path.display(), error = %err, "No se pudo cargar imagen en Slint");
+            None
+        }
+    }
 }
 
 fn encode_image_body(path: &Path, caption: &str) -> String {
@@ -240,7 +215,11 @@ fn dispatch_outbound_paths(
     let (scope, scope_type, scope_name) = if !target_short.is_empty() {
         (ChatScope::Private, "private", target_short.to_string())
     } else {
-        (ChatScope::Channel(active_channel.clone()), "channel", active_channel)
+        (
+            ChatScope::Channel(active_channel.clone()),
+            "channel",
+            active_channel,
+        )
     };
 
     let (my_nick, show_ts) = cfg
@@ -272,7 +251,7 @@ fn dispatch_outbound_paths(
             String::new()
         };
         let body = encode_image_body(&img_path, "");
-        let _ = hist.insert_message(&StoredMessage {
+        if let Err(err) = hist.insert_message(&StoredMessage {
             scope_type: scope_type.to_string(),
             scope_name: scope_name.clone(),
             sender_peer_id: local_short.to_string(),
@@ -280,7 +259,9 @@ fn dispatch_outbound_paths(
             body: body.clone(),
             is_system: false,
             timestamp_unix_ms: now_ms,
-        });
+        }) {
+            error!(error = %err, "Error guardando imagen saliente en historial");
+        }
         if is_viewing_scope {
             let item = build_chat_item(0, &my_nick, ts_str, &body, false, true);
             push_chat_item(ui, item);
@@ -291,13 +272,16 @@ fn dispatch_outbound_paths(
             let tp = *target_peer;
             let ps = vec![img_path.clone()];
             rt_handle.spawn(async move {
-                let _ = hc
+                if let Err(err) = hc
                     .send_command(NetCommand::OfferFiles {
                         target_peer: tp,
                         scope: sc,
                         paths: ps,
                     })
-                    .await;
+                    .await
+                {
+                    error!(error = %err, "Error enviando oferta de imagen P2P");
+                }
             });
         }
     }
@@ -307,20 +291,26 @@ fn dispatch_outbound_paths(
         system_chat(
             ui,
             source_label,
-            format!("Enviando oferta de {count} elemento(s) a {} par(es)...", targets.len()),
+            format!(
+                "Enviando oferta de {count} elemento(s) a {} par(es)...",
+                targets.len()
+            ),
         );
         for target_peer in targets {
             let hc = handle.clone();
             let sc = scope.clone();
             let ps = other_paths.clone();
             rt_handle.spawn(async move {
-                let _ = hc
+                if let Err(err) = hc
                     .send_command(NetCommand::OfferFiles {
                         target_peer,
                         scope: sc,
                         paths: ps,
                     })
-                    .await;
+                    .await
+                {
+                    error!(error = %err, "Error enviando oferta de archivos P2P");
+                }
             });
         }
     }
@@ -676,22 +666,32 @@ fn load_scope_messages(
     {
         model.clear();
         let show_ts = ui.get_settings().show_timestamps;
-        if let Ok(saved) = hist.load_recent(scope_type, scope_name, 100) {
-            for m in saved {
-                let is_own = !m.is_system && m.sender_peer_id == local_short;
-                let ts = if show_ts {
-                    format_hms_from_ms(m.timestamp_unix_ms)
-                } else {
-                    String::new()
-                };
-                model.push(build_chat_item(
-                    0,
-                    &m.sender_nick,
-                    ts,
-                    &m.body,
-                    m.is_system,
-                    is_own,
-                ));
+        match hist.load_recent(scope_type, scope_name, 100) {
+            Ok(saved) => {
+                for m in saved {
+                    let is_own = !m.is_system && m.sender_peer_id == local_short;
+                    let ts = if show_ts {
+                        format_hms_from_ms(m.timestamp_unix_ms)
+                    } else {
+                        String::new()
+                    };
+                    model.push(build_chat_item(
+                        0,
+                        &m.sender_nick,
+                        ts,
+                        &m.body,
+                        m.is_system,
+                        is_own,
+                    ));
+                }
+            }
+            Err(err) => {
+                error!(
+                    scope_type,
+                    scope_name,
+                    error = %err,
+                    "Error cargando historial de mensajes"
+                );
             }
         }
     }
@@ -764,7 +764,7 @@ fn run() -> Result<()> {
     }
 
     let paths = resolve_profile_paths(args.portable, &args.profile)?;
-    let _log_guard = init_logging(&paths.logs_dir, args.console);
+    let (_log_guard, debug_log_path) = init_debug_logging(&paths.logs_dir, args.console);
     let _instance_guard = acquire_profile_mutex(&paths.profile_name)?;
 
     let mut config = AppConfig::load_or_create(&paths.config_path, &paths.downloads_dir)?;
@@ -837,6 +837,16 @@ fn run() -> Result<()> {
         .collect::<Vec<_>>()
         .join(", ");
 
+    log_startup_banner(
+        &paths.profile_name,
+        paths.mode.label(),
+        &paths.profile_dir,
+        &identity.peer_id().short_hex(),
+        config.network.quic_port,
+        config.network.discovery_port,
+        &nics_summary,
+    );
+
     let (trusted_summary, blocked_summary) = summarize_privacy(&config);
 
     let init_status = config.general.status;
@@ -847,6 +857,7 @@ fn run() -> Result<()> {
     main_window.set_nickname(config.general.nickname.clone().into());
     main_window.set_status_index(index_from_status(init_status));
     main_window.set_status_message(init_status_msg.clone().into());
+    main_window.set_debug_log_path(debug_log_path.to_string_lossy().as_ref().into());
 
     let mut init_avatar_bytes: Option<Vec<u8>> = None;
     if let Some(ref av_path) = config.general.avatar_path
@@ -856,10 +867,16 @@ fn run() -> Result<()> {
             main_window.set_avatar_image(img);
             main_window.set_has_avatar(true);
         }
-        if let Ok(bytes) = std::fs::read(av_path)
-            && bytes.len() <= 2 * 1024 * 1024
-        {
-            init_avatar_bytes = Some(bytes);
+        match std::fs::read(av_path) {
+            Ok(bytes) if bytes.len() <= 2 * 1024 * 1024 => {
+                init_avatar_bytes = Some(bytes);
+            }
+            Ok(_) => {
+                warn!(path = %av_path.display(), "Avatar guardado supera 2 MB");
+            }
+            Err(err) => {
+                warn!(path = %av_path.display(), error = %err, "Error leyendo avatar guardado");
+            }
         }
     }
 
@@ -901,23 +918,28 @@ fn run() -> Result<()> {
     let transfers_model = Rc::new(VecModel::<TransferItem>::default());
     let local_short_init = identity.peer_id().short_hex();
 
-    if let Ok(saved) = history.load_recent("channel", "#Main", 100) {
-        let show_ts = config.appearance.show_timestamps;
-        for m in saved {
-            let is_own = !m.is_system && m.sender_peer_id == local_short_init;
-            let ts = if show_ts {
-                format_hms_from_ms(m.timestamp_unix_ms)
-            } else {
-                String::new()
-            };
-            messages_model.push(build_chat_item(
-                0,
-                &m.sender_nick,
-                ts,
-                &m.body,
-                m.is_system,
-                is_own,
-            ));
+    match history.load_recent("channel", "#Main", 100) {
+        Ok(saved) => {
+            let show_ts = config.appearance.show_timestamps;
+            for m in saved {
+                let is_own = !m.is_system && m.sender_peer_id == local_short_init;
+                let ts = if show_ts {
+                    format_hms_from_ms(m.timestamp_unix_ms)
+                } else {
+                    String::new()
+                };
+                messages_model.push(build_chat_item(
+                    0,
+                    &m.sender_nick,
+                    ts,
+                    &m.body,
+                    m.is_system,
+                    is_own,
+                ));
+            }
+        }
+        Err(err) => {
+            error!(error = %err, "Error cargando historial inicial de #Main");
         }
     }
 
@@ -1297,15 +1319,19 @@ fn run() -> Result<()> {
             else {
                 return;
             };
-            let Ok(bytes) = std::fs::read(&picked) else {
-                if let Some(ui) = ui_weak.upgrade() {
-                    system_chat(
-                        &ui,
-                        "Perfil",
-                        "No se pudo leer el archivo de imagen seleccionado.".to_string(),
-                    );
+            let bytes = match std::fs::read(&picked) {
+                Ok(b) => b,
+                Err(err) => {
+                    warn!(path = %picked.display(), error = %err, "Error leyendo imagen de avatar");
+                    if let Some(ui) = ui_weak.upgrade() {
+                        system_chat(
+                            &ui,
+                            "Perfil",
+                            "No se pudo leer el archivo de imagen seleccionado.".to_string(),
+                        );
+                    }
+                    return;
                 }
-                return;
             };
             if bytes.len() > 2 * 1024 * 1024 {
                 if let Some(ui) = ui_weak.upgrade() {
@@ -1326,6 +1352,7 @@ fn run() -> Result<()> {
             }
             let dest = prof_dir.join(format!("avatar.{ext}"));
             if let Err(err) = std::fs::write(&dest, &bytes) {
+                error!(path = %dest.display(), error = %err, "Error guardando archivo de avatar");
                 if let Some(ui) = ui_weak.upgrade() {
                     system_chat(&ui, "Perfil", format!("Error guardando avatar: {err}"));
                 }
@@ -1344,7 +1371,9 @@ fn run() -> Result<()> {
                 }
                 let hc = h_av.clone();
                 rt_av.spawn(async move {
-                    let _ = hc.send_command(NetCommand::UpdateAvatar(Some(bytes))).await;
+                    if let Err(err) = hc.send_command(NetCommand::UpdateAvatar(Some(bytes))).await {
+                        error!(error = %err, "Error enviando avatar actualizado al motor P2P");
+                    }
                 });
             } else if let Some(ui) = ui_weak.upgrade() {
                 system_chat(
@@ -1376,11 +1405,15 @@ fn run() -> Result<()> {
             }
             if let Ok(mut cfg) = cfg_av.lock() {
                 cfg.general.avatar_path = None;
-                let _ = cfg.save(&cfg_path);
+                if let Err(err) = cfg.save(&cfg_path) {
+                    warn!(error = %err, "Error guardando config.toml al quitar avatar");
+                }
             }
             let hc = h_av.clone();
             rt_av.spawn(async move {
-                let _ = hc.send_command(NetCommand::UpdateAvatar(None)).await;
+                if let Err(err) = hc.send_command(NetCommand::UpdateAvatar(None)).await {
+                    error!(error = %err, "Error limpiando avatar en motor P2P");
+                }
             });
         });
     }
@@ -1393,10 +1426,11 @@ fn run() -> Result<()> {
             } else {
                 open_local_file(Path::new(url.as_str()))
             };
-            if let Err(err) = res
-                && let Some(ui) = ui_weak.upgrade()
-            {
-                system_chat(&ui, "Enlace", err.to_string());
+            if let Err(err) = res {
+                warn!(url = %url, error = %err, "Error abriendo enlace o archivo local");
+                if let Some(ui) = ui_weak.upgrade() {
+                    system_chat(&ui, "Enlace", err.to_string());
+                }
             }
         });
     }
@@ -1407,10 +1441,62 @@ fn run() -> Result<()> {
         main_window.on_copy_peer_id_clicked(move || {
             let msg = match copy_text_to_clipboard(&full_id) {
                 Ok(()) => "PeerId público copiado al portapapeles.".to_string(),
-                Err(err) => format!("Error copiando PeerId: {err}"),
+                Err(err) => {
+                    warn!(error = %err, "Error copiando PeerId al portapapeles");
+                    format!("Error copiando PeerId: {err}")
+                }
             };
             if let Some(ui) = ui_weak.upgrade() {
                 system_chat(&ui, "Identidad", msg);
+            }
+        });
+    }
+
+    {
+        let ui_weak = main_window.as_weak();
+        let log_path = debug_log_path.clone();
+        main_window.on_open_debug_log_clicked(move || {
+            if let Err(err) = open_local_file(&log_path) {
+                error!(path = %log_path.display(), error = %err, "No se pudo abrir laneco-debug.log");
+                if let Some(ui) = ui_weak.upgrade() {
+                    system_chat(
+                        &ui,
+                        "Depuración",
+                        format!("No se pudo abrir el log ({}): {err}", log_path.display()),
+                    );
+                }
+            }
+        });
+    }
+
+    {
+        let ui_weak = main_window.as_weak();
+        let log_path = debug_log_path.clone();
+        main_window.on_export_debug_log_clicked(move || {
+            let Some(dest) = rfd::FileDialog::new()
+                .set_file_name("laneco-debug.log")
+                .add_filter("Log de depuración", &["log", "txt"])
+                .save_file()
+            else {
+                return;
+            };
+            match export_debug_log(&log_path, &dest) {
+                Ok(bytes) => {
+                    info!(dest = %dest.display(), bytes, "Log de depuración exportado");
+                    if let Some(ui) = ui_weak.upgrade() {
+                        system_chat(
+                            &ui,
+                            "Depuración",
+                            format!("Log exportado ({bytes} bytes) en {}", dest.display()),
+                        );
+                    }
+                }
+                Err(err) => {
+                    error!(dest = %dest.display(), error = %err, "Error exportando log de depuración");
+                    if let Some(ui) = ui_weak.upgrade() {
+                        system_chat(&ui, "Depuración", format!("Error exportando log: {err}"));
+                    }
+                }
             }
         });
     }
@@ -1625,10 +1711,13 @@ fn run() -> Result<()> {
             }
             let priv_id = ui.get_private_target_id().to_string();
             let active_ch = ui.get_active_channel().to_string();
-            if !priv_id.is_empty() {
-                let _ = hist.clear_scope("private", &priv_id);
+            let res = if !priv_id.is_empty() {
+                hist.clear_scope("private", &priv_id)
             } else {
-                let _ = hist.clear_scope("channel", &active_ch);
+                hist.clear_scope("channel", &active_ch)
+            };
+            if let Err(err) = res {
+                error!(error = %err, "Error limpiando historial de chat");
             }
         });
     }
@@ -1738,8 +1827,8 @@ fn run() -> Result<()> {
         let local_short_att = identity.peer_id().short_hex();
         let prof_dir = paths.profile_dir.clone();
         let ui_weak = main_window.as_weak();
-        main_window.on_paste_screenshot_clicked(move |short_id| {
-            match save_clipboard_image_to_temp(&prof_dir) {
+        main_window.on_paste_screenshot_clicked(
+            move |short_id| match save_clipboard_image_to_temp(&prof_dir) {
                 Ok(bmp_path) => {
                     if let Some(ui) = ui_weak.upgrade() {
                         dispatch_outbound_paths(
@@ -1757,12 +1846,13 @@ fn run() -> Result<()> {
                     }
                 }
                 Err(err) => {
+                    warn!(error = %err, "No se pudo pegar captura del portapapeles");
                     if let Some(ui) = ui_weak.upgrade() {
                         system_chat(&ui, "Portapapeles", err.to_string());
                     }
                 }
-            }
-        });
+            },
+        );
     }
 
     {
@@ -1917,11 +2007,13 @@ fn run() -> Result<()> {
                     MessageLayout::Compact
                 };
 
-                let _ = set_windows_startup(
+                if let Err(err) = set_windows_startup(
                     cfg.general.launch_on_windows_startup,
                     &prof_name,
                     cfg.general.start_minimized,
-                );
+                ) {
+                    warn!(error = %err, "Error configurando inicio automático con Windows");
+                }
                 if let Err(err) = cfg.save(&cfg_path) {
                     warn!(error = %err, "Error guardando config.toml");
                 }
@@ -1943,7 +2035,13 @@ fn run() -> Result<()> {
                     .network
                     .static_peers
                     .iter()
-                    .filter_map(|raw| raw.parse::<SocketAddr>().ok())
+                    .filter_map(|raw| match raw.parse::<SocketAddr>() {
+                        Ok(addr) => Some(addr),
+                        Err(err) => {
+                            warn!(entry = %raw, error = %err, "Par estático inválido (use IP:Puerto)");
+                            None
+                        }
+                    })
                     .collect();
                 let priv_clone = cfg.privacy.clone();
                 let tr_clone = cfg.transfers.clone();
@@ -2247,7 +2345,7 @@ fn run() -> Result<()> {
                                     is_own: true,
                                 },
                             );
-                            let _ = hist.insert_message(&StoredMessage {
+                            if let Err(err) = hist.insert_message(&StoredMessage {
                                 scope_type: "private".to_string(),
                                 scope_name: private_id.clone(),
                                 sender_peer_id: local_short.clone(),
@@ -2255,16 +2353,21 @@ fn run() -> Result<()> {
                                 body: final_text.clone(),
                                 is_system: false,
                                 timestamp_unix_ms: now_ms,
-                            });
+                            }) {
+                                error!(error = %err, "Error guardando mensaje privado saliente");
+                            }
                             let h = handle.clone();
                             rt_handle.spawn(async move {
-                                let _ = h
+                                if let Err(err) = h
                                     .send_command(NetCommand::SendPrivateMessage {
                                         target_peer,
                                         text: final_text,
                                         reply_to_msg_id,
                                     })
-                                    .await;
+                                    .await
+                                {
+                                    error!(error = %err, "Error enviando mensaje privado P2P");
+                                }
                             });
                         } else {
                             system_chat(
@@ -2290,7 +2393,7 @@ fn run() -> Result<()> {
                             is_own: true,
                         },
                     );
-                    let _ = hist.insert_message(&StoredMessage {
+                    if let Err(err) = hist.insert_message(&StoredMessage {
                         scope_type: "channel".to_string(),
                         scope_name: active_channel.clone(),
                         sender_peer_id: local_short.clone(),
@@ -2298,16 +2401,21 @@ fn run() -> Result<()> {
                         body: final_text.clone(),
                         is_system: false,
                         timestamp_unix_ms: now_ms,
-                    });
+                    }) {
+                        error!(error = %err, "Error guardando mensaje de canal saliente");
+                    }
                     let h = handle.clone();
                     rt_handle.spawn(async move {
-                        let _ = h
+                        if let Err(err) = h
                             .send_command(NetCommand::SendChannelMessage {
                                 channel: active_channel,
                                 text: final_text,
                                 reply_to_msg_id,
                             })
-                            .await;
+                            .await
+                        {
+                            error!(error = %err, "Error enviando mensaje de canal P2P");
+                        }
                     });
                 }
                 ParsedInput::Command(cmd) => match cmd {
@@ -2801,7 +2909,7 @@ fn run() -> Result<()> {
                 ..
             } = ev
             {
-                let _ = hist_events.insert_message(&StoredMessage {
+                if let Err(err) = hist_events.insert_message(&StoredMessage {
                     scope_type: "channel".to_string(),
                     scope_name: channel.clone(),
                     sender_peer_id: from_peer.short_hex(),
@@ -2809,7 +2917,9 @@ fn run() -> Result<()> {
                     body: text.clone(),
                     is_system: false,
                     timestamp_unix_ms,
-                });
+                }) {
+                    error!(channel = %channel, error = %err, "Error guardando mensaje entrante de canal");
+                }
             } else if let NetEvent::PrivateMessage {
                 ref from_peer,
                 ref from_nick,
@@ -2818,7 +2928,7 @@ fn run() -> Result<()> {
                 ..
             } = ev
             {
-                let _ = hist_events.insert_message(&StoredMessage {
+                if let Err(err) = hist_events.insert_message(&StoredMessage {
                     scope_type: "private".to_string(),
                     scope_name: from_peer.short_hex(),
                     sender_peer_id: from_peer.short_hex(),
@@ -2826,7 +2936,9 @@ fn run() -> Result<()> {
                     body: text.clone(),
                     is_system: false,
                     timestamp_unix_ms,
-                });
+                }) {
+                    error!(error = %err, "Error guardando mensaje privado entrante");
+                }
             } else if let NetEvent::FileTransferCompleted {
                 ref peer_id,
                 ref from_nick,
@@ -2844,7 +2956,7 @@ fn run() -> Result<()> {
                     ChatScope::Channel(ch) => ("channel", ch.clone()),
                     ChatScope::Private => ("private", short.clone()),
                 };
-                let _ = hist_events.insert_message(&StoredMessage {
+                if let Err(err) = hist_events.insert_message(&StoredMessage {
                     scope_type: scope_type.to_string(),
                     scope_name,
                     sender_peer_id: short,
@@ -2852,7 +2964,17 @@ fn run() -> Result<()> {
                     body: encode_image_body(path, ""),
                     is_system: false,
                     timestamp_unix_ms: now_unix_ms(),
-                });
+                }) {
+                    error!(error = %err, "Error guardando imagen recibida en historial");
+                }
+            } else if let NetEvent::FileTransferFailed {
+                transfer_id,
+                ref reason,
+            } = ev
+            {
+                error!(transfer_id, reason = %reason, "Transferencia de archivo fallida");
+            } else if let NetEvent::DiscoveryWarning(ref msg) = ev {
+                warn!(warning = %msg, "Advertencia de descubrimiento P2P");
             }
 
             let peer_avatar_update_path: Option<(String, Option<PathBuf>)> =
@@ -2863,7 +2985,9 @@ fn run() -> Result<()> {
                 {
                     let short = peer_id.short_hex();
                     let av_dir = prof_dir_events.join("peer_avatars");
-                    let _ = std::fs::create_dir_all(&av_dir);
+                    if let Err(err) = std::fs::create_dir_all(&av_dir) {
+                        warn!(path = %av_dir.display(), error = %err, "No se pudo crear directorio peer_avatars");
+                    }
                     for old_ext in ["png", "jpg", "jpeg", "gif", "bmp", "webp"] {
                         let old_p = av_dir.join(format!("{short}.{old_ext}"));
                         if old_p.exists() {
@@ -2873,10 +2997,12 @@ fn run() -> Result<()> {
                     let path_opt = if !image_bytes.is_empty() {
                         let ext = detect_image_ext(image_bytes);
                         let p = av_dir.join(format!("{short}.{ext}"));
-                        if std::fs::write(&p, image_bytes).is_ok() {
-                            Some(p)
-                        } else {
-                            None
+                        match std::fs::write(&p, image_bytes) {
+                            Ok(()) => Some(p),
+                            Err(err) => {
+                                warn!(path = %p.display(), error = %err, "Error guardando avatar de par");
+                                None
+                            }
                         }
                     } else {
                         None
@@ -3373,14 +3499,8 @@ fn run() -> Result<()> {
                                         String::new()
                                     };
                                     let body = encode_image_body(path, "");
-                                    let item = build_chat_item(
-                                        0,
-                                        &from_nick,
-                                        ts_str,
-                                        &body,
-                                        false,
-                                        false,
-                                    );
+                                    let item =
+                                        build_chat_item(0, &from_nick, ts_str, &body, false, false);
                                     push_chat_item(&ui, item);
                                 } else {
                                     increment_tab_unread(&ui, &tab_id, tab_kind);
@@ -3429,11 +3549,11 @@ fn run() -> Result<()> {
     if args.minimized || config.general.start_minimized {
         let _ = main_window.hide();
         if let Err(err) = slint::run_event_loop_until_quit() {
-            warn!(error = %err, "Error en event loop Slint");
+            error!(error = %err, "Error en event loop Slint");
             return Err(err.into());
         }
     } else if let Err(err) = main_window.run() {
-        warn!(error = %err, "El loop de eventos Slint finalizó con error");
+        error!(error = %err, "El loop de eventos Slint finalizó con error");
         return Err(err.into());
     }
 
@@ -3443,7 +3563,9 @@ fn run() -> Result<()> {
 }
 
 fn main() {
+    core::debug_log::install_panic_hook();
     if let Err(err) = run() {
+        record_fatal_error(&err);
         eprintln!("Error fatal en LanEco: {err:#}");
         std::process::exit(1);
     }

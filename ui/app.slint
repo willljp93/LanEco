@@ -47,6 +47,7 @@ export component MainWindow inherits Window {
     in property <string> available-nics-text: "";
     in property <string> trusted-peers-summary: "Ninguno";
     in property <string> blocked-peers-summary: "Ninguno";
+    in property <string> debug-log-path: "";
     in-out property <length> chat-font-px: 14px;
     in-out property <bool> bubble-layout: true;
     in property <[PeerItem]> peers: [];
@@ -76,6 +77,8 @@ export component MainWindow inherits Window {
     callback native-emoji-clicked();
     callback open-url-clicked(string);
     callback copy-peer-id-clicked();
+    callback open-debug-log-clicked();
+    callback export-debug-log-clicked();
     callback attach-images-clicked(string);
     callback attach-files-clicked(string);
     callback attach-folder-clicked(string);
@@ -644,6 +647,26 @@ export component MainWindow inherits Window {
                             VerticalLayout {
                                 alignment: center;
                                 Button { text: "Copiar PeerId"; clicked => { root.copy-peer-id-clicked(); } }
+                            }
+                        }
+                        Rectangle { height: 1px; background: Theme.border-subtle; }
+                        HorizontalLayout {
+                            spacing: 10px;
+                            Text {
+                                text: "Log de depuración (errores desarrollo): " + root.debug-log-path;
+                                color: Theme.text-muted;
+                                wrap: word-wrap;
+                                font-size: 12px;
+                                horizontal-stretch: 1;
+                                vertical-alignment: center;
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                Button { text: "Abrir log"; clicked => { root.open-debug-log-clicked(); } }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                Button { text: "Exportar log..."; clicked => { root.export-debug-log-clicked(); } }
                             }
                         }
                     }

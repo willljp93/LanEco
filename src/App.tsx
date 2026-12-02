@@ -437,11 +437,35 @@ export default function App() {
   const [typingHint, setTypingHint] = useState('');
   const [toastMsg, setToastMsg] = useState('');
   const [isShaking, setIsShaking] = useState(false);
+  const [debugLogs, setDebugLogs] = useState<string[]>(() => [
+    `[${new Date().toISOString()}] INFO LanEco UI preview iniciado (modo desarrollo)`,
+  ]);
+  const [showDebugLogModal, setShowDebugLogModal] = useState(false);
 
   const chatBottomRef = useRef<HTMLDivElement>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const chatImageInputRef = useRef<HTMLInputElement>(null);
+
+  const appendDebugLog = (level: 'INFO' | 'WARN' | 'ERROR', message: string) => {
+    const line = `[${new Date().toISOString()}] ${level} ${message}`;
+    setDebugLogs((prev) => [...prev.slice(-199), line]);
+  };
+
+  useEffect(() => {
+    const onWinError = (ev: ErrorEvent) => {
+      appendDebugLog('ERROR', `${ev.message} (${ev.filename}:${ev.lineno})`);
+    };
+    const onRejection = (ev: PromiseRejectionEvent) => {
+      appendDebugLog('ERROR', `Promise rechazada: ${String(ev.reason)}`);
+    };
+    window.addEventListener('error', onWinError);
+    window.addEventListener('unhandledrejection', onRejection);
+    return () => {
+      window.removeEventListener('error', onWinError);
+      window.removeEventListener('unhandledrejection', onRejection);
+    };
+  }, []);
 
   const isDark =
     settings.themeIndex === 2 ? true : settings.themeIndex === 1 ? false : osDark;
@@ -616,6 +640,7 @@ export default function App() {
 
   const handleAvatarFileSelected = (file: File) => {
     if (file.size > 2 * 1024 * 1024) {
+      appendDebugLog('WARN', `Avatar rechazado por tamaño (${file.size} bytes)`);
       showNotice('La foto de perfil debe pesar máximo 2 MB.');
       return;
     }
@@ -2950,6 +2975,47 @@ export default function App() {
                       Copiar PeerId
                     </button>
                   </div>
+                  <div className="h-[1px]" style={{ background: palette.borderSubtle }} />
+                  <div className="flex items-center gap-2.5 flex-wrap">
+                    <span className="text-xs flex-1 break-all" style={{ color: palette.textMuted }}>
+                      Log de depuración (errores desarrollo): E:\LanEco\data\profiles\nodo2\logs\laneco-debug.log
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setShowDebugLogModal(true)}
+                      className="h-8 px-3 rounded text-xs font-medium cursor-pointer shrink-0"
+                      style={{
+                        background: palette.bgControl,
+                        color: palette.textPrimary,
+                        border: `1px solid ${palette.borderSubtle}`,
+                      }}
+                    >
+                      Abrir log
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const blob = new Blob([debugLogs.join('\n') + '\n'], {
+                          type: 'text/plain;charset=utf-8',
+                        });
+                        const url = URL.createObjectURL(blob);
+                        const a = document.createElement('a');
+                        a.href = url;
+                        a.download = 'laneco-debug.log';
+                        a.click();
+                        URL.revokeObjectURL(url);
+                        showNotice('Log de depuración exportado (laneco-debug.log).');
+                      }}
+                      className="h-8 px-3 rounded text-xs font-medium cursor-pointer shrink-0"
+                      style={{
+                        background: palette.bgControl,
+                        color: palette.textPrimary,
+                        border: `1px solid ${palette.borderSubtle}`,
+                      }}
+                    >
+                      Exportar log...
+                    </button>
+                  </div>
                 </>
               )}
 
@@ -3027,20 +3093,23 @@ export default function App() {
                     labelWidth={labelWidth}
                     textColor={palette.textPrimary}
                   >
-                    <input
-                      type="text"
+                    <select
                       value={draftSettings.preferredNic}
                       onChange={(e) =>
                         setDraftSettings((s) => ({ ...s, preferredNic: e.target.value }))
                       }
-                      placeholder="Vacío = automática (ignora Docker/WSL)"
-                      className="flex-1 h-8 px-2.5 rounded text-xs outline-none"
+                      className="flex-1 h-8 px-2.5 rounded text-xs outline-none cursor-pointer"
                       style={{
-                        background: palette.bgInput,
+                        background: palette.bgControl,
                         color: palette.textPrimary,
                         border: `1px solid ${palette.borderSubtle}`,
                       }}
-                    />
+                    >
+                      <option value="">Automática (Predeterminada)</option>
+                      <option value="Ethernet (192.168.1.15)">Ethernet (192.168.1.15)</option>
+                      <option value="Ethernet 2 (10.32.3.2)">Ethernet 2 (10.32.3.2)</option>
+                      <option value="ZeroTier (10.147.20.9)">ZeroTier (10.147.20.9)</option>
+                    </select>
                   </SettingRow>
                   <div className="text-xs" style={{ color: palette.textMuted }}>
                     NICs detectadas: Ethernet (192.168.1.15), ZeroTier (10.147.20.9)
@@ -3369,6 +3438,73 @@ export default function App() {
                   />
                 </>
               )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showDebugLogModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+          style={{ background: 'rgba(0,0,0,0.55)' }}
+          onClick={() => setShowDebugLogModal(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-2xl rounded-xl p-4 flex flex-col gap-3 shadow-2xl"
+            style={{
+              background: palette.bgSurface,
+              border: `1px solid ${palette.borderStrong}`,
+              maxHeight: '80vh',
+            }}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="text-sm font-bold" style={{ color: palette.textPrimary }}>
+                Log de depuración (laneco-debug.log)
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowDebugLogModal(false)}
+                className="w-7 h-7 rounded flex items-center justify-center cursor-pointer"
+                style={{ color: palette.textPrimary }}
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <pre
+              className="flex-1 min-h-[200px] overflow-auto p-3 rounded-lg text-[11px] font-mono whitespace-pre-wrap break-all"
+              style={{
+                background: palette.bgBase,
+                color: palette.textSecondary,
+                border: `1px solid ${palette.borderSubtle}`,
+              }}
+            >
+              {debugLogs.join('\n')}
+            </pre>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  navigator.clipboard?.writeText(debugLogs.join('\n')).catch(() => {});
+                  showNotice('Contenido del log copiado.');
+                }}
+                className="h-8 px-3 rounded text-xs font-medium cursor-pointer"
+                style={{
+                  background: palette.bgControl,
+                  color: palette.textPrimary,
+                  border: `1px solid ${palette.borderSubtle}`,
+                }}
+              >
+                Copiar todo
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowDebugLogModal(false)}
+                className="h-8 px-3 rounded text-xs font-semibold cursor-pointer"
+                style={{ background: palette.accent, color: palette.accentFg }}
+              >
+                Cerrar
+              </button>
             </div>
           </div>
         </div>
