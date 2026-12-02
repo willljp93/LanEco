@@ -252,13 +252,19 @@ pub fn export_debug_log(src_path: &Path, dest_path: &Path) -> Result<u64> {
         let _ = f.flush();
     }
     if !src_path.is_file() {
-        return Err(anyhow!("No existe el archivo de log en {}", src_path.display()));
+        return Err(anyhow!(
+            "No existe el archivo de log en {}",
+            src_path.display()
+        ));
     }
     if let Some(parent) = dest_path.parent()
         && !parent.as_os_str().is_empty()
     {
         std::fs::create_dir_all(parent).with_context(|| {
-            format!("No se pudo crear el directorio destino {}", parent.display())
+            format!(
+                "No se pudo crear el directorio destino {}",
+                parent.display()
+            )
         })?;
     }
     std::fs::copy(src_path, dest_path)
@@ -272,7 +278,10 @@ mod tests {
     #[test]
     fn utc_timestamp_epoch_and_known_date() {
         assert_eq!(format_utc_timestamp(0), "1970-01-01 00:00:00.000 UTC");
-        assert_eq!(format_utc_timestamp(1_700_000_000_123), "2023-11-14 22:13:20.123 UTC");
+        assert_eq!(
+            format_utc_timestamp(1_700_000_000_123),
+            "2023-11-14 22:13:20.123 UTC"
+        );
     }
 
     #[test]
@@ -285,7 +294,10 @@ mod tests {
 
         let copied = export_debug_log(&src, &dst).unwrap();
         assert!(copied > 0);
-        assert_eq!(std::fs::read_to_string(&dst).unwrap(), "linea 1\nERROR prueba\n");
+        assert_eq!(
+            std::fs::read_to_string(&dst).unwrap(),
+            "linea 1\nERROR prueba\n"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
