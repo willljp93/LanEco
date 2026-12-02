@@ -156,6 +156,10 @@ pub enum WirePayload {
         code: u16,
         detail: String,
     },
+
+    AvatarUpdate {
+        image_bytes: Vec<u8>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

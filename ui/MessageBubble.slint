@@ -181,7 +181,29 @@ export component MessageBubble inherits VerticalLayout {
                     }
                 }
 
-                Text {
+                if root.msg.has-image: Rectangle {
+                    border-radius: Theme.radius-md;
+                    background: Theme.bg-base;
+                    border-width: 1px;
+                    border-color: Theme.border-subtle;
+                    clip: true;
+                    width: Math.min(300px, Math.max(160px, root.max-bubble-width - 28px));
+                    height: 190px;
+
+                    Image {
+                        source: root.msg.image;
+                        width: 100%;
+                        height: 100%;
+                        image-fit: contain;
+                    }
+
+                    if root.msg.link-url != "": TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.open-url-clicked(root.msg.link-url); }
+                    }
+                }
+
+                if root.msg.text != "": Text {
                     text: root.msg.text;
                     color: Theme.text-primary;
                     font-size: root.font-px;
@@ -189,7 +211,7 @@ export component MessageBubble inherits VerticalLayout {
                     wrap: word-wrap;
                 }
 
-                if root.msg.link-url != "": HorizontalLayout {
+                if root.msg.link-url != "" && !root.msg.has-image: HorizontalLayout {
                     padding-top: 4px;
                     Rectangle {
                         height: 26px;

@@ -32,6 +32,7 @@ export component ChatView inherits Rectangle {
     callback join-channel-clicked(string, string);
     callback exit-private-clicked();
     callback open-url-clicked(string);
+    callback attach-images-clicked(string);
     callback attach-files-clicked(string);
     callback attach-folder-clicked(string);
     callback paste-screenshot-clicked(string);
@@ -59,7 +60,6 @@ export component ChatView inherits Rectangle {
     property <bool> show-emoji-picker: false;
     property <int> emoji-category: 0;
     property <bool> show-attach-menu: false;
-    property <string> active-file-target: root.private-target-id != "" ? root.private-target-id : root.selected-peer-id;
     property <bool> is-private-scope: root.private-target-id != "";
     property <bool> is-main-scope: !root.is-private-scope && root.active-channel == "#Main";
 
@@ -653,7 +653,7 @@ export component ChatView inherits Rectangle {
             padding-bottom: 6px;
 
             Rectangle {
-                width: 256px;
+                width: 268px;
                 border-radius: Theme.radius-lg;
                 background: Theme.bg-base;
                 border-width: 1px;
@@ -663,21 +663,61 @@ export component ChatView inherits Rectangle {
                     padding: 6px;
                     spacing: 2px;
 
-                    if root.active-file-target == "": HorizontalLayout {
-                        padding: 6px;
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        padding-top: 4px;
+                        padding-bottom: 4px;
                         Text {
-                            text: "Selecciona un usuario en la lista para enviar archivos.";
+                            text: root.is-private-scope
+                                ? ("Destino: Privado · " + root.private-target-nick)
+                                : ("Destino: " + root.active-channel + " (todos los conectados)");
                             color: Theme.text-muted;
                             font-size: 11px;
                             wrap: word-wrap;
                         }
                     }
 
+                    Rectangle { height: 1px; background: Theme.border-subtle; }
+
                     Rectangle {
                         height: 32px;
                         border-radius: Theme.radius-sm;
-                        background: att1.has-hover && root.active-file-target != "" ? Theme.bg-hover : transparent;
-                        opacity: root.active-file-target != "" ? 1.0 : 0.45;
+                        background: att-img.has-hover ? Theme.bg-hover : transparent;
+                        HorizontalLayout {
+                            padding-left: 8px;
+                            padding-right: 8px;
+                            spacing: 8px;
+                            VerticalLayout {
+                                alignment: center;
+                                FluentIcon {
+                                    width: 15px;
+                                    height: 15px;
+                                    icon-name: "image";
+                                    icon-color: Theme.accent;
+                                }
+                            }
+                            Text {
+                                text: "Enviar imagen al chat...";
+                                color: Theme.text-primary;
+                                font-size: 12px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                            }
+                        }
+                        att-img := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.show-attach-menu = false;
+                                root.attach-images-clicked(root.private-target-id);
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        height: 32px;
+                        border-radius: Theme.radius-sm;
+                        background: att1.has-hover ? Theme.bg-hover : transparent;
                         HorizontalLayout {
                             padding-left: 8px;
                             padding-right: 8px;
@@ -699,11 +739,10 @@ export component ChatView inherits Rectangle {
                             }
                         }
                         att1 := TouchArea {
-                            enabled: root.active-file-target != "";
                             mouse-cursor: pointer;
                             clicked => {
                                 root.show-attach-menu = false;
-                                root.attach-files-clicked(root.active-file-target);
+                                root.attach-files-clicked(root.private-target-id);
                             }
                         }
                     }
@@ -711,8 +750,7 @@ export component ChatView inherits Rectangle {
                     Rectangle {
                         height: 32px;
                         border-radius: Theme.radius-sm;
-                        background: att2.has-hover && root.active-file-target != "" ? Theme.bg-hover : transparent;
-                        opacity: root.active-file-target != "" ? 1.0 : 0.45;
+                        background: att2.has-hover ? Theme.bg-hover : transparent;
                         HorizontalLayout {
                             padding-left: 8px;
                             padding-right: 8px;
@@ -734,11 +772,10 @@ export component ChatView inherits Rectangle {
                             }
                         }
                         att2 := TouchArea {
-                            enabled: root.active-file-target != "";
                             mouse-cursor: pointer;
                             clicked => {
                                 root.show-attach-menu = false;
-                                root.attach-folder-clicked(root.active-file-target);
+                                root.attach-folder-clicked(root.private-target-id);
                             }
                         }
                     }
@@ -746,8 +783,7 @@ export component ChatView inherits Rectangle {
                     Rectangle {
                         height: 32px;
                         border-radius: Theme.radius-sm;
-                        background: att3.has-hover && root.active-file-target != "" ? Theme.bg-hover : transparent;
-                        opacity: root.active-file-target != "" ? 1.0 : 0.45;
+                        background: att3.has-hover ? Theme.bg-hover : transparent;
                         HorizontalLayout {
                             padding-left: 8px;
                             padding-right: 8px;
@@ -757,7 +793,7 @@ export component ChatView inherits Rectangle {
                                 FluentIcon {
                                     width: 15px;
                                     height: 15px;
-                                    icon-name: "image";
+                                    icon-name: "camera";
                                     icon-color: Theme.text-primary;
                                 }
                             }
@@ -769,11 +805,10 @@ export component ChatView inherits Rectangle {
                             }
                         }
                         att3 := TouchArea {
-                            enabled: root.active-file-target != "";
                             mouse-cursor: pointer;
                             clicked => {
                                 root.show-attach-menu = false;
-                                root.paste-screenshot-clicked(root.active-file-target);
+                                root.paste-screenshot-clicked(root.private-target-id);
                             }
                         }
                     }

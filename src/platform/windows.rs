@@ -416,6 +416,19 @@ mod win32_impl {
         Ok(())
     }
 
+    pub fn open_local_file(path: &std::path::Path) -> Result<()> {
+        if !path.is_file() {
+            return Err(anyhow!("El archivo local ya no existe"));
+        }
+        let canon = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        let path_w = HSTRING::from(canon.to_string_lossy().as_ref());
+        let hinst = unsafe { ShellExecuteW(None, w!("open"), &path_w, None, None, SW_SHOWNORMAL) };
+        if (hinst.0 as isize) <= 32 {
+            return Err(anyhow!("No se pudo abrir el archivo local"));
+        }
+        Ok(())
+    }
+
     unsafe extern "system" fn drag_drop_wnd_proc(
         hwnd: HWND,
         msg: u32,
@@ -626,6 +639,9 @@ mod win32_impl {
     pub fn open_external_url(_url: &str) -> Result<()> {
         Ok(())
     }
+    pub fn open_local_file(_path: &std::path::Path) -> Result<()> {
+        Ok(())
+    }
     pub fn enable_drag_drop_by_title(_title: &str) {}
     pub fn start_system_event_listener(_hotkey_spec: String, _tx: Sender<WinSystemEvent>) {}
     pub fn open_native_emoji_picker() {}
@@ -634,6 +650,6 @@ mod win32_impl {
 pub use win32_impl::{
     acquire_profile_mutex, attach_or_alloc_console, enable_drag_drop_by_title,
     flash_taskbar_by_title, idle_seconds, is_firewall_rule_present, open_external_url,
-    open_native_emoji_picker, request_firewall_rule_uac, set_windows_startup,
+    open_local_file, open_native_emoji_picker, request_firewall_rule_uac, set_windows_startup,
     shake_window_by_title, show_toast_notification, start_system_event_listener,
 };

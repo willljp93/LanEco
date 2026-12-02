@@ -28,6 +28,8 @@ export component MainWindow inherits Window {
     in property <string> local-peer-full: "";
     in-out property <string> nickname: "Usuario";
     in-out property <string> status-message: "";
+    in property <image> avatar-image;
+    in property <bool> has-avatar: false;
     in property <int> quic-port: 45555;
     in property <string> active-profile: "default";
     in property <string> storage-info: "";
@@ -61,6 +63,8 @@ export component MainWindow inherits Window {
     callback send-input(string);
     callback typing-edited(string);
     callback status-changed(int, string);
+    callback select-avatar-clicked();
+    callback clear-avatar-clicked();
     callback rediscover-clicked();
     callback nudge-clicked();
     callback mass-clicked(string);
@@ -72,6 +76,7 @@ export component MainWindow inherits Window {
     callback native-emoji-clicked();
     callback open-url-clicked(string);
     callback copy-peer-id-clicked();
+    callback attach-images-clicked(string);
     callback attach-files-clicked(string);
     callback attach-folder-clicked(string);
     callback paste-screenshot-clicked(string);
@@ -82,6 +87,8 @@ export component MainWindow inherits Window {
     callback transfer-reject(int);
     callback transfer-toggle-pause(int);
     callback transfer-cancel(int);
+    callback clear-transfers-clicked();
+    callback remove-transfer-clicked(int);
     callback browse-download-dir();
     callback browse-sound-wav(int);
     callback save-settings(SettingsData);
@@ -137,6 +144,8 @@ export component MainWindow inherits Window {
             nickname: root.nickname;
             status-index <=> root.status-index;
             status-message <=> root.status-message;
+            avatar-image: root.avatar-image;
+            has-avatar: root.has-avatar;
             channels: root.channels;
             active-channel: root.active-channel;
             private-target-id: root.private-target-id;
@@ -145,6 +154,7 @@ export component MainWindow inherits Window {
             selected-peer-id: root.selected-peer-id;
 
             status-changed(idx, msg) => { root.status-changed(idx, msg); }
+            select-avatar-clicked => { root.select-avatar-clicked(); }
             channel-selected(ch) => {
                 root.select-chat-tab-clicked(ch, ch == "#Main" ? "main" : "channel");
             }
@@ -225,6 +235,7 @@ export component MainWindow inherits Window {
                 root.native-emoji-clicked();
             }
             open-url-clicked(url) => { root.open-url-clicked(url); }
+            attach-images-clicked(pid) => { root.attach-images-clicked(pid); }
             attach-files-clicked(pid) => { root.attach-files-clicked(pid); }
             attach-folder-clicked(pid) => { root.attach-folder-clicked(pid); }
             paste-screenshot-clicked(pid) => { root.paste-screenshot-clicked(pid); }
@@ -271,6 +282,8 @@ export component MainWindow inherits Window {
             transfer-reject(id) => { root.transfer-reject(id); }
             transfer-toggle-pause(id) => { root.transfer-toggle-pause(id); }
             transfer-cancel(id) => { root.transfer-cancel(id); }
+            clear-transfers-clicked => { root.clear-transfers-clicked(); }
+            remove-transfer-clicked(id) => { root.remove-transfer-clicked(id); }
         }
     }
 
@@ -537,6 +550,53 @@ export component MainWindow inherits Window {
                                 vertical-alignment: center;
                             }
                             LineEdit { text <=> root.settings.nickname; horizontal-stretch: 1; }
+                        }
+                        HorizontalLayout {
+                            spacing: 10px;
+                            Text {
+                                text: "Foto de perfil:";
+                                color: Theme.text-primary;
+                                font-size: 13px;
+                                width: root.width < 860px ? 155px : 210px;
+                                wrap: word-wrap;
+                                vertical-alignment: center;
+                            }
+                            Rectangle {
+                                width: 38px;
+                                height: 38px;
+                                border-radius: 19px;
+                                clip: true;
+                                background: Theme.accent;
+                                if root.has-avatar: Image {
+                                    source: root.avatar-image;
+                                    width: 100%;
+                                    height: 100%;
+                                    image-fit: cover;
+                                }
+                                if !root.has-avatar: FluentIcon {
+                                    x: (parent.width - self.width) / 2;
+                                    y: (parent.height - self.height) / 2;
+                                    width: 18px;
+                                    height: 18px;
+                                    icon-name: "user";
+                                    icon-color: Theme.accent-fg;
+                                }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                Button {
+                                    text: "Cambiar foto...";
+                                    clicked => { root.select-avatar-clicked(); }
+                                }
+                            }
+                            if root.has-avatar: VerticalLayout {
+                                alignment: center;
+                                Button {
+                                    text: "Quitar";
+                                    clicked => { root.clear-avatar-clicked(); }
+                                }
+                            }
+                            Rectangle { horizontal-stretch: 1; }
                         }
                         HorizontalLayout {
                             spacing: 10px;

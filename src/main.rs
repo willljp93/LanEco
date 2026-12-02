@@ -13,7 +13,7 @@ use core::config::{
     TrustedPeerEntry,
 };
 use core::crypto::{NodeIdentity, bytes_to_hex};
-use core::net::{NetCommand, NetEvent, P2pEngine, list_network_interfaces};
+use core::net::{NetCommand, NetEvent, P2pEngine, is_image_file_ext, list_network_interfaces};
 use core::protocol::{ChatScope, PeerId, PresenceStatus};
 use core::storage::{HistoryStore, StoredMessage};
 use platform::audio::{SoundEvent, play_sound_for_event};
@@ -21,14 +21,14 @@ use platform::tray::{TrayAction, TrayController};
 use platform::windows::{
     WinSystemEvent, acquire_profile_mutex, attach_or_alloc_console, copy_text_to_clipboard,
     enable_drag_drop_by_title, flash_taskbar_by_title, idle_seconds, is_firewall_rule_present,
-    open_external_url, open_native_emoji_picker, request_firewall_rule_uac, resolve_profile_paths,
-    save_clipboard_image_to_temp, set_windows_startup, shake_window_by_title,
-    show_toast_notification, start_system_event_listener,
+    open_external_url, open_local_file, open_native_emoji_picker, request_firewall_rule_uac,
+    resolve_profile_paths, save_clipboard_image_to_temp, set_windows_startup,
+    shake_window_by_title, show_toast_notification, start_system_event_listener,
 };
 use slint::{CloseRequestResponse, ComponentHandle, Model, ModelRc, VecModel};
 use std::collections::HashMap;
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -102,6 +102,228 @@ fn extract_first_url(text: &str) -> String {
         }
     }
     String::new()
+}
+
+const IMAGE_BODY_PREFIX: &str = "[[IMAGE:";
+
+fn detect_image_ext(bytes: &[u8]) -> &'static str {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        "png"
+    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        "jpg"
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        "gif"
+    } else if bytes.starts_with(b"BM") {
+        "bmp"
+    } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        "webp"
+    } else {
+        "png"
+    }
+}
+
+fn load_slint_image(path: &Path) -> Option<slint::Image> {
+    slint::Image::load_from_path(path).ok()
+}
+
+fn encode_image_body(path: &Path, caption: &str) -> String {
+    let p = path.to_string_lossy();
+    if caption.is_empty() {
+        format!("{IMAGE_BODY_PREFIX}{p}]]")
+    } else {
+        format!("{IMAGE_BODY_PREFIX}{p}]]\n{caption}")
+    }
+}
+
+fn parse_image_body(body: &str) -> Option<(PathBuf, String)> {
+    let rest = body.strip_prefix(IMAGE_BODY_PREFIX)?;
+    let end_idx = rest.find("]]")?;
+    let path_str = &rest[..end_idx];
+    let caption = rest[end_idx + 2..]
+        .trim_start_matches(['\r', '\n'])
+        .to_string();
+    Some((PathBuf::from(path_str), caption))
+}
+
+fn build_chat_item(
+    msg_id: i32,
+    sender: &str,
+    timestamp: String,
+    body: &str,
+    is_system: bool,
+    is_own: bool,
+) -> ChatMessageItem {
+    if !is_system && let Some((img_path, caption)) = parse_image_body(body) {
+        let img_opt = load_slint_image(&img_path);
+        let has_image = img_opt.is_some();
+        let display_text = if caption.is_empty() && !has_image {
+            format!("[Imagen: {}]", img_path.display())
+        } else {
+            caption
+        };
+        return ChatMessageItem {
+            msg_id,
+            sender: sender.into(),
+            timestamp: timestamp.into(),
+            text: display_text.into(),
+            link_url: img_path.to_string_lossy().as_ref().into(),
+            image: img_opt.unwrap_or_default(),
+            has_image,
+            is_system: false,
+            is_own,
+        };
+    }
+    let url = extract_first_url(body);
+    ChatMessageItem {
+        msg_id,
+        sender: sender.into(),
+        timestamp: timestamp.into(),
+        text: body.into(),
+        link_url: url.into(),
+        image: slint::Image::default(),
+        has_image: false,
+        is_system,
+        is_own,
+    }
+}
+
+fn find_cached_peer_avatar(profile_dir: &Path, short_id: &str) -> Option<PathBuf> {
+    let dir = profile_dir.join("peer_avatars");
+    for ext in ["png", "jpg", "jpeg", "gif", "bmp", "webp"] {
+        let candidate = dir.join(format!("{short_id}.{ext}"));
+        if candidate.exists() {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+#[allow(clippy::too_many_arguments)]
+fn dispatch_outbound_paths(
+    ui: &MainWindow,
+    dir: &Arc<Mutex<HashMap<String, PeerDirEntry>>>,
+    cfg: &Arc<Mutex<AppConfig>>,
+    hist: &HistoryStore,
+    local_short: &str,
+    handle: &core::net::P2pHandle,
+    rt_handle: &tokio::runtime::Handle,
+    target_short: &str,
+    paths: Vec<PathBuf>,
+    source_label: &str,
+) {
+    if paths.is_empty() {
+        return;
+    }
+
+    let targets: Vec<PeerId> = if !target_short.is_empty() {
+        dir.lock()
+            .ok()
+            .and_then(|g| g.get(target_short).map(|e| vec![e.peer_id]))
+            .unwrap_or_default()
+    } else {
+        dir.lock()
+            .ok()
+            .map(|g| g.values().map(|e| e.peer_id).collect())
+            .unwrap_or_default()
+    };
+
+    if targets.is_empty() {
+        system_chat(
+            ui,
+            source_label,
+            "No hay pares conectados para enviar los archivos o imágenes.".to_string(),
+        );
+        return;
+    }
+
+    let active_channel = ui.get_active_channel().to_string();
+    let (scope, scope_type, scope_name) = if !target_short.is_empty() {
+        (ChatScope::Private, "private", target_short.to_string())
+    } else {
+        (ChatScope::Channel(active_channel.clone()), "channel", active_channel)
+    };
+
+    let (my_nick, show_ts) = cfg
+        .lock()
+        .map(|c| (c.general.nickname.clone(), c.appearance.show_timestamps))
+        .unwrap_or_else(|_| ("Usuario".to_string(), true));
+
+    let mut image_paths = Vec::new();
+    let mut other_paths = Vec::new();
+    for p in paths {
+        if p.is_file() && is_image_file_ext(&p.to_string_lossy()) {
+            image_paths.push(p);
+        } else {
+            other_paths.push(p);
+        }
+    }
+
+    let is_viewing_scope = if !target_short.is_empty() {
+        ui.get_private_target_id().as_str() == target_short
+    } else {
+        ui.get_private_target_id().is_empty() && ui.get_active_channel().as_str() == scope_name
+    };
+
+    for img_path in image_paths {
+        let now_ms = now_unix_ms();
+        let ts_str = if show_ts {
+            format_hms_from_ms(now_ms)
+        } else {
+            String::new()
+        };
+        let body = encode_image_body(&img_path, "");
+        let _ = hist.insert_message(&StoredMessage {
+            scope_type: scope_type.to_string(),
+            scope_name: scope_name.clone(),
+            sender_peer_id: local_short.to_string(),
+            sender_nick: my_nick.clone(),
+            body: body.clone(),
+            is_system: false,
+            timestamp_unix_ms: now_ms,
+        });
+        if is_viewing_scope {
+            let item = build_chat_item(0, &my_nick, ts_str, &body, false, true);
+            push_chat_item(ui, item);
+        }
+        for target_peer in &targets {
+            let hc = handle.clone();
+            let sc = scope.clone();
+            let tp = *target_peer;
+            let ps = vec![img_path.clone()];
+            rt_handle.spawn(async move {
+                let _ = hc
+                    .send_command(NetCommand::OfferFiles {
+                        target_peer: tp,
+                        scope: sc,
+                        paths: ps,
+                    })
+                    .await;
+            });
+        }
+    }
+
+    if !other_paths.is_empty() {
+        let count = other_paths.len();
+        system_chat(
+            ui,
+            source_label,
+            format!("Enviando oferta de {count} elemento(s) a {} par(es)...", targets.len()),
+        );
+        for target_peer in targets {
+            let hc = handle.clone();
+            let sc = scope.clone();
+            let ps = other_paths.clone();
+            rt_handle.spawn(async move {
+                let _ = hc
+                    .send_command(NetCommand::OfferFiles {
+                        target_peer,
+                        scope: sc,
+                        paths: ps,
+                    })
+                    .await;
+            });
+        }
+    }
 }
 
 fn status_label(status: PresenceStatus) -> &'static str {
@@ -299,6 +521,8 @@ fn system_chat(ui: &MainWindow, sender: &str, text: String) {
             timestamp: format_hms_from_ms(now_unix_ms()).into(),
             text: text.into(),
             link_url: url.into(),
+            image: slint::Image::default(),
+            has_image: false,
             is_system: true,
             is_own: false,
         },
@@ -454,21 +678,20 @@ fn load_scope_messages(
         let show_ts = ui.get_settings().show_timestamps;
         if let Ok(saved) = hist.load_recent(scope_type, scope_name, 100) {
             for m in saved {
-                let url = extract_first_url(&m.body);
                 let is_own = !m.is_system && m.sender_peer_id == local_short;
-                model.push(ChatMessageItem {
-                    msg_id: 0,
-                    sender: m.sender_nick.into(),
-                    timestamp: if show_ts {
-                        format_hms_from_ms(m.timestamp_unix_ms).into()
-                    } else {
-                        "".into()
-                    },
-                    text: m.body.into(),
-                    link_url: url.into(),
-                    is_system: m.is_system,
+                let ts = if show_ts {
+                    format_hms_from_ms(m.timestamp_unix_ms)
+                } else {
+                    String::new()
+                };
+                model.push(build_chat_item(
+                    0,
+                    &m.sender_nick,
+                    ts,
+                    &m.body,
+                    m.is_system,
                     is_own,
-                });
+                ));
             }
         }
     }
@@ -616,10 +839,30 @@ fn run() -> Result<()> {
 
     let (trusted_summary, blocked_summary) = summarize_privacy(&config);
 
+    let init_status = config.general.status;
+    let init_status_msg = config.general.status_message.clone();
     main_window.set_window_title_text(window_title.clone().into());
     main_window.set_local_peer_short(identity.peer_id().short_hex().into());
     main_window.set_local_peer_full(identity.peer_id().to_string().into());
     main_window.set_nickname(config.general.nickname.clone().into());
+    main_window.set_status_index(index_from_status(init_status));
+    main_window.set_status_message(init_status_msg.clone().into());
+
+    let mut init_avatar_bytes: Option<Vec<u8>> = None;
+    if let Some(ref av_path) = config.general.avatar_path
+        && av_path.exists()
+    {
+        if let Some(img) = load_slint_image(av_path) {
+            main_window.set_avatar_image(img);
+            main_window.set_has_avatar(true);
+        }
+        if let Ok(bytes) = std::fs::read(av_path)
+            && bytes.len() <= 2 * 1024 * 1024
+        {
+            init_avatar_bytes = Some(bytes);
+        }
+    }
+
     main_window.set_quic_port(i32::from(config.network.quic_port));
     main_window.set_active_profile(paths.profile_name.clone().into());
     main_window.set_storage_info(
@@ -659,18 +902,22 @@ fn run() -> Result<()> {
     let local_short_init = identity.peer_id().short_hex();
 
     if let Ok(saved) = history.load_recent("channel", "#Main", 100) {
+        let show_ts = config.appearance.show_timestamps;
         for m in saved {
-            let url = extract_first_url(&m.body);
             let is_own = !m.is_system && m.sender_peer_id == local_short_init;
-            messages_model.push(ChatMessageItem {
-                msg_id: 0,
-                sender: m.sender_nick.into(),
-                timestamp: format_hms_from_ms(m.timestamp_unix_ms).into(),
-                text: m.body.into(),
-                link_url: url.into(),
-                is_system: m.is_system,
+            let ts = if show_ts {
+                format_hms_from_ms(m.timestamp_unix_ms)
+            } else {
+                String::new()
+            };
+            messages_model.push(build_chat_item(
+                0,
+                &m.sender_nick,
+                ts,
+                &m.body,
+                m.is_system,
                 is_own,
-            });
+            ));
         }
     }
 
@@ -691,7 +938,25 @@ fn run() -> Result<()> {
     let shared_config = Arc::new(Mutex::new(config.clone()));
     let peer_directory: Arc<Mutex<HashMap<String, PeerDirEntry>>> =
         Arc::new(Mutex::new(HashMap::new()));
-    let current_status = Arc::new(Mutex::new(PresenceStatus::Available));
+    let current_status = Arc::new(Mutex::new(init_status));
+    {
+        let h_init = p2p_handle.clone();
+        let nick_init = config.general.nickname.clone();
+        let msg_init = init_status_msg;
+        let av_init = init_avatar_bytes;
+        rt.spawn(async move {
+            let _ = h_init
+                .send_command(NetCommand::UpdatePresence {
+                    nickname: nick_init,
+                    status: init_status,
+                    status_message: msg_init,
+                })
+                .await;
+            if av_init.is_some() {
+                let _ = h_init.send_command(NetCommand::UpdateAvatar(av_init)).await;
+            }
+        });
+    }
     let is_window_visible = Arc::new(AtomicBool::new(
         !(args.minimized || config.general.start_minimized),
     ));
@@ -703,6 +968,7 @@ fn run() -> Result<()> {
     let vis_tray = is_window_visible.clone();
     let unread_tray = unread_count.clone();
     let cfg_tray = shared_config.clone();
+    let cfg_path_tray = paths.config_path.clone();
     let p2p_tray = p2p_handle.clone();
     let rt_tray = rt.handle().clone();
     let status_tray = current_status.clone();
@@ -716,6 +982,7 @@ fn run() -> Result<()> {
             let vis = vis_tray.clone();
             let unread = unread_tray.clone();
             let cfg_m = cfg_tray.clone();
+            let cfg_p = cfg_path_tray.clone();
             let h = p2p_tray.clone();
             let rt_h = rt_tray.clone();
             let st_m = status_tray.clone();
@@ -743,7 +1010,12 @@ fn run() -> Result<()> {
                     };
                     let nick = cfg_m
                         .lock()
-                        .map(|c| c.general.nickname.clone())
+                        .map(|mut c| {
+                            c.general.status = new_status;
+                            c.general.status_message = status_msg.clone();
+                            let _ = c.save(&cfg_p);
+                            c.general.nickname.clone()
+                        })
                         .unwrap_or_else(|_| "Usuario".to_string());
                     rt_h.spawn(async move {
                         let _ = h
@@ -811,6 +1083,9 @@ fn run() -> Result<()> {
         let h_hk = p2p_handle.clone();
         let rt_hk = rt.handle().clone();
         let dir_dd = peer_directory.clone();
+        let cfg_dd = shared_config.clone();
+        let hist_dd = history.clone();
+        let local_short_dd = identity.peer_id().short_hex();
         let title_dd = window_title.clone();
 
         let _ = std::thread::Builder::new()
@@ -851,63 +1126,28 @@ fn run() -> Result<()> {
                         WinSystemEvent::FilesDropped(dropped_paths) => {
                             let ui_w = ui_weak_hk.clone();
                             let dir = dir_dd.clone();
+                            let cfg = cfg_dd.clone();
+                            let hist = hist_dd.clone();
+                            let ls = local_short_dd.clone();
                             let h = h_hk.clone();
                             let rt_h = rt_hk.clone();
                             let _ = slint::invoke_from_event_loop(move || {
                                 let Some(ui) = ui_w.upgrade() else {
                                     return;
                                 };
-                                let count = dropped_paths.len();
                                 let private_id = ui.get_private_target_id().to_string();
-                                let targets: Vec<PeerId> = if !private_id.is_empty() {
-                                    dir.lock()
-                                        .ok()
-                                        .and_then(|g| g.get(&private_id).map(|e| vec![e.peer_id]))
-                                        .unwrap_or_default()
-                                } else {
-                                    dir.lock()
-                                        .ok()
-                                        .map(|g| g.values().map(|e| e.peer_id).collect())
-                                        .unwrap_or_default()
-                                };
-
-                                if targets.is_empty() {
-                                    system_chat(
-                                        &ui,
-                                        "Drag & Drop",
-                                        "No hay pares conectados para enviar los archivos arrastrados."
-                                            .to_string(),
-                                    );
-                                    return;
-                                }
-
-                                system_chat(
+                                dispatch_outbound_paths(
                                     &ui,
+                                    &dir,
+                                    &cfg,
+                                    &hist,
+                                    &ls,
+                                    &h,
+                                    &rt_h,
+                                    &private_id,
+                                    dropped_paths,
                                     "Drag & Drop",
-                                    format!(
-                                        "Enviando oferta de {count} elemento(s) a {} par(es)...",
-                                        targets.len()
-                                    ),
                                 );
-                                let scope = if !private_id.is_empty() {
-                                    ChatScope::Private
-                                } else {
-                                    ChatScope::Channel(ui.get_active_channel().to_string())
-                                };
-                                for target_peer in targets {
-                                    let hc = h.clone();
-                                    let sc = scope.clone();
-                                    let ps = dropped_paths.clone();
-                                    rt_h.spawn(async move {
-                                        let _ = hc
-                                            .send_command(NetCommand::OfferFiles {
-                                                target_peer,
-                                                scope: sc,
-                                                paths: ps,
-                                            })
-                                            .await;
-                                    });
-                                }
                             });
                         }
                     }
@@ -925,10 +1165,16 @@ fn run() -> Result<()> {
             let mut tick = tokio::time::interval(Duration::from_secs(15));
             loop {
                 tick.tick().await;
-                let (minutes, nick) = cfg_away
+                let (minutes, nick, saved_status_msg) = cfg_away
                     .lock()
-                    .map(|c| (c.privacy.auto_away_minutes, c.general.nickname.clone()))
-                    .unwrap_or((10, "Usuario".to_string()));
+                    .map(|c| {
+                        (
+                            c.privacy.auto_away_minutes,
+                            c.general.nickname.clone(),
+                            c.general.status_message.clone(),
+                        )
+                    })
+                    .unwrap_or((10, "Usuario".to_string(), String::new()));
                 if minutes == 0 {
                     continue;
                 }
@@ -967,7 +1213,7 @@ fn run() -> Result<()> {
                         .send_command(NetCommand::UpdatePresence {
                             nickname: nick,
                             status: PresenceStatus::Available,
-                            status_message: String::new(),
+                            status_message: saved_status_msg,
                         })
                         .await;
                     let ui_w = ui_weak_away.clone();
@@ -1006,18 +1252,25 @@ fn run() -> Result<()> {
         let h = p2p_handle.clone();
         let rt_h = rt.handle().clone();
         let cfg_m = shared_config.clone();
+        let cfg_path = paths.config_path.clone();
         let st_m = current_status.clone();
         main_window.on_status_changed(move |idx, custom_msg| {
             let st = status_from_index(idx);
             if let Ok(mut g) = st_m.lock() {
                 *g = st;
             }
-            let nick = cfg_m
-                .lock()
-                .map(|c| c.general.nickname.clone())
-                .unwrap_or_else(|_| "Usuario".to_string());
-            let hc = h.clone();
             let msg = custom_msg.to_string();
+            let nick = if let Ok(mut cfg) = cfg_m.lock() {
+                cfg.general.status = st;
+                cfg.general.status_message = msg.clone();
+                if let Err(err) = cfg.save(&cfg_path) {
+                    warn!(error = %err, "Error guardando estado rápido en config.toml");
+                }
+                cfg.general.nickname.clone()
+            } else {
+                "Usuario".to_string()
+            };
+            let hc = h.clone();
             rt_h.spawn(async move {
                 let _ = hc
                     .send_command(NetCommand::UpdatePresence {
@@ -1032,8 +1285,115 @@ fn run() -> Result<()> {
 
     {
         let ui_weak = main_window.as_weak();
+        let cfg_av = shared_config.clone();
+        let cfg_path = paths.config_path.clone();
+        let prof_dir = paths.profile_dir.clone();
+        let h_av = p2p_handle.clone();
+        let rt_av = rt.handle().clone();
+        main_window.on_select_avatar_clicked(move || {
+            let Some(picked) = rfd::FileDialog::new()
+                .add_filter("Imágenes", &["png", "jpg", "jpeg", "bmp", "webp", "gif"])
+                .pick_file()
+            else {
+                return;
+            };
+            let Ok(bytes) = std::fs::read(&picked) else {
+                if let Some(ui) = ui_weak.upgrade() {
+                    system_chat(
+                        &ui,
+                        "Perfil",
+                        "No se pudo leer el archivo de imagen seleccionado.".to_string(),
+                    );
+                }
+                return;
+            };
+            if bytes.len() > 2 * 1024 * 1024 {
+                if let Some(ui) = ui_weak.upgrade() {
+                    system_chat(
+                        &ui,
+                        "Perfil",
+                        "La foto de perfil debe pesar máximo 2 MB.".to_string(),
+                    );
+                }
+                return;
+            }
+            let ext = detect_image_ext(&bytes);
+            for old_ext in ["png", "jpg", "jpeg", "gif", "bmp", "webp"] {
+                let old_path = prof_dir.join(format!("avatar.{old_ext}"));
+                if old_path.exists() {
+                    let _ = std::fs::remove_file(old_path);
+                }
+            }
+            let dest = prof_dir.join(format!("avatar.{ext}"));
+            if let Err(err) = std::fs::write(&dest, &bytes) {
+                if let Some(ui) = ui_weak.upgrade() {
+                    system_chat(&ui, "Perfil", format!("Error guardando avatar: {err}"));
+                }
+                return;
+            }
+            if let Some(img) = load_slint_image(&dest) {
+                if let Some(ui) = ui_weak.upgrade() {
+                    ui.set_avatar_image(img);
+                    ui.set_has_avatar(true);
+                }
+                if let Ok(mut cfg) = cfg_av.lock() {
+                    cfg.general.avatar_path = Some(dest);
+                    if let Err(err) = cfg.save(&cfg_path) {
+                        warn!(error = %err, "Error guardando avatar en config.toml");
+                    }
+                }
+                let hc = h_av.clone();
+                rt_av.spawn(async move {
+                    let _ = hc.send_command(NetCommand::UpdateAvatar(Some(bytes))).await;
+                });
+            } else if let Some(ui) = ui_weak.upgrade() {
+                system_chat(
+                    &ui,
+                    "Perfil",
+                    "Formato de imagen no compatible para el avatar.".to_string(),
+                );
+            }
+        });
+    }
+
+    {
+        let ui_weak = main_window.as_weak();
+        let cfg_av = shared_config.clone();
+        let cfg_path = paths.config_path.clone();
+        let prof_dir = paths.profile_dir.clone();
+        let h_av = p2p_handle.clone();
+        let rt_av = rt.handle().clone();
+        main_window.on_clear_avatar_clicked(move || {
+            for old_ext in ["png", "jpg", "jpeg", "gif", "bmp", "webp"] {
+                let old_path = prof_dir.join(format!("avatar.{old_ext}"));
+                if old_path.exists() {
+                    let _ = std::fs::remove_file(old_path);
+                }
+            }
+            if let Some(ui) = ui_weak.upgrade() {
+                ui.set_avatar_image(slint::Image::default());
+                ui.set_has_avatar(false);
+            }
+            if let Ok(mut cfg) = cfg_av.lock() {
+                cfg.general.avatar_path = None;
+                let _ = cfg.save(&cfg_path);
+            }
+            let hc = h_av.clone();
+            rt_av.spawn(async move {
+                let _ = hc.send_command(NetCommand::UpdateAvatar(None)).await;
+            });
+        });
+    }
+
+    {
+        let ui_weak = main_window.as_weak();
         main_window.on_open_url_clicked(move |url| {
-            if let Err(err) = open_external_url(&url)
+            let res = if url.starts_with("https://") || url.starts_with("http://") {
+                open_external_url(&url)
+            } else {
+                open_local_file(Path::new(url.as_str()))
+            };
+            if let Err(err) = res
                 && let Some(ui) = ui_weak.upgrade()
             {
                 system_chat(&ui, "Enlace", err.to_string());
@@ -1283,25 +1643,59 @@ fn run() -> Result<()> {
         let h = p2p_handle.clone();
         let rt_h = rt.handle().clone();
         let dir_arc = peer_directory.clone();
+        let cfg_arc = shared_config.clone();
+        let hist_arc = history.clone();
+        let local_short_att = identity.peer_id().short_hex();
+        let ui_weak = main_window.as_weak();
+        main_window.on_attach_images_clicked(move |short_id| {
+            let Some(files) = rfd::FileDialog::new()
+                .add_filter("Imágenes", &["png", "jpg", "jpeg", "gif", "bmp", "webp"])
+                .pick_files()
+            else {
+                return;
+            };
+            if let Some(ui) = ui_weak.upgrade() {
+                dispatch_outbound_paths(
+                    &ui,
+                    &dir_arc,
+                    &cfg_arc,
+                    &hist_arc,
+                    &local_short_att,
+                    &h,
+                    &rt_h,
+                    short_id.as_str(),
+                    files,
+                    "Imagen",
+                );
+            }
+        });
+    }
+
+    {
+        let h = p2p_handle.clone();
+        let rt_h = rt.handle().clone();
+        let dir_arc = peer_directory.clone();
+        let cfg_arc = shared_config.clone();
+        let hist_arc = history.clone();
+        let local_short_att = identity.peer_id().short_hex();
+        let ui_weak = main_window.as_weak();
         main_window.on_attach_files_clicked(move |short_id| {
-            let Some(target) = dir_arc
-                .lock()
-                .ok()
-                .and_then(|g| g.get(short_id.as_str()).map(|e| e.peer_id))
-            else {
+            let Some(files) = rfd::FileDialog::new().pick_files() else {
                 return;
             };
-            if let Some(files) = rfd::FileDialog::new().pick_files() {
-                let hc = h.clone();
-                rt_h.spawn(async move {
-                    let _ = hc
-                        .send_command(NetCommand::OfferFiles {
-                            target_peer: target,
-                            scope: ChatScope::Private,
-                            paths: files,
-                        })
-                        .await;
-                });
+            if let Some(ui) = ui_weak.upgrade() {
+                dispatch_outbound_paths(
+                    &ui,
+                    &dir_arc,
+                    &cfg_arc,
+                    &hist_arc,
+                    &local_short_att,
+                    &h,
+                    &rt_h,
+                    short_id.as_str(),
+                    files,
+                    "Archivos",
+                );
             }
         });
     }
@@ -1310,25 +1704,27 @@ fn run() -> Result<()> {
         let h = p2p_handle.clone();
         let rt_h = rt.handle().clone();
         let dir_arc = peer_directory.clone();
+        let cfg_arc = shared_config.clone();
+        let hist_arc = history.clone();
+        let local_short_att = identity.peer_id().short_hex();
+        let ui_weak = main_window.as_weak();
         main_window.on_attach_folder_clicked(move |short_id| {
-            let Some(target) = dir_arc
-                .lock()
-                .ok()
-                .and_then(|g| g.get(short_id.as_str()).map(|e| e.peer_id))
-            else {
+            let Some(folder) = rfd::FileDialog::new().pick_folder() else {
                 return;
             };
-            if let Some(folder) = rfd::FileDialog::new().pick_folder() {
-                let hc = h.clone();
-                rt_h.spawn(async move {
-                    let _ = hc
-                        .send_command(NetCommand::OfferFiles {
-                            target_peer: target,
-                            scope: ChatScope::Private,
-                            paths: vec![folder],
-                        })
-                        .await;
-                });
+            if let Some(ui) = ui_weak.upgrade() {
+                dispatch_outbound_paths(
+                    &ui,
+                    &dir_arc,
+                    &cfg_arc,
+                    &hist_arc,
+                    &local_short_att,
+                    &h,
+                    &rt_h,
+                    short_id.as_str(),
+                    vec![folder],
+                    "Carpeta",
+                );
             }
         });
     }
@@ -1337,28 +1733,28 @@ fn run() -> Result<()> {
         let h = p2p_handle.clone();
         let rt_h = rt.handle().clone();
         let dir_arc = peer_directory.clone();
+        let cfg_arc = shared_config.clone();
+        let hist_arc = history.clone();
+        let local_short_att = identity.peer_id().short_hex();
         let prof_dir = paths.profile_dir.clone();
         let ui_weak = main_window.as_weak();
         main_window.on_paste_screenshot_clicked(move |short_id| {
-            let Some(target) = dir_arc
-                .lock()
-                .ok()
-                .and_then(|g| g.get(short_id.as_str()).map(|e| e.peer_id))
-            else {
-                return;
-            };
             match save_clipboard_image_to_temp(&prof_dir) {
                 Ok(bmp_path) => {
-                    let hc = h.clone();
-                    rt_h.spawn(async move {
-                        let _ = hc
-                            .send_command(NetCommand::OfferFiles {
-                                target_peer: target,
-                                scope: ChatScope::Private,
-                                paths: vec![bmp_path],
-                            })
-                            .await;
-                    });
+                    if let Some(ui) = ui_weak.upgrade() {
+                        dispatch_outbound_paths(
+                            &ui,
+                            &dir_arc,
+                            &cfg_arc,
+                            &hist_arc,
+                            &local_short_att,
+                            &h,
+                            &rt_h,
+                            short_id.as_str(),
+                            vec![bmp_path],
+                            "Portapapeles",
+                        );
+                    }
                 }
                 Err(err) => {
                     if let Some(ui) = ui_weak.upgrade() {
@@ -1845,6 +2241,8 @@ fn run() -> Result<()> {
                                     timestamp: ts_str,
                                     text: final_text.clone().into(),
                                     link_url: url.into(),
+                                    image: slint::Image::default(),
+                                    has_image: false,
                                     is_system: false,
                                     is_own: true,
                                 },
@@ -1886,6 +2284,8 @@ fn run() -> Result<()> {
                             timestamp: ts_str,
                             text: final_text.clone().into(),
                             link_url: url.into(),
+                            image: slint::Image::default(),
+                            has_image: false,
                             is_system: false,
                             is_own: true,
                         },
@@ -1968,6 +2368,8 @@ fn run() -> Result<()> {
                                         timestamp: ts_str,
                                         text: text.clone().into(),
                                         link_url: url.into(),
+                                        image: slint::Image::default(),
+                                        has_image: false,
                                         is_system: false,
                                         is_own: true,
                                     },
@@ -2278,6 +2680,88 @@ fn run() -> Result<()> {
     {
         let h = p2p_handle.clone();
         let rt_h = rt.handle().clone();
+        let ui_weak = main_window.as_weak();
+        main_window.on_clear_transfers_clicked(move || {
+            let Some(ui) = ui_weak.upgrade() else {
+                return;
+            };
+            if let Some(model) = ui
+                .get_transfers()
+                .as_any()
+                .downcast_ref::<VecModel<TransferItem>>()
+            {
+                let mut i = model.row_count();
+                while i > 0 {
+                    i -= 1;
+                    if let Some(row) = model.row_data(i)
+                        && !row.is_active
+                    {
+                        if row.pending_decision {
+                            let hc = h.clone();
+                            let tid = row.transfer_id as u64;
+                            rt_h.spawn(async move {
+                                let _ = hc
+                                    .send_command(NetCommand::RespondFileOffer {
+                                        transfer_id: tid,
+                                        accept: false,
+                                        reject_reason: Some(
+                                            "Descartado al limpiar lista".to_string(),
+                                        ),
+                                    })
+                                    .await;
+                            });
+                        }
+                        model.remove(i);
+                    }
+                }
+            }
+        });
+    }
+
+    {
+        let h = p2p_handle.clone();
+        let rt_h = rt.handle().clone();
+        let ui_weak = main_window.as_weak();
+        main_window.on_remove_transfer_clicked(move |id| {
+            let Some(ui) = ui_weak.upgrade() else {
+                return;
+            };
+            if let Some(model) = ui
+                .get_transfers()
+                .as_any()
+                .downcast_ref::<VecModel<TransferItem>>()
+            {
+                for i in 0..model.row_count() {
+                    if let Some(row) = model.row_data(i)
+                        && row.transfer_id == id
+                        && !row.is_active
+                    {
+                        if row.pending_decision {
+                            let hc = h.clone();
+                            let tid = id as u64;
+                            rt_h.spawn(async move {
+                                let _ = hc
+                                    .send_command(NetCommand::RespondFileOffer {
+                                        transfer_id: tid,
+                                        accept: false,
+                                        reject_reason: Some(
+                                            "Descartado por el usuario".to_string(),
+                                        ),
+                                    })
+                                    .await;
+                            });
+                        }
+                        model.remove(i);
+                        break;
+                    }
+                }
+            }
+        });
+    }
+
+    {
+        let h = p2p_handle.clone();
+        let rt_h = rt.handle().clone();
         main_window.on_rediscover_clicked(move || {
             let hc = h.clone();
             rt_h.spawn(async move {
@@ -2304,6 +2788,7 @@ fn run() -> Result<()> {
     let unread_events = unread_count;
     let tray_events = tray_ctrl.clone();
     let title_events = window_title;
+    let prof_dir_events = paths.profile_dir;
 
     rt.spawn(async move {
         while let Some(ev) = net_rx.recv().await {
@@ -2342,7 +2827,64 @@ fn run() -> Result<()> {
                     is_system: false,
                     timestamp_unix_ms,
                 });
+            } else if let NetEvent::FileTransferCompleted {
+                ref peer_id,
+                ref from_nick,
+                ref scope,
+                ref summary_name,
+                ref saved_path,
+                outbound: false,
+                ..
+            } = ev
+                && let Some(path) = saved_path
+                && is_image_file_ext(summary_name)
+            {
+                let short = peer_id.short_hex();
+                let (scope_type, scope_name) = match scope {
+                    ChatScope::Channel(ch) => ("channel", ch.clone()),
+                    ChatScope::Private => ("private", short.clone()),
+                };
+                let _ = hist_events.insert_message(&StoredMessage {
+                    scope_type: scope_type.to_string(),
+                    scope_name,
+                    sender_peer_id: short,
+                    sender_nick: from_nick.clone(),
+                    body: encode_image_body(path, ""),
+                    is_system: false,
+                    timestamp_unix_ms: now_unix_ms(),
+                });
             }
+
+            let peer_avatar_update_path: Option<(String, Option<PathBuf>)> =
+                if let NetEvent::PeerAvatarUpdated {
+                    ref peer_id,
+                    ref image_bytes,
+                } = ev
+                {
+                    let short = peer_id.short_hex();
+                    let av_dir = prof_dir_events.join("peer_avatars");
+                    let _ = std::fs::create_dir_all(&av_dir);
+                    for old_ext in ["png", "jpg", "jpeg", "gif", "bmp", "webp"] {
+                        let old_p = av_dir.join(format!("{short}.{old_ext}"));
+                        if old_p.exists() {
+                            let _ = std::fs::remove_file(old_p);
+                        }
+                    }
+                    let path_opt = if !image_bytes.is_empty() {
+                        let ext = detect_image_ext(image_bytes);
+                        let p = av_dir.join(format!("{short}.{ext}"));
+                        if std::fs::write(&p, image_bytes).is_ok() {
+                            Some(p)
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
+                    Some((short, path_opt))
+                } else {
+                    None
+                };
 
             if let NetEvent::PeerConnected(ref p) = ev
                 && let Ok(mut g) = dir_events.lock()
@@ -2456,10 +2998,29 @@ fn run() -> Result<()> {
             }
 
             let ui_weak = ui_weak_events.clone();
+            let prof_dir_ui = prof_dir_events.clone();
             let _ = slint::invoke_from_event_loop(move || {
                 let Some(ui) = ui_weak.upgrade() else {
                     return;
                 };
+                if let Some((av_short, av_path_opt)) = peer_avatar_update_path {
+                    let loaded = av_path_opt.as_deref().and_then(load_slint_image);
+                    if let Some(model) =
+                        ui.get_peers().as_any().downcast_ref::<VecModel<PeerItem>>()
+                    {
+                        for i in 0..model.row_count() {
+                            if let Some(mut row) = model.row_data(i)
+                                && row.peer_id.as_str() == av_short
+                            {
+                                row.has_avatar = loaded.is_some();
+                                row.avatar = loaded.unwrap_or_default();
+                                model.set_row_data(i, row);
+                                break;
+                            }
+                        }
+                    }
+                    return;
+                }
                 match ev {
                     NetEvent::Listening { bind_addr } => {
                         system_chat(
@@ -2469,16 +3030,21 @@ fn run() -> Result<()> {
                         );
                     }
                     NetEvent::PeerConnected(peer) => {
+                        let short = peer.peer_id.short_hex();
+                        let cached_img = find_cached_peer_avatar(&prof_dir_ui, &short)
+                            .and_then(|p| load_slint_image(&p));
                         if let Some(model) =
                             ui.get_peers().as_any().downcast_ref::<VecModel<PeerItem>>()
                         {
                             model.push(PeerItem {
-                                peer_id: peer.peer_id.short_hex().into(),
+                                peer_id: short.into(),
                                 nickname: peer.nickname.clone().into(),
                                 addr: peer.remote_addr.to_string().into(),
                                 trust: peer.trust.label().into(),
                                 status: status_label(peer.status).into(),
                                 status_message: peer.status_message.clone().into(),
+                                has_avatar: cached_img.is_some(),
+                                avatar: cached_img.unwrap_or_default(),
                             });
                         }
                         system_chat(
@@ -2505,6 +3071,8 @@ fn run() -> Result<()> {
                                             trust: peer.trust.label().into(),
                                             status: status_label(peer.status).into(),
                                             status_message: peer.status_message.into(),
+                                            avatar: row.avatar,
+                                            has_avatar: row.has_avatar,
                                         },
                                     );
                                     break;
@@ -2589,6 +3157,8 @@ fn run() -> Result<()> {
                                     },
                                     text: display_text.into(),
                                     link_url: url.into(),
+                                    image: slint::Image::default(),
+                                    has_image: false,
                                     is_system: false,
                                     is_own: false,
                                 },
@@ -2627,6 +3197,8 @@ fn run() -> Result<()> {
                                     },
                                     text: display_text.into(),
                                     link_url: url.into(),
+                                    image: slint::Image::default(),
+                                    has_image: false,
                                     is_system: false,
                                     is_own: false,
                                 },
@@ -2683,6 +3255,8 @@ fn run() -> Result<()> {
                         total_bytes,
                         auto_accepted,
                     } => {
+                        let is_inline_img =
+                            auto_accepted && file_count == 1 && is_image_file_ext(&summary_name);
                         upsert_transfer(
                             &ui,
                             TransferItem {
@@ -2703,8 +3277,10 @@ fn run() -> Result<()> {
                                 is_active: auto_accepted,
                             },
                         );
-                        ui.set_details_tab(1);
-                        ui.set_show_details_panel(true);
+                        if !is_inline_img {
+                            ui.set_details_tab(1);
+                            ui.set_show_details_panel(true);
+                        }
                     }
                     NetEvent::FileTransferProgress {
                         transfer_id,
@@ -2735,16 +3311,21 @@ fn run() -> Result<()> {
                             },
                         );
                     }
+                    NetEvent::PeerAvatarUpdated { .. } => {}
                     NetEvent::FileTransferCompleted {
                         transfer_id,
+                        peer_id,
+                        from_nick,
+                        scope,
                         summary_name,
+                        saved_path,
                         outbound,
                     } => {
                         upsert_transfer(
                             &ui,
                             TransferItem {
                                 transfer_id: transfer_id as i32,
-                                title: summary_name.into(),
+                                title: summary_name.clone().into(),
                                 progress_percent: 100,
                                 status_text: if outbound {
                                     "Enviado (BLAKE3 OK)".into()
@@ -2756,6 +3337,69 @@ fn run() -> Result<()> {
                                 is_active: false,
                             },
                         );
+                        if !outbound {
+                            let short = peer_id.short_hex();
+                            let (tab_id, tab_title, tab_kind, is_ch) = match &scope {
+                                ChatScope::Channel(ch) => (
+                                    ch.clone(),
+                                    ch.clone(),
+                                    if ch == "#Main" { "main" } else { "channel" },
+                                    true,
+                                ),
+                                ChatScope::Private => {
+                                    (short.clone(), from_nick.clone(), "private", false)
+                                }
+                            };
+                            if is_ch {
+                                ensure_channel_listed(&ui, &tab_id);
+                            }
+                            ensure_chat_tab(&ui, &tab_id, &tab_title, tab_kind);
+                            let is_viewing = match &scope {
+                                ChatScope::Channel(ch) => {
+                                    ui.get_private_target_id().is_empty()
+                                        && ui.get_active_channel().as_str() == ch
+                                }
+                                ChatScope::Private => ui.get_private_target_id().as_str() == short,
+                            };
+
+                            if is_image_file_ext(&summary_name)
+                                && let Some(ref path) = saved_path
+                            {
+                                if is_viewing {
+                                    let show_ts = ui.get_settings().show_timestamps;
+                                    let ts_str = if show_ts {
+                                        format_hms_from_ms(now_unix_ms())
+                                    } else {
+                                        String::new()
+                                    };
+                                    let body = encode_image_body(path, "");
+                                    let item = build_chat_item(
+                                        0,
+                                        &from_nick,
+                                        ts_str,
+                                        &body,
+                                        false,
+                                        false,
+                                    );
+                                    push_chat_item(&ui, item);
+                                } else {
+                                    increment_tab_unread(&ui, &tab_id, tab_kind);
+                                }
+                            } else if let Some(ref path) = saved_path {
+                                if is_viewing {
+                                    system_chat(
+                                        &ui,
+                                        "Archivo",
+                                        format!(
+                                            "{from_nick} envió {summary_name} (guardado en {})",
+                                            path.display()
+                                        ),
+                                    );
+                                } else {
+                                    increment_tab_unread(&ui, &tab_id, tab_kind);
+                                }
+                            }
+                        }
                     }
                     NetEvent::FileTransferFailed {
                         transfer_id,

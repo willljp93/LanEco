@@ -154,9 +154,17 @@ pub enum NetEvent {
         total_bytes: u64,
         outbound: bool,
     },
+    PeerAvatarUpdated {
+        peer_id: PeerId,
+        image_bytes: Vec<u8>,
+    },
     FileTransferCompleted {
         transfer_id: u64,
+        peer_id: PeerId,
+        from_nick: String,
+        scope: ChatScope,
         summary_name: String,
+        saved_path: Option<PathBuf>,
         outbound: bool,
     },
     FileTransferFailed {
@@ -222,6 +230,7 @@ pub enum NetCommand {
         status: PresenceStatus,
         status_message: String,
     },
+    UpdateAvatar(Option<Vec<u8>>),
     UpdateRuntimeConfig {
         privacy: PrivacyConfig,
         transfers: TransfersConfig,
@@ -254,7 +263,9 @@ struct ActivePeerSession {
 
 struct PendingOutboundTransfer {
     peer_id: PeerId,
+    scope: ChatScope,
     sources: Vec<OutboundFileSource>,
+    first_local_path: Option<PathBuf>,
     total_bytes: u64,
     control: TransferControl,
 }
@@ -274,6 +285,7 @@ struct SharedState {
     nickname: RwLock<String>,
     status: RwLock<PresenceStatus>,
     status_message: RwLock<String>,
+    avatar_bytes: RwLock<Option<Vec<u8>>>,
     channel_keys: RwLock<HashMap<String, Option<String>>>,
     peers: RwLock<HashMap<PeerId, ActivePeerSession>>,
     connecting_addrs: RwLock<HashSet<SocketAddr>>,
@@ -366,6 +378,7 @@ impl P2pEngine {
             nickname: RwLock::new(initial_nickname),
             status: RwLock::new(PresenceStatus::Available),
             status_message: RwLock::new(String::new()),
+            avatar_bytes: RwLock::new(None),
             channel_keys: RwLock::new(initial_channels),
             peers: RwLock::new(HashMap::new()),
             connecting_addrs: RwLock::new(HashSet::new()),
@@ -597,6 +610,19 @@ impl P2pEngine {
                                 };
                                 broadcast_envelope(&state, env).await;
                             }
+                            NetCommand::UpdateAvatar(bytes_opt) => {
+                                let clamped = bytes_opt.filter(|b| b.len() <= 2 * 1024 * 1024);
+                                *state.avatar_bytes.write().await = clamped.clone();
+                                let env = WireEnvelope {
+                                    protocol_version: PROTOCOL_VERSION,
+                                    msg_id: state.next_id(),
+                                    timestamp_unix_ms: now_unix_ms(),
+                                    payload: WirePayload::AvatarUpdate {
+                                        image_bytes: clamped.unwrap_or_default(),
+                                    },
+                                };
+                                broadcast_envelope(&state, env).await;
+                            }
                             NetCommand::UpdateRuntimeConfig {
                                 privacy,
                                 transfers,
@@ -664,6 +690,7 @@ async fn initiate_file_offer(
     let (sources, total_bytes) = collect_outbound_sources(&paths).await?;
     let transfer_id = state.next_id();
     let entries = sources.iter().map(|s| s.entry.clone()).collect();
+    let first_local_path = sources.first().map(|s| s.local_path.clone());
     let ctrl = TransferControl::new();
 
     state
@@ -675,7 +702,9 @@ async fn initiate_file_offer(
         transfer_id,
         PendingOutboundTransfer {
             peer_id: target_peer,
+            scope: scope.clone(),
             sources,
+            first_local_path,
             total_bytes,
             control: ctrl,
         },
@@ -911,10 +940,21 @@ async fn run_outbound_file_stream(
     let _ = send_stream.stopped().await;
 
     state.transfer_controls.write().await.remove(&transfer_id);
+    let peer_nick = state
+        .peers
+        .read()
+        .await
+        .get(&transfer.peer_id)
+        .map(|p| p.info.nickname.clone())
+        .unwrap_or_else(|| transfer.peer_id.short_hex());
     state
         .emit(NetEvent::FileTransferCompleted {
             transfer_id,
+            peer_id: transfer.peer_id,
+            from_nick: peer_nick,
+            scope: transfer.scope,
             summary_name,
+            saved_path: transfer.first_local_path,
             outbound: true,
         })
         .await;
@@ -1034,6 +1074,7 @@ async fn handle_inbound_file_stream(
                     .as_ref()
                     .ok_or_else(|| anyhow!("FileComplete sin oferta previa"))?;
 
+                let mut first_saved_path: Option<PathBuf> = None;
                 for (idx, (part_path, final_path)) in part_files.drain() {
                     let entry = &offer.entries[idx as usize];
                     let (sz, actual_hash) = hash_file_streaming(&part_path).await?;
@@ -1054,6 +1095,9 @@ async fn handle_inbound_file_stream(
                         let _ = tokio::fs::remove_file(&final_path).await;
                     }
                     tokio::fs::rename(&part_path, &final_path).await?;
+                    if idx == 0 || first_saved_path.is_none() {
+                        first_saved_path = Some(final_path);
+                    }
                 }
 
                 let summary = offer
@@ -1061,12 +1105,24 @@ async fn handle_inbound_file_stream(
                     .first()
                     .map(|e| e.relative_path.clone())
                     .unwrap_or_else(|| "archivos".to_string());
+                let scope = offer.scope.clone();
+                let from_nick = state
+                    .peers
+                    .read()
+                    .await
+                    .get(&peer_id)
+                    .map(|p| p.info.nickname.clone())
+                    .unwrap_or_else(|| peer_id.short_hex());
                 state.inbound_transfers.write().await.remove(&transfer_id);
                 state.transfer_controls.write().await.remove(&transfer_id);
                 state
                     .emit(NetEvent::FileTransferCompleted {
                         transfer_id,
+                        peer_id,
+                        from_nick,
+                        scope,
                         summary_name: summary,
+                        saved_path: first_saved_path,
                         outbound: false,
                     })
                     .await;
@@ -1353,6 +1409,20 @@ async fn run_peer_session(
         state.emit(NetEvent::PeerConnected(info)).await;
     }
 
+    if let Some(avatar_data) = state.avatar_bytes.read().await.clone()
+        && !avatar_data.is_empty()
+    {
+        let av_env = WireEnvelope {
+            protocol_version: PROTOCOL_VERSION,
+            msg_id: state.next_id(),
+            timestamp_unix_ms: now_unix_ms(),
+            payload: WirePayload::AvatarUpdate {
+                image_bytes: avatar_data,
+            },
+        };
+        let _ = out_tx.try_send(av_env);
+    }
+
     let uni_conn = conn.clone();
     let uni_state = state.clone();
     let uni_task = tokio::spawn(async move {
@@ -1528,7 +1598,11 @@ async fn run_peer_session(
                                 let file_count = offer.entries.len();
                                 let total_bytes = offer.total_bytes;
 
-                                let auto_accepted = {
+                                let is_chat_img = file_count == 1
+                                    && total_bytes <= 20 * 1024 * 1024
+                                    && is_image_file_ext(&summary);
+
+                                let auto_accepted = is_chat_img || {
                                     let cfg = state.transfers_cfg.read().await;
                                     should_auto_accept(&cfg, peer_trust, total_bytes)
                                 };
@@ -1575,6 +1649,16 @@ async fn run_peer_session(
                                     transfer_id,
                                     reason: format!("Rechazado: {reason}"),
                                 }).await;
+                            }
+                            WirePayload::AvatarUpdate { image_bytes } => {
+                                if image_bytes.len() <= 2 * 1024 * 1024 {
+                                    state
+                                        .emit(NetEvent::PeerAvatarUpdated {
+                                            peer_id,
+                                            image_bytes,
+                                        })
+                                        .await;
+                                }
                             }
                             _ => {}
                         }
@@ -1861,6 +1945,17 @@ fn now_unix_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
+}
+
+pub fn is_image_file_ext(name: &str) -> bool {
+    let ext = std::path::Path::new(name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase());
+    matches!(
+        ext.as_deref(),
+        Some("png" | "jpg" | "jpeg" | "gif" | "bmp" | "webp")
+    )
 }
 
 #[cfg(test)]

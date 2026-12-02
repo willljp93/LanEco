@@ -1,3 +1,4 @@
+use crate::core::protocol::PresenceStatus;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -18,6 +19,9 @@ pub struct AppConfig {
 #[serde(default)]
 pub struct GeneralConfig {
     pub nickname: String,
+    pub status: PresenceStatus,
+    pub status_message: String,
+    pub avatar_path: Option<PathBuf>,
     pub launch_on_windows_startup: bool,
     pub start_minimized: bool,
     pub close_to_tray: bool,
@@ -30,6 +34,9 @@ impl Default for GeneralConfig {
     fn default() -> Self {
         Self {
             nickname: crate::platform::windows::default_windows_nickname(),
+            status: PresenceStatus::Available,
+            status_message: String::new(),
+            avatar_path: None,
             launch_on_windows_startup: false,
             start_minimized: false,
             close_to_tray: true,

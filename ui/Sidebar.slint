@@ -6,6 +6,8 @@ export component Sidebar inherits Rectangle {
     in property <string> nickname: "Usuario";
     in-out property <int> status-index: 0;
     in-out property <string> status-message: "";
+    in property <image> avatar-image;
+    in property <bool> has-avatar: false;
     in property <[string]> channels: ["#Main"];
     in property <string> active-channel: "#Main";
     in property <string> private-target-id: "";
@@ -14,6 +16,7 @@ export component Sidebar inherits Rectangle {
     in property <string> selected-peer-id: "";
 
     callback status-changed(int, string);
+    callback select-avatar-clicked();
     callback channel-selected(string);
     callback open-join-channel();
     callback exit-private-clicked();
@@ -76,19 +79,33 @@ export component Sidebar inherits Rectangle {
                     HorizontalLayout {
                         spacing: 8px;
 
-                        // Avatar + indicador de estado propio
+                        // Avatar seleccionable + indicador de estado propio
                         VerticalLayout {
                             alignment: center;
                             Rectangle {
-                                width: 34px;
-                                height: 34px;
+                                width: 36px;
+                                height: 36px;
+
+                                avatar-touch := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.select-avatar-clicked(); }
+                                }
 
                                 Rectangle {
-                                    width: 34px;
-                                    height: 34px;
-                                    border-radius: 17px;
+                                    width: 36px;
+                                    height: 36px;
+                                    border-radius: 18px;
+                                    clip: true;
                                     background: Theme.accent;
-                                    FluentIcon {
+
+                                    if root.has-avatar: Image {
+                                        source: root.avatar-image;
+                                        width: 100%;
+                                        height: 100%;
+                                        image-fit: cover;
+                                    }
+
+                                    if !root.has-avatar: FluentIcon {
                                         x: (parent.width - self.width) / 2;
                                         y: (parent.height - self.height) / 2;
                                         width: 16px;
@@ -96,11 +113,25 @@ export component Sidebar inherits Rectangle {
                                         icon-name: "user";
                                         icon-color: Theme.accent-fg;
                                     }
+
+                                    if avatar-touch.has-hover: Rectangle {
+                                        width: 100%;
+                                        height: 100%;
+                                        background: #000000.transparentize(0.45);
+                                        FluentIcon {
+                                            x: (parent.width - self.width) / 2;
+                                            y: (parent.height - self.height) / 2;
+                                            width: 14px;
+                                            height: 14px;
+                                            icon-name: "camera";
+                                            icon-color: #FFFFFF;
+                                        }
+                                    }
                                 }
 
                                 Rectangle {
-                                    x: 22px;
-                                    y: 22px;
+                                    x: 24px;
+                                    y: 24px;
                                     width: 12px;
                                     height: 12px;
                                     border-radius: 6px;
@@ -111,14 +142,6 @@ export component Sidebar inherits Rectangle {
                                         root.status-index == 1 ? Theme.status-away :
                                         root.status-index == 2 ? Theme.status-dnd :
                                         Theme.status-offline;
-                                }
-
-                                TouchArea {
-                                    mouse-cursor: pointer;
-                                    clicked => {
-                                        root.status-index = Math.mod(root.status-index + 1, 4);
-                                        root.status-changed(root.status-index, root.status-message);
-                                    }
                                 }
                             }
                         }
@@ -144,14 +167,32 @@ export component Sidebar inherits Rectangle {
                         }
                     }
 
-                    LineEdit {
-                        height: 26px;
-                        font-size: 11px;
-                        placeholder-text: "Estado rápido...";
-                        text <=> root.status-message;
-                        accepted(val) => {
-                            root.status-message = val;
-                            root.status-changed(root.status-index, val);
+                    HorizontalLayout {
+                        spacing: 4px;
+                        LineEdit {
+                            horizontal-stretch: 1;
+                            height: 26px;
+                            font-size: 11px;
+                            placeholder-text: "Estado rápido...";
+                            text <=> root.status-message;
+                            accepted(val) => {
+                                root.status-message = val;
+                                root.status-changed(root.status-index, val);
+                            }
+                            changed has-focus => {
+                                if (!self.has-focus) {
+                                    root.status-changed(root.status-index, root.status-message);
+                                }
+                            }
+                        }
+                        IconButton {
+                            width: 26px;
+                            height: 26px;
+                            icon-size: 14px;
+                            icon-name: "check";
+                            clicked => {
+                                root.status-changed(root.status-index, root.status-message);
+                            }
                         }
                     }
                 }

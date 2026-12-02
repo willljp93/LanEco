@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   Ban,
   Bell,
+  Camera,
   Check,
   Copy,
   FileText,
@@ -53,6 +54,7 @@ interface ChatMessageItem {
   timestamp: string;
   text: string;
   linkUrl?: string;
+  imageUrl?: string;
   isSystem: boolean;
   isOwn: boolean;
 }
@@ -324,63 +326,81 @@ export default function App() {
     return () => mq.removeEventListener('change', handler);
   }, []);
 
-  const [settings, setSettings] = useState<SettingsState>({
-    nickname: 'Nodo2',
-    statusMessage: 'Listo en LAN',
-    avatarUrl: '',
-    languageIndex: 0,
-    launchStartup: false,
-    startMinimized: false,
-    closeToTray: true,
-    checkFirewall: true,
-    globalHotkey: 'Ctrl+Alt+L',
-    quicPort: '45556',
-    discoveryPort: '45554',
-    enableMdns: true,
-    enableMulticast: true,
-    multicastGroup: '239.255.45.55',
-    enableBroadcast: true,
-    preferredNic: '',
-    staticPeersCsv: '',
-    peerTimeoutSecs: '45',
-    enableToast: true,
-    respectDnd: true,
-    allowMassPopups: true,
-    muteAll: false,
-    nudgeCooldownSecs: '15',
-    sndPublicEnabled: true,
-    sndPublicWav: '',
-    sndPrivateEnabled: true,
-    sndPrivateWav: '',
-    sndFileEnabled: true,
-    sndFileWav: '',
-    sndPresenceEnabled: true,
-    sndPresenceWav: '',
-    sndNudgeEnabled: true,
-    sndNudgeWav: '',
-    sndMassEnabled: true,
-    sndMassWav: '',
-    saveHistory: true,
-    ephemeralMode: false,
-    sendTyping: true,
-    autoAwayMinutes: '10',
-    downloadDir: 'C:\\Users\\Usuario\\Downloads\\LanEco',
-    acceptPolicyIndex: 0,
-    autoAcceptMaxMb: '25',
-    bwLimitKbps: '',
-    conflictPolicyIndex: 0,
-    themeIndex: 2, // Oscuro por defecto para coincidir con Windows Dark
-    fontSize: '14',
-    showTimestamps: true,
-    layoutIndex: 1,
+  const [settings, setSettings] = useState<SettingsState>(() => {
+    let savedAvatar = '';
+    let savedStatusMsg = 'Listo en LAN';
+    try {
+      savedAvatar = localStorage.getItem('laneco_avatar_url') || '';
+      const storedStatus = localStorage.getItem('laneco_status_message');
+      if (storedStatus !== null) savedStatusMsg = storedStatus;
+    } catch {
+      // ignore storage access errors
+    }
+    return {
+      nickname: 'Nodo2',
+      statusMessage: savedStatusMsg,
+      avatarUrl: savedAvatar,
+      languageIndex: 0,
+      launchStartup: false,
+      startMinimized: false,
+      closeToTray: true,
+      checkFirewall: true,
+      globalHotkey: 'Ctrl+Alt+L',
+      quicPort: '45556',
+      discoveryPort: '45554',
+      enableMdns: true,
+      enableMulticast: true,
+      multicastGroup: '239.255.45.55',
+      enableBroadcast: true,
+      preferredNic: '',
+      staticPeersCsv: '',
+      peerTimeoutSecs: '45',
+      enableToast: true,
+      respectDnd: true,
+      allowMassPopups: true,
+      muteAll: false,
+      nudgeCooldownSecs: '15',
+      sndPublicEnabled: true,
+      sndPublicWav: '',
+      sndPrivateEnabled: true,
+      sndPrivateWav: '',
+      sndFileEnabled: true,
+      sndFileWav: '',
+      sndPresenceEnabled: true,
+      sndPresenceWav: '',
+      sndNudgeEnabled: true,
+      sndNudgeWav: '',
+      sndMassEnabled: true,
+      sndMassWav: '',
+      saveHistory: true,
+      ephemeralMode: false,
+      sendTyping: true,
+      autoAwayMinutes: '10',
+      downloadDir: 'C:\\Users\\Usuario\\Downloads\\LanEco',
+      acceptPolicyIndex: 0,
+      autoAcceptMaxMb: '25',
+      bwLimitKbps: '',
+      conflictPolicyIndex: 0,
+      themeIndex: 2, // Oscuro por defecto para coincidir con Windows Dark
+      fontSize: '14',
+      showTimestamps: true,
+      layoutIndex: 1,
+    };
   });
 
   const [draftSettings, setDraftSettings] = useState<SettingsState>(settings);
   const [showSettings, setShowSettings] = useState(false);
   const [settingsTab, setSettingsTab] = useState(0);
 
-  const [statusIndex, setStatusIndex] = useState(0);
-  const [statusMessage, setStatusMessage] = useState('Listo en LAN');
+  const [statusIndex, setStatusIndex] = useState<number>(() => {
+    try {
+      const idx = Number(localStorage.getItem('laneco_status_index'));
+      return Number.isFinite(idx) && idx >= 0 && idx < 4 ? idx : 0;
+    } catch {
+      return 0;
+    }
+  });
+  const [statusMessage, setStatusMessage] = useState<string>(settings.statusMessage);
   const [channels, setChannels] = useState<string[]>(['#Main', '#equipo']);
   const [chatTabs, setChatTabs] = useState<ChatTabItem[]>([
     { id: '#Main', title: '#Main', kind: 'main', unread: 0, closable: false },
@@ -421,6 +441,7 @@ export default function App() {
   const chatBottomRef = useRef<HTMLDivElement>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const chatImageInputRef = useRef<HTMLInputElement>(null);
 
   const isDark =
     settings.themeIndex === 2 ? true : settings.themeIndex === 1 ? false : osDark;
@@ -552,21 +573,77 @@ export default function App() {
 
   const pushMessage = (
     text: string,
-    opts?: { isSystem?: boolean; isOwn?: boolean; sender?: string; channel?: string; privatePeerId?: string },
+    opts?: {
+      isSystem?: boolean;
+      isOwn?: boolean;
+      sender?: string;
+      channel?: string;
+      privatePeerId?: string;
+      imageUrl?: string;
+    },
   ) => {
     setMessages((prev) => [
       ...prev,
       {
-        msgId: opts?.isSystem ? 0 : Date.now(),
+        msgId: opts?.isSystem ? 0 : Date.now() + Math.floor(Math.random() * 1000),
         channel: opts?.channel ?? activeChannel,
         privatePeerId: opts?.privatePeerId ?? (privateTargetId || undefined),
         sender: opts?.sender ?? (opts?.isSystem ? 'Sistema' : settings.nickname),
         timestamp: settings.showTimestamps ? nowTime() : '',
         text,
+        imageUrl: opts?.imageUrl,
         isSystem: Boolean(opts?.isSystem),
         isOwn: opts?.isOwn ?? !opts?.isSystem,
       },
     ]);
+  };
+
+  const persistStatus = (nextIdx: number, nextMsg: string, announce = false) => {
+    setStatusIndex(nextIdx);
+    setStatusMessage(nextMsg);
+    setSettings((prev) => ({ ...prev, statusMessage: nextMsg }));
+    setDraftSettings((prev) => ({ ...prev, statusMessage: nextMsg }));
+    try {
+      localStorage.setItem('laneco_status_index', String(nextIdx));
+      localStorage.setItem('laneco_status_message', nextMsg);
+    } catch {
+      // ignore storage access errors
+    }
+    if (announce) {
+      showNotice('Estado rápido guardado.');
+    }
+  };
+
+  const handleAvatarFileSelected = (file: File) => {
+    if (file.size > 2 * 1024 * 1024) {
+      showNotice('La foto de perfil debe pesar máximo 2 MB.');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = typeof reader.result === 'string' ? reader.result : '';
+      if (!dataUrl) return;
+      setSettings((prev) => ({ ...prev, avatarUrl: dataUrl }));
+      setDraftSettings((prev) => ({ ...prev, avatarUrl: dataUrl }));
+      try {
+        localStorage.setItem('laneco_avatar_url', dataUrl);
+      } catch {
+        // ignore quota exceeded
+      }
+      showNotice('Foto de perfil guardada.');
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleClearAvatar = () => {
+    setSettings((prev) => ({ ...prev, avatarUrl: '' }));
+    setDraftSettings((prev) => ({ ...prev, avatarUrl: '' }));
+    try {
+      localStorage.removeItem('laneco_avatar_url');
+    } catch {
+      // ignore
+    }
+    showNotice('Foto de perfil eliminada.');
   };
 
   const handleSendInput = (raw: string) => {
@@ -741,15 +818,17 @@ export default function App() {
   };
 
   const simulateSendFile = (label: string) => {
-    const target = privateTargetId || selectedPeerId;
-    const peer = peers.find((p) => p.peerId === target);
-    const id = Date.now();
+    const peer = privateTargetId
+      ? peers.find((p) => p.peerId === privateTargetId)
+      : null;
+    const scopeLabel = peer ? peer.nickname : `${activeChannel} (todos los conectados)`;
+    const id = Date.now() + Math.floor(Math.random() * 1000);
     setTransfers((prev) => [
       {
         transferId: id,
         title: label,
-        progressPercent: 8,
-        statusText: `Enviando a ${peer?.nickname ?? 'par'} · QUIC`,
+        progressPercent: 18,
+        statusText: `Enviando a ${scopeLabel} · QUIC`,
         pendingDecision: false,
         isPaused: false,
         isActive: true,
@@ -758,7 +837,36 @@ export default function App() {
     ]);
     setDetailsTab(1);
     setShowDetailsPanel(true);
-    pushMessage(`Enviando "${label}" a ${peer?.nickname ?? 'par'}...`, { isSystem: true });
+    pushMessage(`Enviando "${label}" a ${scopeLabel}...`, { isSystem: true });
+  };
+
+  const handleSendChatImages = (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    const targetPeer = privateTargetId
+      ? peers.find((p) => p.peerId === privateTargetId)
+      : null;
+    const scopeLabel = targetPeer ? targetPeer.nickname : `${activeChannel} (todos los conectados)`;
+    Array.from(files).forEach((file, idx) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const dataUrl = typeof reader.result === 'string' ? reader.result : '';
+        if (!dataUrl) return;
+        pushMessage('', { isOwn: true, imageUrl: dataUrl });
+        setTransfers((prev) => [
+          {
+            transferId: Date.now() + idx + Math.floor(Math.random() * 1000),
+            title: file.name,
+            progressPercent: 100,
+            statusText: `Imagen enviada a ${scopeLabel} (BLAKE3 OK)`,
+            pendingDecision: false,
+            isPaused: false,
+            isActive: false,
+          },
+          ...prev,
+        ]);
+      };
+      reader.readAsDataURL(file);
+    });
   };
 
   const trustedSummary = useMemo(() => {
@@ -908,23 +1016,26 @@ export default function App() {
                     <button
                       type="button"
                       onClick={() => fileInputRef.current?.click()}
-                      className="relative w-9 h-9 rounded-full flex items-center justify-center cursor-pointer overflow-hidden shadow-sm"
+                      className="group relative w-9 h-9 rounded-full flex items-center justify-center cursor-pointer overflow-hidden shadow-sm"
                       style={{ background: palette.accent, color: palette.accentFg }}
-                      title="Clic para seleccionar imagen de perfil"
+                      title="Clic para cambiar foto de perfil"
                     >
                       {settings.avatarUrl ? (
                         <img src={settings.avatarUrl} alt="Avatar" className="w-full h-full object-cover" />
                       ) : (
                         <User className="w-4.5 h-4.5" />
                       )}
-                      <span
-                        className="absolute bottom-0 right-0 w-3 h-3 rounded-full"
-                        style={{
-                          background: statusColor(STATUS_LABELS[statusIndex]),
-                          border: `2px solid ${palette.bgSurface}`,
-                        }}
-                      />
+                      <span className="absolute inset-0 bg-black/45 opacity-0 group-hover:opacity-100 flex items-center justify-center transition">
+                        <Camera className="w-3.5 h-3.5 text-white" />
+                      </span>
                     </button>
+                    <span
+                      className="pointer-events-none absolute bottom-0 right-0 w-3 h-3 rounded-full"
+                      style={{
+                        background: statusColor(STATUS_LABELS[statusIndex]),
+                        border: `2px solid ${palette.bgSurface}`,
+                      }}
+                    />
                     <input
                       type="file"
                       ref={fileInputRef}
@@ -932,10 +1043,8 @@ export default function App() {
                       accept="image/*"
                       onChange={(e) => {
                         const file = e.target.files?.[0];
-                        if (file) {
-                          const url = URL.createObjectURL(file);
-                          setSettings(prev => ({ ...prev, avatarUrl: url }));
-                        }
+                        if (file) handleAvatarFileSelected(file);
+                        e.currentTarget.value = '';
                       }}
                     />
                   </div>
@@ -949,7 +1058,7 @@ export default function App() {
                     </div>
                     <select
                       value={statusIndex}
-                      onChange={(e) => setStatusIndex(Number(e.target.value))}
+                      onChange={(e) => persistStatus(Number(e.target.value), statusMessage)}
                       className="h-6.5 px-1.5 rounded text-xs outline-none cursor-pointer"
                       style={{
                         background: palette.bgControl,
@@ -966,24 +1075,40 @@ export default function App() {
                   </div>
                 </div>
 
-                <input
-                  type="text"
-                  value={statusMessage}
-                  onChange={(e) => setStatusMessage(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.currentTarget.blur();
-                      setSettings(prev => ({ ...prev, statusMessage: statusMessage }));
-                    }
-                  }}
-                  placeholder="Estado rápido..."
-                  className="h-7 px-2 rounded text-xs outline-none"
-                  style={{
-                    background: palette.bgInput,
-                    color: palette.textPrimary,
-                    border: `1px solid ${palette.borderSubtle}`,
-                  }}
-                />
+                <div className="flex items-center gap-1">
+                  <input
+                    type="text"
+                    value={statusMessage}
+                    onChange={(e) => setStatusMessage(e.target.value)}
+                    onBlur={() => persistStatus(statusIndex, statusMessage)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.currentTarget.blur();
+                        persistStatus(statusIndex, statusMessage, true);
+                      }
+                    }}
+                    placeholder="Estado rápido..."
+                    className="flex-1 min-w-0 h-7 px-2 rounded text-xs outline-none"
+                    style={{
+                      background: palette.bgInput,
+                      color: palette.textPrimary,
+                      border: `1px solid ${palette.borderSubtle}`,
+                    }}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => persistStatus(statusIndex, statusMessage, true)}
+                    className="w-7 h-7 rounded flex items-center justify-center cursor-pointer shrink-0 transition"
+                    style={{
+                      background: palette.bgControl,
+                      color: palette.accent,
+                      border: `1px solid ${palette.borderSubtle}`,
+                    }}
+                    title="Guardar estado rápido"
+                  >
+                    <Check className="w-3.5 h-3.5" />
+                  </button>
+                </div>
               </div>
 
               {/* Canales */}
@@ -1712,17 +1837,39 @@ export default function App() {
                           )}
                         </div>
 
-                        <div
-                          className="whitespace-pre-wrap break-words leading-snug"
-                          style={{
-                            fontSize: `${fontPx}px`,
-                            color: palette.textPrimary,
-                          }}
-                        >
-                          {msg.text}
-                        </div>
+                        {msg.imageUrl && (
+                          <div
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              showNotice('Imagen adjunta en la conversación.');
+                            }}
+                            className="mt-1 rounded-md overflow-hidden border max-w-[300px]"
+                            style={{
+                              background: palette.bgBase,
+                              borderColor: palette.borderSubtle,
+                            }}
+                          >
+                            <img
+                              src={msg.imageUrl}
+                              alt="Imagen enviada"
+                              className="max-h-[200px] w-auto object-contain block"
+                            />
+                          </div>
+                        )}
 
-                        {msg.linkUrl && (
+                        {msg.text && (
+                          <div
+                            className="whitespace-pre-wrap break-words leading-snug"
+                            style={{
+                              fontSize: `${fontPx}px`,
+                              color: palette.textPrimary,
+                            }}
+                          >
+                            {msg.text}
+                          </div>
+                        )}
+
+                        {msg.linkUrl && !msg.imageUrl && (
                           <div className="mt-1.5 inline-flex">
                             <span
                               onClick={(e) => {
@@ -1791,29 +1938,53 @@ export default function App() {
               </div>
             )}
 
+            <input
+              type="file"
+              ref={chatImageInputRef}
+              className="hidden"
+              accept="image/*"
+              multiple
+              onChange={(e) => {
+                handleSendChatImages(e.target.files);
+                e.currentTarget.value = '';
+              }}
+            />
+
             {/* Popover Adjuntos */}
             {showAttachMenu && (
               <div className="px-4 pb-1.5">
                 <div
-                  className="w-64 p-1.5 rounded-lg flex flex-col gap-0.5 shadow-lg"
+                  className="w-68 p-1.5 rounded-lg flex flex-col gap-0.5 shadow-lg"
                   style={{
                     background: palette.bgSurface,
                     border: `1px solid ${palette.borderStrong}`,
                   }}
                 >
-                  {!privateTargetId && !selectedPeerId && (
-                    <div className="px-2 py-1 text-[11px]" style={{ color: palette.textMuted }}>
-                      Selecciona un usuario en la lista para enviar archivos.
-                    </div>
-                  )}
+                  <div className="px-2 py-1 text-[11px]" style={{ color: palette.textMuted }}>
+                    {privateTargetId
+                      ? `Destino: Privado · ${privateTargetNick}`
+                      : `Destino: ${activeChannel} (todos los conectados)`}
+                  </div>
+                  <div className="h-[1px] my-0.5" style={{ background: palette.borderSubtle }} />
                   <button
                     type="button"
-                    disabled={!privateTargetId && !selectedPeerId}
+                    onClick={() => {
+                      setShowAttachMenu(false);
+                      chatImageInputRef.current?.click();
+                    }}
+                    className="h-8 px-2 rounded flex items-center gap-2 text-xs font-semibold text-left cursor-pointer"
+                    style={{ color: palette.textPrimary }}
+                  >
+                    <ImageIcon className="w-3.5 h-3.5" style={{ color: palette.accent }} />
+                    <span>Enviar imagen al chat...</span>
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => {
                       setShowAttachMenu(false);
                       simulateSendFile('Reporte_Red_LAN.pdf');
                     }}
-                    className="h-8 px-2 rounded flex items-center gap-2 text-xs text-left cursor-pointer disabled:opacity-45"
+                    className="h-8 px-2 rounded flex items-center gap-2 text-xs text-left cursor-pointer"
                     style={{ color: palette.textPrimary }}
                   >
                     <FileText className="w-3.5 h-3.5" />
@@ -1821,12 +1992,11 @@ export default function App() {
                   </button>
                   <button
                     type="button"
-                    disabled={!privateTargetId && !selectedPeerId}
                     onClick={() => {
                       setShowAttachMenu(false);
                       simulateSendFile('Carpeta_Compartida.zip');
                     }}
-                    className="h-8 px-2 rounded flex items-center gap-2 text-xs text-left cursor-pointer disabled:opacity-45"
+                    className="h-8 px-2 rounded flex items-center gap-2 text-xs text-left cursor-pointer"
                     style={{ color: palette.textPrimary }}
                   >
                     <Folder className="w-3.5 h-3.5" />
@@ -1834,15 +2004,14 @@ export default function App() {
                   </button>
                   <button
                     type="button"
-                    disabled={!privateTargetId && !selectedPeerId}
                     onClick={() => {
                       setShowAttachMenu(false);
                       simulateSendFile('Captura_Pantalla.bmp');
                     }}
-                    className="h-8 px-2 rounded flex items-center gap-2 text-xs text-left cursor-pointer disabled:opacity-45"
+                    className="h-8 px-2 rounded flex items-center gap-2 text-xs text-left cursor-pointer"
                     style={{ color: palette.textPrimary }}
                   >
-                    <ImageIcon className="w-3.5 h-3.5" />
+                    <Camera className="w-3.5 h-3.5" />
                     <span>Pegar captura (Portapapeles)</span>
                   </button>
                 </div>
@@ -2247,6 +2416,31 @@ export default function App() {
                 </div>
               ) : (
                 <div className="flex-1 min-h-0 overflow-y-auto flex flex-col gap-2">
+                  {transfers.length > 0 && (
+                    <div className="flex items-center justify-between gap-2">
+                      <span
+                        className="text-[11px] font-semibold"
+                        style={{ color: palette.textMuted }}
+                      >
+                        Recibidos y enviados ({transfers.length})
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setTransfers((prev) => prev.filter((x) => x.isActive));
+                          showNotice('Transferencias finalizadas limpiadas.');
+                        }}
+                        className="h-7 px-2.5 rounded text-xs font-medium cursor-pointer"
+                        style={{
+                          background: palette.bgControl,
+                          color: palette.textPrimary,
+                          border: `1px solid ${palette.borderSubtle}`,
+                        }}
+                      >
+                        Limpiar
+                      </button>
+                    </div>
+                  )}
                   {transfers.length === 0 ? (
                     <div
                       className="p-4 rounded-lg text-center flex flex-col items-center gap-2"
@@ -2260,7 +2454,7 @@ export default function App() {
                         Sin transferencias
                       </div>
                       <div className="text-xs" style={{ color: palette.textSecondary }}>
-                        Arrastra archivos sobre la ventana o usa el botón de clip en el chat para enviar archivos o carpetas.
+                        Arrastra archivos sobre la ventana o usa el botón de clip en el chat para enviar archivos, imágenes o carpetas.
                       </div>
                     </div>
                   ) : (
@@ -2300,6 +2494,21 @@ export default function App() {
                           >
                             {tr.progressPercent}%
                           </span>
+                          {!tr.isActive && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setTransfers((prev) =>
+                                  prev.filter((x) => x.transferId !== tr.transferId),
+                                )
+                              }
+                              className="w-6 h-6 rounded flex items-center justify-center cursor-pointer shrink-0"
+                              style={{ color: palette.textSecondary }}
+                              title="Quitar de la lista"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                         </div>
 
                         <div
@@ -2609,6 +2818,52 @@ export default function App() {
                         border: `1px solid ${palette.borderSubtle}`,
                       }}
                     />
+                  </SettingRow>
+                  <SettingRow
+                    label="Foto de perfil:"
+                    labelWidth={labelWidth}
+                    textColor={palette.textPrimary}
+                  >
+                    <div
+                      className="w-9.5 h-9.5 rounded-full flex items-center justify-center overflow-hidden shrink-0"
+                      style={{ background: palette.accent, color: palette.accentFg }}
+                    >
+                      {settings.avatarUrl ? (
+                        <img
+                          src={settings.avatarUrl}
+                          alt="Avatar"
+                          className="w-full h-full object-cover"
+                        />
+                      ) : (
+                        <User className="w-4.5 h-4.5" />
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => fileInputRef.current?.click()}
+                      className="h-8 px-3 rounded text-xs font-medium cursor-pointer"
+                      style={{
+                        background: palette.bgControl,
+                        color: palette.textPrimary,
+                        border: `1px solid ${palette.borderSubtle}`,
+                      }}
+                    >
+                      Cambiar foto...
+                    </button>
+                    {settings.avatarUrl && (
+                      <button
+                        type="button"
+                        onClick={handleClearAvatar}
+                        className="h-8 px-3 rounded text-xs font-medium cursor-pointer"
+                        style={{
+                          background: palette.bgControl,
+                          color: palette.textPrimary,
+                          border: `1px solid ${palette.borderSubtle}`,
+                        }}
+                      >
+                        Quitar
+                      </button>
+                    )}
                   </SettingRow>
                   <SettingRow
                     label="Idioma / Language:"

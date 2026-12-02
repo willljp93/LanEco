@@ -47,11 +47,19 @@ export component UserListItem inherits Rectangle {
                     width: 34px;
                     height: 34px;
                     border-radius: 17px;
+                    clip: true;
                     background: root.is-dm-active ? Theme.accent : Theme.bg-surface;
                     border-width: 1px;
                     border-color: Theme.border-strong;
 
-                    FluentIcon {
+                    if root.peer.has-avatar: Image {
+                        source: root.peer.avatar;
+                        width: 100%;
+                        height: 100%;
+                        image-fit: cover;
+                    }
+
+                    if !root.peer.has-avatar: FluentIcon {
                         x: (parent.width - self.width) / 2;
                         y: (parent.height - self.height) / 2;
                         width: 18px;

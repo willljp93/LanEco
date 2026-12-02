@@ -22,6 +22,8 @@ export component TransferPanel inherits Rectangle {
     callback transfer-reject(int);
     callback transfer-toggle-pause(int);
     callback transfer-cancel(int);
+    callback clear-transfers-clicked();
+    callback remove-transfer-clicked(int);
 
     in property <length> panel-width: 296px;
 
@@ -176,18 +178,31 @@ export component TransferPanel inherits Rectangle {
                                     Rectangle {
                                         width: 44px;
                                         height: 44px;
-                                        border-radius: 22px;
-                                        background: Theme.bg-selected;
-                                        border-width: 1px;
-                                        border-color: Theme.border-strong;
 
-                                        FluentIcon {
-                                            x: (parent.width - self.width) / 2;
-                                            y: (parent.height - self.height) / 2;
-                                            width: 22px;
-                                            height: 22px;
-                                            icon-name: "user";
-                                            icon-color: Theme.accent;
+                                        Rectangle {
+                                            width: 44px;
+                                            height: 44px;
+                                            border-radius: 22px;
+                                            clip: true;
+                                            background: Theme.bg-selected;
+                                            border-width: 1px;
+                                            border-color: Theme.border-strong;
+
+                                            if peer.has-avatar: Image {
+                                                source: peer.avatar;
+                                                width: 100%;
+                                                height: 100%;
+                                                image-fit: cover;
+                                            }
+
+                                            if !peer.has-avatar: FluentIcon {
+                                                x: (parent.width - self.width) / 2;
+                                                y: (parent.height - self.height) / 2;
+                                                width: 22px;
+                                                height: 22px;
+                                                icon-name: "user";
+                                                icon-color: Theme.accent;
+                                            }
                                         }
 
                                         Rectangle {
@@ -362,95 +377,126 @@ export component TransferPanel inherits Rectangle {
         }
 
         // Pestaña 1: Lista de Transferencias
-        if root.active-tab == 1: transfer-scroll := ScrollView {
+        if root.active-tab == 1: VerticalLayout {
             vertical-stretch: 1;
+            spacing: 8px;
 
-            VerticalLayout {
-                width: transfer-scroll.visible-width;
+            if root.transfers.length > 0: HorizontalLayout {
                 spacing: 8px;
-                alignment: start;
-
-                if root.transfers.length == 0: Rectangle {
-                    border-radius: Theme.radius-lg;
-                    background: Theme.bg-surface;
-                    border-width: 1px;
-                    border-color: Theme.border-subtle;
-
-                    VerticalLayout {
-                        padding: 18px;
-                        spacing: 8px;
-                        HorizontalLayout {
-                            alignment: center;
-                            FluentIcon {
-                                width: 28px;
-                                height: 28px;
-                                icon-name: "transfer";
-                                icon-color: Theme.text-muted;
-                            }
-                        }
-                        Text {
-                            text: "Sin transferencias";
-                            color: Theme.text-primary;
-                            font-size: 13px;
-                            font-weight: 600;
-                            horizontal-alignment: center;
-                        }
-                        Text {
-                            text: "Arrastra archivos sobre la ventana o usa el botón de clip en el chat para enviar archivos o carpetas.";
-                            color: Theme.text-secondary;
-                            font-size: 12px;
-                            wrap: word-wrap;
-                            horizontal-alignment: center;
-                        }
-                    }
+                Text {
+                    text: "Recibidos y enviados (" + root.transfers.length + ")";
+                    color: Theme.text-muted;
+                    font-size: 11px;
+                    font-weight: 600;
+                    horizontal-stretch: 1;
+                    vertical-alignment: center;
                 }
+                Button {
+                    text: "Limpiar";
+                    clicked => { root.clear-transfers-clicked(); }
+                }
+            }
 
-                for tr in root.transfers: Rectangle {
-                    border-radius: Theme.radius-lg;
-                    background: Theme.bg-surface;
-                    border-width: 1px;
-                    border-color: tr.pending-decision ? Theme.accent : Theme.border-subtle;
+            transfer-scroll := ScrollView {
+                vertical-stretch: 1;
 
-                    VerticalLayout {
-                        padding: 12px;
-                        spacing: 8px;
+                VerticalLayout {
+                    width: transfer-scroll.visible-width;
+                    spacing: 8px;
+                    alignment: start;
 
-                        HorizontalLayout {
+                    if root.transfers.length == 0: Rectangle {
+                        border-radius: Theme.radius-lg;
+                        background: Theme.bg-surface;
+                        border-width: 1px;
+                        border-color: Theme.border-subtle;
+
+                        VerticalLayout {
+                            padding: 18px;
                             spacing: 8px;
-                            VerticalLayout {
-                                alignment: start;
-                                padding-top: 2px;
+                            HorizontalLayout {
+                                alignment: center;
                                 FluentIcon {
-                                    width: 16px;
-                                    height: 16px;
-                                    icon-name: "file";
-                                    icon-color: Theme.accent;
-                                }
-                            }
-                            VerticalLayout {
-                                horizontal-stretch: 1;
-                                spacing: 2px;
-                                Text {
-                                    text: tr.title;
-                                    color: Theme.text-primary;
-                                    font-size: 13px;
-                                    font-weight: 600;
-                                    wrap: word-wrap;
-                                }
-                                Text {
-                                    text: tr.status-text;
-                                    color: Theme.text-secondary;
-                                    font-size: 11px;
-                                    wrap: word-wrap;
+                                    width: 28px;
+                                    height: 28px;
+                                    icon-name: "transfer";
+                                    icon-color: Theme.text-muted;
                                 }
                             }
                             Text {
-                                text: tr.progress-percent + "%";
+                                text: "Sin transferencias";
                                 color: Theme.text-primary;
+                                font-size: 13px;
+                                font-weight: 600;
+                                horizontal-alignment: center;
+                            }
+                            Text {
+                                text: "Arrastra archivos sobre la ventana o usa el botón de clip en el chat para enviar archivos, imágenes o carpetas.";
+                                color: Theme.text-secondary;
                                 font-size: 12px;
-                                font-weight: 700;
+                                wrap: word-wrap;
+                                horizontal-alignment: center;
                             }
                         }
+                    }
+
+                    for tr in root.transfers: Rectangle {
+                        border-radius: Theme.radius-lg;
+                        background: Theme.bg-surface;
+                        border-width: 1px;
+                        border-color: tr.pending-decision ? Theme.accent : Theme.border-subtle;
+
+                        VerticalLayout {
+                            padding: 12px;
+                            spacing: 8px;
+
+                            HorizontalLayout {
+                                spacing: 8px;
+                                VerticalLayout {
+                                    alignment: start;
+                                    padding-top: 2px;
+                                    FluentIcon {
+                                        width: 16px;
+                                        height: 16px;
+                                        icon-name: "file";
+                                        icon-color: Theme.accent;
+                                    }
+                                }
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    spacing: 2px;
+                                    Text {
+                                        text: tr.title;
+                                        color: Theme.text-primary;
+                                        font-size: 13px;
+                                        font-weight: 600;
+                                        wrap: word-wrap;
+                                    }
+                                    Text {
+                                        text: tr.status-text;
+                                        color: Theme.text-secondary;
+                                        font-size: 11px;
+                                        wrap: word-wrap;
+                                    }
+                                }
+                                Text {
+                                    text: tr.progress-percent + "%";
+                                    color: Theme.text-primary;
+                                    font-size: 12px;
+                                    font-weight: 700;
+                                    vertical-alignment: center;
+                                }
+                                if !tr.is-active: VerticalLayout {
+                                    alignment: center;
+                                    IconButton {
+                                        width: 24px;
+                                        height: 24px;
+                                        icon-size: 13px;
+                                        icon-name: "close";
+                                        clicked => { root.remove-transfer-clicked(tr.transfer-id); }
+                                    }
+                                }
+                            }
 
                         // Barra de progreso Fluent
                         Rectangle {
@@ -497,6 +543,7 @@ export component TransferPanel inherits Rectangle {
                     }
                 }
             }
+        }
         }
     }
 }
