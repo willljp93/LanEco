@@ -893,10 +893,14 @@ mod win32_impl {
     pub fn start_system_event_listener(_hotkey_spec: String, _tx: Sender<WinSystemEvent>) {}
     pub fn open_native_emoji_picker() {}
     pub fn start_voice_recording() -> Result<()> {
-        Err(anyhow::anyhow!("Grabación de voz solo disponible en Windows"))
+        Err(anyhow::anyhow!(
+            "Grabación de voz solo disponible en Windows"
+        ))
     }
     pub fn stop_and_save_voice_recording(_dest: &std::path::Path) -> Result<()> {
-        Err(anyhow::anyhow!("Grabación de voz solo disponible en Windows"))
+        Err(anyhow::anyhow!(
+            "Grabación de voz solo disponible en Windows"
+        ))
     }
     pub fn cancel_voice_recording() {}
 }

@@ -3215,7 +3215,9 @@ fn run() -> Result<()> {
                 return;
             }
 
-            let my_seq = playing_seq_arc.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
+            let my_seq = playing_seq_arc
+                .fetch_add(1, Ordering::SeqCst)
+                .wrapping_add(1);
             let ui_done = ui_weak.clone();
             let path_done = playing_path_arc.clone();
             let seq_done = playing_seq_arc.clone();
