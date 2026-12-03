@@ -15,12 +15,23 @@ export struct ChatMessageItem {
     msg-id: int,
     db-id: int,
     wire-id: string,
+    sender-id: string,
     sender: string,
     timestamp: string,
     text: string,
+    reply-sender: string,
+    reply-text: string,
     link-url: string,
     image: image,
     has-image: bool,
+    avatar: image,
+    has-avatar: bool,
+    has-audio: bool,
+    audio-duration: string,
+    audio-playing: bool,
+    has-folder: bool,
+    has-file: bool,
+    file-meta: string,
     is-system: bool,
     is-own: bool,
     is-edited: bool,
@@ -39,6 +50,8 @@ export struct TransferItem {
     title: string,
     progress-percent: int,
     status-text: string,
+    saved-path: string,
+    is-folder: bool,
     pending-decision: bool,
     is-paused: bool,
     is-active: bool,
@@ -58,7 +71,7 @@ export struct SettingsData {
     enable-multicast: bool,
     multicast-group: string,
     enable-broadcast: bool,
-    preferred-nic: string,
+    preferred-nic-index: int,
     static-peers-csv: string,
     peer-timeout-secs: string,
     enable-toast: bool,
@@ -149,6 +162,25 @@ export global Theme {
     out property <color> private-accent: #A855F7;
     out property <brush> private-tint: #A855F7.transparentize(0.85);
 
+    // Paletas WhatsApp y Telegram sincronizadas con modo Claro / Oscuro
+    out property <bool> is-dark: Palette.color-scheme == ColorScheme.dark;
+    out property <color> wa-chat-bg: root.is-dark ? #0B141A : #EFEAE2;
+    out property <color> wa-own-bg: root.is-dark ? #005C4B : #D9FDD3;
+    out property <color> wa-own-border: root.is-dark ? #027A66 : #B8E7B0;
+    out property <color> wa-peer-bg: root.is-dark ? #202C33 : #FFFFFF;
+    out property <color> wa-peer-border: root.is-dark ? #2A3942 : #E2E8F0;
+    out property <color> wa-quote-bg: root.is-dark ? #000000.transparentize(0.74) : #000000.transparentize(0.94);
+    out property <color> wa-accent: #00A884;
+    out property <color> wa-check: root.is-dark ? #53BDEB : #0284C7;
+
+    out property <color> tg-chat-bg: root.is-dark ? #0E1621 : #E7EBF0;
+    out property <color> tg-own-bg: root.is-dark ? #2B5278 : #EFFDDE;
+    out property <color> tg-own-border: root.is-dark ? #3A6A98 : #CBE9B4;
+    out property <color> tg-peer-bg: root.is-dark ? #182533 : #FFFFFF;
+    out property <color> tg-peer-border: root.is-dark ? #223244 : #DCE3EA;
+    out property <color> tg-quote-bg: root.is-dark ? #FFFFFF.transparentize(0.91) : #000000.transparentize(0.94);
+    out property <color> tg-accent: #3390EC;
+
     // Espaciados y radios estándar Fluent
     out property <length> radius-sm: 4px;
     out property <length> radius-md: 6px;
@@ -199,6 +231,13 @@ export component FluentIcon inherits Path {
         root.icon-name == "edit" ? "M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04c.39-.39.39-1.02 0-1.41l-2.34-2.34a.9959.9959 0 0 0-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z" :
         root.icon-name == "forward" ? "M12 8V4l8 8-8 8v-4H4V8z" :
         root.icon-name == "leave" ? "M10.09 15.59L11.5 17l5-5-5-5-1.41 1.41L12.67 11H3v2h9.67l-2.58 2.59zM19 3H5c-1.11 0-2 .9-2 2v4h2V5h14v14H5v-4H3v4c0 1.1.89 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2z" :
+        root.icon-name == "mic" ? "M12 14c1.66 0 3-1.34 3-3V5c0-1.66-1.34-3-3-3S9 3.34 9 5v6c0 1.66 1.34 3 3 3zm5.3-3c0 3-2.54 5.1-5.3 5.1S6.7 14 6.7 11H5c0 3.41 2.72 6.23 6 6.72V21h2v-3.28c3.28-.48 6-3.3 6-6.72h-1.7z" :
+        root.icon-name == "play" ? "M8 5v14l11-7z" :
+        root.icon-name == "stop" ? "M6 6h12v12H6z" :
+        root.icon-name == "chevron-down" ? "M7.41 8.59L12 13.17l4.59-4.58L18 10l-6 6-6-6 1.41-1.41z" :
+        root.icon-name == "folder-open" ? "M20 6h-8l-2-2H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2zm0 12H4V8h16v10z" :
+        root.icon-name == "check-double" ? "M18 7l-1.41-1.41-6.34 6.34 1.41 1.41L18 7zm4.24-1.41L11.66 16.17 7.48 12l-1.41 1.41L11.66 19l12-12-1.42-1.41zM.41 13.41L6 19l1.41-1.41L1.83 12 .41 13.41z" :
+        root.icon-name == "audio" ? "M12 3v10.55c-.59-.34-1.27-.55-2-.55-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4V7h4V3h-6z" :
         "M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-6h2v6zm0-8h-2V7h2v2z";
 }
 

@@ -24,6 +24,9 @@ export component TransferPanel inherits Rectangle {
     callback transfer-cancel(int);
     callback clear-transfers-clicked();
     callback remove-transfer-clicked(int);
+    callback open-transfer-path(string);
+    callback reveal-transfer-path(string);
+    callback transfer-context-requested(int, string, string, bool, bool);
 
     in property <length> panel-width: 296px;
 
@@ -90,15 +93,42 @@ export component TransferPanel inherits Rectangle {
 
                     Rectangle {
                         horizontal-stretch: 1;
+                        min-width: 0px;
                         border-radius: Theme.radius-sm;
                         background: root.active-tab == 1 ? Theme.bg-surface : transparent;
-                        Text {
-                            text: "Transferencias (" + root.transfers.length + ")";
-                            color: root.active-tab == 1 ? Theme.text-primary : Theme.text-secondary;
-                            font-size: 12px;
-                            font-weight: root.active-tab == 1 ? 600 : 500;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
+                        HorizontalLayout {
+                            padding-left: 6px;
+                            padding-right: 6px;
+                            spacing: 5px;
+                            alignment: center;
+                            Text {
+                                text: "Transferencias";
+                                color: root.active-tab == 1 ? Theme.text-primary : Theme.text-secondary;
+                                font-size: 12px;
+                                font-weight: root.active-tab == 1 ? 600 : 500;
+                                overflow: elide;
+                                min-width: 0px;
+                                vertical-alignment: center;
+                            }
+                            if root.transfers.length > 0: VerticalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    height: 16px;
+                                    border-radius: 8px;
+                                    background: root.active-tab == 1 ? Theme.accent : Theme.bg-selected;
+                                    HorizontalLayout {
+                                        padding-left: 5px;
+                                        padding-right: 5px;
+                                        Text {
+                                            text: "" + root.transfers.length;
+                                            color: root.active-tab == 1 ? Theme.accent-fg : Theme.accent;
+                                            font-size: 10px;
+                                            font-weight: 700;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+                            }
                         }
                         TouchArea {
                             mouse-cursor: pointer;
@@ -119,9 +149,12 @@ export component TransferPanel inherits Rectangle {
         // Pestaña 0: Detalles del usuario seleccionado + nodo local
         if root.active-tab == 0: detail-scroll := ScrollView {
             vertical-stretch: 1;
+            min-height: 0px;
 
             VerticalLayout {
-                width: detail-scroll.visible-width;
+                width: Math.max(120px, detail-scroll.visible-width - 4px);
+                padding-left: 2px;
+                padding-right: 2px;
                 spacing: 12px;
                 alignment: start;
 
@@ -381,19 +414,45 @@ export component TransferPanel inherits Rectangle {
         // Pestaña 1: Lista de Transferencias
         if root.active-tab == 1: VerticalLayout {
             vertical-stretch: 1;
+            min-height: 0px;
+            min-width: 0px;
             spacing: 8px;
 
             if root.transfers.length > 0: HorizontalLayout {
                 vertical-stretch: 0;
-                spacing: 8px;
+                min-width: 0px;
+                spacing: 6px;
                 Text {
-                    text: "Recibidos y enviados (" + root.transfers.length + ")";
+                    text: "Recibidos y enviados";
                     color: Theme.text-muted;
                     font-size: 11px;
                     font-weight: 600;
-                    horizontal-stretch: 1;
+                    overflow: elide;
+                    min-width: 0px;
                     vertical-alignment: center;
                 }
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        height: 16px;
+                        border-radius: 8px;
+                        background: Theme.bg-surface;
+                        border-width: 1px;
+                        border-color: Theme.border-subtle;
+                        HorizontalLayout {
+                            padding-left: 6px;
+                            padding-right: 6px;
+                            Text {
+                                text: "" + root.transfers.length;
+                                color: Theme.text-primary;
+                                font-size: 10px;
+                                font-weight: 700;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+                Rectangle { horizontal-stretch: 1; min-width: 0px; }
                 Button {
                     text: "Limpiar";
                     clicked => { root.clear-transfers-clicked(); }
@@ -402,13 +461,18 @@ export component TransferPanel inherits Rectangle {
 
             transfer-scroll := ScrollView {
                 vertical-stretch: 1;
+                min-height: 0px;
 
                 VerticalLayout {
-                    width: transfer-scroll.visible-width;
+                    width: Math.max(120px, transfer-scroll.visible-width - 4px);
+                    padding-left: 2px;
+                    padding-right: 2px;
                     spacing: 8px;
                     alignment: start;
 
                     if root.transfers.length == 0: Rectangle {
+                        width: 100%;
+                        clip: true;
                         border-radius: Theme.radius-lg;
                         background: Theme.bg-surface;
                         border-width: 1px;
@@ -434,7 +498,7 @@ export component TransferPanel inherits Rectangle {
                                 horizontal-alignment: center;
                             }
                             Text {
-                                text: "Arrastra archivos sobre la ventana o usa el botón de clip en el chat para enviar archivos, imágenes o carpetas.";
+                                text: "Arrastra archivos sobre la ventana o usa el botón de clip en el chat para enviar archivos, imágenes, audio o carpetas.";
                                 color: Theme.text-secondary;
                                 font-size: 12px;
                                 wrap: word-wrap;
@@ -444,44 +508,85 @@ export component TransferPanel inherits Rectangle {
                     }
 
                     for tr in root.transfers: Rectangle {
+                        width: 100%;
+                        clip: true;
                         border-radius: Theme.radius-lg;
-                        background: Theme.bg-surface;
+                        background: card-touch.has-hover && tr.saved-path != "" ? Theme.bg-hover : Theme.bg-surface;
                         border-width: 1px;
-                        border-color: tr.pending-decision ? Theme.accent : Theme.border-subtle;
+                        border-color: tr.pending-decision ? Theme.accent :
+                            card-touch.has-hover && tr.saved-path != "" ? Theme.border-strong : Theme.border-subtle;
+
+                        animate background, border-color { duration: 100ms; }
+
+                        card-touch := TouchArea {
+                            mouse-cursor: tr.saved-path != "" ? pointer : default;
+                            clicked => {
+                                if (!tr.pending-decision && tr.saved-path != "") {
+                                    root.open-transfer-path(tr.saved-path);
+                                }
+                            }
+                            pointer-event(event) => {
+                                if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
+                                    root.transfer-context-requested(
+                                        tr.transfer-id,
+                                        tr.title,
+                                        tr.saved-path,
+                                        tr.is-folder,
+                                        tr.is-active,
+                                    );
+                                }
+                            }
+                        }
 
                         VerticalLayout {
-                            padding: 12px;
+                            padding: 10px;
                             spacing: 8px;
+                            min-width: 0px;
 
                             HorizontalLayout {
                                 spacing: 8px;
+                                min-width: 0px;
+
                                 VerticalLayout {
-                                    alignment: start;
-                                    padding-top: 2px;
-                                    FluentIcon {
-                                        width: 16px;
-                                        height: 16px;
-                                        icon-name: "file";
-                                        icon-color: Theme.accent;
+                                    alignment: center;
+                                    Rectangle {
+                                        width: 30px;
+                                        height: 30px;
+                                        border-radius: Theme.radius-md;
+                                        background: tr.is-folder ? Theme.channel-tint : Theme.info-bg;
+                                        FluentIcon {
+                                            x: (parent.width - self.width) / 2;
+                                            y: (parent.height - self.height) / 2;
+                                            width: 16px;
+                                            height: 16px;
+                                            icon-name: tr.is-folder ? "folder" : "file";
+                                            icon-color: tr.is-folder ? Theme.channel-accent : Theme.accent;
+                                        }
                                     }
                                 }
+
                                 VerticalLayout {
                                     horizontal-stretch: 1;
+                                    min-width: 0px;
                                     spacing: 2px;
+                                    alignment: center;
                                     Text {
                                         text: tr.title;
                                         color: Theme.text-primary;
                                         font-size: 13px;
                                         font-weight: 600;
-                                        wrap: word-wrap;
+                                        overflow: elide;
+                                        min-width: 0px;
                                     }
                                     Text {
                                         text: tr.status-text;
                                         color: Theme.text-secondary;
                                         font-size: 11px;
-                                        wrap: word-wrap;
+                                        overflow: elide;
+                                        min-width: 0px;
                                     }
                                 }
+
                                 Text {
                                     text: tr.progress-percent + "%";
                                     color: Theme.text-primary;
@@ -489,6 +594,7 @@ export component TransferPanel inherits Rectangle {
                                     font-weight: 700;
                                     vertical-alignment: center;
                                 }
+
                                 if !tr.is-active: VerticalLayout {
                                     alignment: center;
                                     IconButton {
@@ -502,52 +608,133 @@ export component TransferPanel inherits Rectangle {
                                 }
                             }
 
-                        // Barra de progreso Fluent
-                        Rectangle {
-                            height: 6px;
-                            border-radius: 3px;
-                            background: Theme.bg-base;
-                            clip: true;
-
+                            // Barra de progreso Fluent
                             Rectangle {
-                                x: 0px;
-                                y: 0px;
-                                height: parent.height;
-                                width: parent.width * Math.max(0, Math.min(100, tr.progress-percent)) / 100;
-                                border-radius: 3px;
-                                background: tr.is-paused ? Theme.status-away : Theme.accent;
-                                animate width { duration: 140ms; }
-                            }
-                        }
+                                width: 100%;
+                                height: 5px;
+                                border-radius: 2.5px;
+                                background: Theme.bg-base;
+                                clip: true;
 
-                        if tr.pending-decision || tr.is-active: HorizontalLayout {
-                            spacing: 6px;
-                            if tr.pending-decision: Button {
-                                horizontal-stretch: 1;
-                                text: "Aceptar";
-                                primary: true;
-                                clicked => { root.transfer-accept(tr.transfer-id); }
+                                Rectangle {
+                                    x: 0px;
+                                    y: 0px;
+                                    height: parent.height;
+                                    width: parent.width * Math.max(0, Math.min(100, tr.progress-percent)) / 100;
+                                    border-radius: 2.5px;
+                                    background: tr.is-paused ? Theme.status-away :
+                                        tr.progress-percent >= 100 ? Theme.status-online : Theme.accent;
+                                    animate width { duration: 140ms; }
+                                }
                             }
-                            if tr.pending-decision: Button {
-                                horizontal-stretch: 1;
-                                text: "Rechazar";
-                                clicked => { root.transfer-reject(tr.transfer-id); }
+
+                            if tr.pending-decision || tr.is-active: HorizontalLayout {
+                                spacing: 6px;
+                                if tr.pending-decision: Button {
+                                    horizontal-stretch: 1;
+                                    text: "Aceptar";
+                                    primary: true;
+                                    clicked => { root.transfer-accept(tr.transfer-id); }
+                                }
+                                if tr.pending-decision: Button {
+                                    horizontal-stretch: 1;
+                                    text: "Rechazar";
+                                    clicked => { root.transfer-reject(tr.transfer-id); }
+                                }
+                                if tr.is-active: Button {
+                                    horizontal-stretch: 1;
+                                    text: tr.is-paused ? "Reanudar" : "Pausar";
+                                    clicked => { root.transfer-toggle-pause(tr.transfer-id); }
+                                }
+                                if tr.is-active: Button {
+                                    horizontal-stretch: 1;
+                                    text: "Cancelar";
+                                    clicked => { root.transfer-cancel(tr.transfer-id); }
+                                }
                             }
-                            if tr.is-active: Button {
-                                horizontal-stretch: 1;
-                                text: tr.is-paused ? "Reanudar" : "Pausar";
-                                clicked => { root.transfer-toggle-pause(tr.transfer-id); }
-                            }
-                            if tr.is-active: Button {
-                                horizontal-stretch: 1;
-                                text: "Cancelar";
-                                clicked => { root.transfer-cancel(tr.transfer-id); }
+
+                            if !tr.pending-decision && !tr.is-active && tr.saved-path != "": HorizontalLayout {
+                                spacing: 6px;
+                                Rectangle {
+                                    horizontal-stretch: 1;
+                                    min-width: 0px;
+                                    height: 26px;
+                                    border-radius: Theme.radius-sm;
+                                    background: open-btn-t.has-hover ? Theme.bg-selected : Theme.bg-base;
+                                    border-width: 1px;
+                                    border-color: open-btn-t.has-hover ? Theme.accent : Theme.border-subtle;
+                                    HorizontalLayout {
+                                        padding-left: 8px;
+                                        padding-right: 8px;
+                                        spacing: 5px;
+                                        alignment: center;
+                                        VerticalLayout {
+                                            alignment: center;
+                                            FluentIcon {
+                                                width: 13px;
+                                                height: 13px;
+                                                icon-name: tr.is-folder ? "folder-open" : "file";
+                                                icon-color: Theme.accent;
+                                            }
+                                        }
+                                        Text {
+                                            text: tr.is-folder ? "Abrir carpeta" : "Abrir";
+                                            color: Theme.text-primary;
+                                            font-size: 11px;
+                                            font-weight: 600;
+                                            overflow: elide;
+                                            min-width: 0px;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                    open-btn-t := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { root.open-transfer-path(tr.saved-path); }
+                                    }
+                                }
+
+                                Rectangle {
+                                    horizontal-stretch: 1;
+                                    min-width: 0px;
+                                    height: 26px;
+                                    border-radius: Theme.radius-sm;
+                                    background: rev-btn-t.has-hover ? Theme.bg-selected : Theme.bg-base;
+                                    border-width: 1px;
+                                    border-color: rev-btn-t.has-hover ? Theme.accent : Theme.border-subtle;
+                                    HorizontalLayout {
+                                        padding-left: 8px;
+                                        padding-right: 8px;
+                                        spacing: 5px;
+                                        alignment: center;
+                                        VerticalLayout {
+                                            alignment: center;
+                                            FluentIcon {
+                                                width: 13px;
+                                                height: 13px;
+                                                icon-name: "folder";
+                                                icon-color: Theme.channel-accent;
+                                            }
+                                        }
+                                        Text {
+                                            text: "Ubicación";
+                                            color: Theme.text-primary;
+                                            font-size: 11px;
+                                            font-weight: 600;
+                                            overflow: elide;
+                                            min-width: 0px;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                    rev-btn-t := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { root.reveal-transfer-path(tr.saved-path); }
+                                    }
+                                }
                             }
                         }
                     }
                 }
             }
-        }
         }
     }
 }

@@ -1,7 +1,12 @@
 use crate::core::config::{NotificationsConfig, SoundRule};
+use anyhow::{Context, Result};
 use rodio::{Decoder, OutputStream, Sink};
 use std::fs;
 use std::io::Cursor;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 const DEFAULT_MSG_WAV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/msg.wav"));
 const DEFAULT_NUDGE_WAV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/nudge.wav"));
@@ -53,4 +58,131 @@ pub fn play_sound_for_event(cfg: &NotificationsConfig, event: SoundEvent) {
                 sink.sleep_until_end();
             }
         });
+}
+
+pub fn wav_duration_secs(path: &Path) -> Option<u32> {
+    let bytes = fs::read(path).ok()?;
+    if bytes.len() < 44 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
+        return None;
+    }
+    let mut offset = 12usize;
+    let mut byte_rate: u32 = 0;
+    let mut data_size: u32 = 0;
+    while offset + 8 <= bytes.len() {
+        let id = &bytes[offset..offset + 4];
+        let chunk_sz = u32::from_le_bytes([
+            bytes[offset + 4],
+            bytes[offset + 5],
+            bytes[offset + 6],
+            bytes[offset + 7],
+        ]);
+        let payload_start = offset + 8;
+        let payload_end = payload_start.saturating_add(chunk_sz as usize);
+        if id == b"fmt " && payload_start + 12 <= bytes.len() {
+            byte_rate = u32::from_le_bytes([
+                bytes[payload_start + 8],
+                bytes[payload_start + 9],
+                bytes[payload_start + 10],
+                bytes[payload_start + 11],
+            ]);
+        } else if id == b"data" {
+            data_size = chunk_sz;
+            break;
+        }
+        let step = (chunk_sz as usize).saturating_add((chunk_sz as usize) & 1);
+        offset = payload_start.saturating_add(step);
+        if offset <= payload_start && payload_end >= bytes.len() {
+            break;
+        }
+    }
+    if byte_rate > 0 && data_size > 0 {
+        Some((data_size.saturating_add(byte_rate / 2) / byte_rate).max(1))
+    } else {
+        None
+    }
+}
+
+pub fn format_duration_mm_ss(secs: u32) -> String {
+    let m = secs / 60;
+    let s = secs % 60;
+    format!("{m}:{s:02}")
+}
+
+struct ActivePlayback {
+    path_key: String,
+    stop_flag: Arc<AtomicBool>,
+}
+
+#[derive(Clone, Default)]
+pub struct VoicePlayer {
+    active: Arc<Mutex<Option<ActivePlayback>>>,
+}
+
+impl VoicePlayer {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn stop(&self) {
+        if let Ok(mut guard) = self.active.lock()
+            && let Some(prev) = guard.take()
+        {
+            prev.stop_flag.store(true, Ordering::SeqCst);
+        }
+    }
+
+    pub fn toggle_play<F>(&self, path: &Path, on_finished: F) -> Result<bool>
+    where
+        F: FnOnce() + Send + 'static,
+    {
+        let key = path.to_string_lossy().into_owned();
+        if let Ok(mut guard) = self.active.lock()
+            && let Some(prev) = guard.take()
+        {
+            prev.stop_flag.store(true, Ordering::SeqCst);
+            if prev.path_key == key {
+                return Ok(false);
+            }
+        }
+
+        let bytes = fs::read(path)
+            .with_context(|| format!("No se pudo leer el audio {}", path.display()))?;
+        let stop_flag = Arc::new(AtomicBool::new(false));
+        let stop_clone = stop_flag.clone();
+        let active_arc = self.active.clone();
+        let key_clone = key.clone();
+
+        if let Ok(mut guard) = self.active.lock() {
+            *guard = Some(ActivePlayback {
+                path_key: key,
+                stop_flag,
+            });
+        }
+
+        std::thread::Builder::new()
+            .name("laneco-voice-play".to_string())
+            .spawn(move || {
+                if let Ok((_stream, handle)) = OutputStream::try_default()
+                    && let Ok(sink) = Sink::try_new(&handle)
+                    && let Ok(source) = Decoder::new_wav(Cursor::new(bytes))
+                {
+                    sink.append(source);
+                    while !sink.empty() && !stop_clone.load(Ordering::SeqCst) {
+                        std::thread::sleep(Duration::from_millis(55));
+                    }
+                    sink.stop();
+                }
+                if let Ok(mut guard) = active_arc.lock()
+                    && guard.as_ref().is_some_and(|a| {
+                        a.path_key == key_clone && Arc::ptr_eq(&a.stop_flag, &stop_clone)
+                    })
+                {
+                    *guard = None;
+                }
+                on_finished();
+            })
+            .context("No se pudo iniciar reproducción de audio")?;
+
+        Ok(true)
+    }
 }

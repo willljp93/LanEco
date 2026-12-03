@@ -281,6 +281,8 @@ pub enum MessageLayout {
     Bubbles,
     Cards,
     Irc,
+    WhatsApp,
+    Telegram,
 }
 
 impl AppConfig {

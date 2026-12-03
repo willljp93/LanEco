@@ -50,7 +50,7 @@ component MsgActionBtn inherits Rectangle {
 export component MessageBubble inherits VerticalLayout {
     in property <ChatMessageItem> msg;
     in property <length> font-px: 14px;
-    in property <int> layout-style: 1; // 0=Compacto, 1=Burbujas, 2=Tarjetas, 3=IRC
+    in property <int> layout-style: 1; // 0=Compacto, 1=Burbujas, 2=Tarjetas, 3=IRC, 4=WhatsApp, 5=Telegram
     in property <bool> show-avatar: true;
     in property <int> density: 0; // 0=Normal, 1=Compacta, 2=Amplia
     in property <int> radius-mode: 1; // 0=Recto, 1=Medio, 2=Redondeado
@@ -62,17 +62,35 @@ export component MessageBubble inherits VerticalLayout {
     callback edit-clicked(int, string, string);
     callback delete-clicked(int, string, bool);
     callback open-url-clicked(string);
+    callback reveal-path-clicked(string);
+    callback toggle-audio-clicked(string);
+    callback message-context-requested(int, int, string, string, string, string, bool, bool);
 
+    property <bool> is-wa: root.layout-style == 4;
+    property <bool> is-tg: root.layout-style == 5;
+    property <bool> is-wa-tg: root.is-wa || root.is-tg;
+    property <bool> is-bubble-right: root.layout-style == 1 || root.is-wa-tg;
     property <length> pad-v: root.density == 1 ? 2px : root.density == 2 ? 7px : 4px;
     property <length> inner-v: root.density == 1 ? 5px : root.density == 2 ? 10px : 8px;
-    property <length> bubble-rad: root.radius-mode == 0 ? 3px : root.radius-mode == 2 ? 15px : 8px;
-    property <bool> can-edit: !root.msg.is-system && root.msg.is-own && !root.msg.has-image && root.msg.text != "";
+    property <length> bubble-rad: root.is-tg
+        ? (root.radius-mode == 0 ? 6px : 14px)
+        : root.is-wa
+        ? (root.radius-mode == 0 ? 5px : 11px)
+        : (root.radius-mode == 0 ? 3px : root.radius-mode == 2 ? 15px : 8px);
+    property <bool> has-attachment: root.msg.has-image || root.msg.has-audio || root.msg.has-folder || root.msg.has-file;
+    property <bool> can-edit: !root.msg.is-system && root.msg.is-own && !root.has-attachment && root.msg.text != "";
     property <bool> can-delete: !root.msg.is-system && (root.msg.db-id > 0 || root.msg.wire-id != "");
     property <string> copy-payload: root.msg.text != "" ? root.msg.text : root.msg.link-url;
+    property <color> msg-text-color: (root.is-wa && Theme.is-dark) ? #E9EDEF :
+        (root.is-tg && Theme.is-dark) ? #F5F5F5 : Theme.text-primary;
+    property <color> msg-muted-color: (root.is-wa && Theme.is-dark) ? #8696A0 :
+        (root.is-tg && Theme.is-dark) ? #7F91A4 : Theme.text-muted;
+    property <color> reply-bar-color: root.is-wa ? (root.msg.is-own ? #06CF9C : #E91E63) :
+        root.is-tg ? Theme.tg-accent : Theme.accent;
 
     width: 100%;
 
-    // 1) Mensajes de sistema / comandos (/help, /whois, estado): nunca se cortan ni comprimen verticalmente
+    // 1) Mensajes de sistema / comandos (/help, /whois, estado)
     if root.msg.is-system: HorizontalLayout {
         padding-top: root.pad-v;
         padding-bottom: root.pad-v;
@@ -93,10 +111,12 @@ export component MessageBubble inherits VerticalLayout {
 
         Rectangle {
             width: Math.min(root.max-bubble-width, Math.max(120px, sys-probe.preferred-width + (root.msg.link-url != "" ? 96px : 32px)));
-            border-radius: Theme.radius-md;
-            background: Theme.bg-surface-alt;
+            border-radius: root.is-wa-tg ? 10px : Theme.radius-md;
+            background: root.is-wa ? Theme.wa-peer-bg :
+                root.is-tg ? Theme.tg-peer-bg : Theme.bg-surface-alt;
             border-width: 1px;
-            border-color: Theme.border-subtle;
+            border-color: root.is-wa ? Theme.wa-peer-border :
+                root.is-tg ? Theme.tg-peer-border : Theme.border-subtle;
 
             HorizontalLayout {
                 width: 100%;
@@ -154,7 +174,7 @@ export component MessageBubble inherits VerticalLayout {
         }
     }
 
-    // 2) Estilo IRC / Clásico (filas en línea tipo terminal)
+    // 2) Estilo IRC / Clásico
     if !root.msg.is-system && root.layout-style == 3: Rectangle {
         property <bool> irc-active: irc-touch.has-hover || irc-reply.hovered || irc-copy.hovered || irc-fwd.hovered || irc-edit.hovered || irc-del.hovered;
         border-radius: Theme.radius-sm;
@@ -162,7 +182,22 @@ export component MessageBubble inherits VerticalLayout {
 
         animate background { duration: 90ms; }
 
-        irc-touch := TouchArea {}
+        irc-touch := TouchArea {
+            pointer-event(event) => {
+                if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
+                    root.message-context-requested(
+                        root.msg.msg-id,
+                        root.msg.db-id,
+                        root.msg.wire-id,
+                        root.msg.sender,
+                        root.msg.text,
+                        root.msg.link-url,
+                        root.msg.is-own,
+                        root.has-attachment,
+                    );
+                }
+            }
+        }
 
         HorizontalLayout {
             padding-left: 10px;
@@ -188,13 +223,50 @@ export component MessageBubble inherits VerticalLayout {
 
             VerticalLayout {
                 horizontal-stretch: 1;
+                min-width: 0px;
                 spacing: 4px;
 
-                if root.msg.text != "": Text {
+                if root.msg.reply-text != "": Text {
+                    text: "[Cita " + root.msg.reply-sender + ": " + root.msg.reply-text + "]";
+                    color: Theme.text-muted;
+                    font-size: 11px;
+                    font-italic: true;
+                    overflow: elide;
+                }
+
+                if root.msg.text != "" && !root.msg.has-folder && !root.msg.has-file: Text {
                     text: root.msg.text + (root.msg.is-edited ? " (editado)" : "");
                     color: Theme.text-primary;
                     font-size: root.font-px;
                     wrap: word-wrap;
+                }
+
+                if root.msg.has-folder || root.msg.has-file: HorizontalLayout {
+                    spacing: 6px;
+                    Text {
+                        text: (root.msg.has-folder ? "[Carpeta] " : "[Archivo] ") + root.msg.text + (root.msg.file-meta != "" ? " · " + root.msg.file-meta : "");
+                        color: Theme.accent;
+                        font-size: root.font-px;
+                        overflow: elide;
+                        min-width: 0px;
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.open-url-clicked(root.msg.link-url); }
+                        }
+                    }
+                }
+
+                if root.msg.has-audio: HorizontalLayout {
+                    spacing: 6px;
+                    Text {
+                        text: (root.msg.audio-playing ? "⏹ Detener audio (" : "▶ Escuchar audio (") + root.msg.audio-duration + ")";
+                        color: Theme.accent;
+                        font-size: root.font-px;
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.toggle-audio-clicked(root.msg.link-url); }
+                        }
+                    }
                 }
 
                 if root.msg.has-image: Rectangle {
@@ -217,7 +289,7 @@ export component MessageBubble inherits VerticalLayout {
                     }
                 }
 
-                if root.msg.link-url != "" && !root.msg.has-image: Text {
+                if root.msg.link-url != "" && !root.has-attachment: Text {
                     text: root.msg.link-url;
                     color: Theme.accent;
                     font-size: 12px;
@@ -235,10 +307,15 @@ export component MessageBubble inherits VerticalLayout {
                 animate opacity { duration: 100ms; }
 
                 irc-reply := MsgActionBtn {
-                    shown: root.msg.msg-id > 0;
+                    shown: root.msg.msg-id > 0 || root.msg.db-id > 0;
                     icon-name: "reply";
                     tooltip: "Responder citando este mensaje";
-                    clicked => { root.reply-clicked(root.msg.msg-id, root.msg.sender + ": " + root.msg.text); }
+                    clicked => {
+                        root.reply-clicked(
+                            root.msg.msg-id > 0 ? root.msg.msg-id : root.msg.db-id,
+                            root.msg.sender + ": " + (root.msg.text != "" ? root.msg.text : "Adjunto"),
+                        );
+                    }
                 }
                 irc-copy := MsgActionBtn {
                     icon-name: "copy";
@@ -267,59 +344,92 @@ export component MessageBubble inherits VerticalLayout {
         }
     }
 
-    // 3) Estilos Compacto (0), Burbujas (1) y Tarjetas (2)
+    // 3) Estilos Compacto (0), Burbujas (1), Tarjetas (2), WhatsApp (4), Telegram (5)
     if !root.msg.is-system && root.layout-style != 3: HorizontalLayout {
         padding-top: root.pad-v;
         padding-bottom: root.pad-v;
-        padding-left: 10px;
-        padding-right: 10px;
+        padding-left: 12px;
+        padding-right: 12px;
         spacing: 8px;
 
-        // En Burbujas (1), mensajes propios van a la derecha
-        if root.layout-style == 1 && root.msg.is-own: Rectangle { horizontal-stretch: 1; min-width: 24px; }
+        // En Burbujas / WhatsApp / Telegram, mensajes propios van a la derecha
+        if root.is-bubble-right && root.msg.is-own: Rectangle { horizontal-stretch: 1; min-width: 24px; }
 
-        // Avatar discreto a la izquierda
-        if root.show-avatar && (!root.msg.is-own || root.layout-style != 1): VerticalLayout {
-            alignment: start;
-            padding-top: 2px;
+        // Avatar real del remitente (peer o propio en Compacto/Tarjetas)
+        if root.show-avatar && (!root.msg.is-own || !root.is-bubble-right): VerticalLayout {
+            alignment: root.is-wa-tg ? end : start;
+            padding-top: root.is-wa-tg ? 0px : 2px;
+            padding-bottom: root.is-wa-tg ? 2px : 0px;
             Rectangle {
                 width: 30px;
                 height: 30px;
                 border-radius: 15px;
+                clip: true;
                 background: root.msg.is-own ? Theme.own-bubble-bg : Theme.bg-surface;
                 border-width: 1px;
                 border-color: root.msg.is-own ? Theme.own-bubble-border : Theme.border-subtle;
 
-                FluentIcon {
+                if root.msg.has-avatar: Image {
+                    source: root.msg.avatar;
+                    width: 100%;
+                    height: 100%;
+                    image-fit: cover;
+                }
+
+                if !root.msg.has-avatar: FluentIcon {
                     x: (parent.width - self.width) / 2;
                     y: (parent.height - self.height) / 2;
                     width: 15px;
                     height: 15px;
                     icon-name: "user";
-                    icon-color: Theme.accent;
+                    icon-color: root.is-wa ? Theme.wa-accent :
+                        root.is-tg ? Theme.tg-accent : Theme.accent;
                 }
             }
         }
 
-        // Tarjeta / Burbuja / Fila compacta
+        // Burbuja / Tarjeta / Fila compacta
         bubble-rect := Rectangle {
             property <bool> card-active: bubble-touch.has-hover || btn-reply.hovered || btn-copy.hovered || btn-forward.hovered || btn-edit.hovered || btn-delete.hovered;
             horizontal-stretch: root.layout-style == 2 ? 1 : 0;
             max-width: root.layout-style == 2 ? 9999px : root.max-bubble-width;
-            border-radius: root.layout-style == 1 ? root.bubble-rad : Theme.radius-md;
+            border-radius: root.layout-style == 0 || root.layout-style == 2 ? Theme.radius-md : root.bubble-rad;
             background:
                 root.layout-style == 0
                     ? (card-active ? Theme.bg-surface : transparent)
+                : root.is-wa
+                    ? (root.msg.is-own ? Theme.wa-own-bg : Theme.wa-peer-bg)
+                : root.is-tg
+                    ? (root.msg.is-own ? Theme.tg-own-bg : Theme.tg-peer-bg)
                 : (root.msg.is-own ? Theme.own-bubble-bg : Theme.bg-surface);
             border-width: root.layout-style == 0 ? (card-active ? 1px : 0px) : 1px;
             border-color:
-                root.msg.is-own && root.layout-style != 0
+                root.is-wa
+                    ? (root.msg.is-own ? Theme.wa-own-border : Theme.wa-peer-border)
+                : root.is-tg
+                    ? (root.msg.is-own ? Theme.tg-own-border : Theme.tg-peer-border)
+                : (root.msg.is-own && root.layout-style != 0
                     ? Theme.own-bubble-border
-                    : Theme.border-subtle;
+                    : Theme.border-subtle);
 
             animate background, border-color { duration: 100ms; }
 
-            bubble-touch := TouchArea {}
+            bubble-touch := TouchArea {
+                pointer-event(event) => {
+                    if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
+                        root.message-context-requested(
+                            root.msg.msg-id,
+                            root.msg.db-id,
+                            root.msg.wire-id,
+                            root.msg.sender,
+                            root.msg.text,
+                            root.msg.link-url,
+                            root.msg.is-own,
+                            root.has-attachment,
+                        );
+                    }
+                }
+            }
 
             // Barra de acento lateral en estilo Tarjetas (2)
             if root.layout-style == 2: Rectangle {
@@ -332,49 +442,55 @@ export component MessageBubble inherits VerticalLayout {
             }
 
             VerticalLayout {
-                padding-left: root.layout-style == 2 ? 14px : 12px;
-                padding-right: 12px;
-                padding-top: root.inner-v;
-                padding-bottom: root.inner-v;
+                padding-left: root.layout-style == 2 ? 14px : 11px;
+                padding-right: 11px;
+                padding-top: root.is-wa-tg ? 6px : root.inner-v;
+                padding-bottom: root.is-wa-tg ? 5px : root.inner-v;
                 spacing: 4px;
 
-                HorizontalLayout {
+                // Cabecera: en WA/TG omitimos nombre repetitivo en mensajes propios salvo hover acciones
+                if !root.is-wa-tg || !root.msg.is-own || bubble-rect.card-active: HorizontalLayout {
                     spacing: 6px;
 
-                    Text {
+                    if !root.is-wa-tg || !root.msg.is-own: Text {
                         text: root.msg.sender;
-                        color: root.msg.is-own ? Theme.accent : Theme.text-primary;
+                        color: root.is-wa ? (root.msg.is-own ? Theme.wa-accent : #34B7F1) :
+                            root.is-tg ? (root.msg.is-own ? Theme.tg-accent : #64B5F6) :
+                            (root.msg.is-own ? Theme.accent : Theme.text-primary);
                         font-size: 12px;
                         font-weight: 700;
                         vertical-alignment: center;
                     }
-                    if root.msg.timestamp != "": Text {
+                    if !root.is-wa-tg && root.msg.timestamp != "": Text {
                         text: root.msg.timestamp;
-                        color: Theme.text-muted;
+                        color: root.msg-muted-color;
                         font-size: 11px;
                         vertical-alignment: center;
                     }
-                    if root.msg.is-edited: Text {
+                    if !root.is-wa-tg && root.msg.is-edited: Text {
                         text: "(editado)";
-                        color: Theme.text-muted;
+                        color: root.msg-muted-color;
                         font-size: 10px;
                         font-italic: true;
                         vertical-alignment: center;
                     }
-                    Rectangle { horizontal-stretch: 1; min-width: 8px; }
+                    Rectangle { horizontal-stretch: 1; min-width: 6px; }
 
                     // Barra de acciones rápidas (Responder, Copiar, Reenviar, Editar, Eliminar)
                     HorizontalLayout {
                         spacing: 2px;
-                        opacity: card-active ? 1.0 : 0.0;
+                        opacity: bubble-rect.card-active ? 1.0 : 0.0;
                         animate opacity { duration: 100ms; }
 
                         btn-reply := MsgActionBtn {
-                            shown: root.msg.msg-id > 0;
+                            shown: root.msg.msg-id > 0 || root.msg.db-id > 0;
                             icon-name: "reply";
                             tooltip: "Responder citando este mensaje";
                             clicked => {
-                                root.reply-clicked(root.msg.msg-id, root.msg.sender + ": " + root.msg.text);
+                                root.reply-clicked(
+                                    root.msg.msg-id > 0 ? root.msg.msg-id : root.msg.db-id,
+                                    root.msg.sender + ": " + (root.msg.text != "" ? root.msg.text : "Adjunto"),
+                                );
                             }
                         }
                         btn-copy := MsgActionBtn {
@@ -411,38 +527,363 @@ export component MessageBubble inherits VerticalLayout {
                     }
                 }
 
-                if root.msg.has-image: Rectangle {
-                    border-radius: Theme.radius-md;
-                    background: Theme.bg-base;
-                    border-width: 1px;
-                    border-color: Theme.border-subtle;
+                // Bloque de Cita / Respuesta estilo WhatsApp / Telegram
+                if root.msg.reply-text != "": Rectangle {
+                    border-radius: 6px;
                     clip: true;
-                    width: Math.min(300px, Math.max(160px, root.max-bubble-width - 28px));
-                    height: 190px;
+                    background: root.is-wa ? Theme.wa-quote-bg :
+                        root.is-tg ? Theme.tg-quote-bg : Theme.bg-base;
+                    border-width: root.is-wa-tg ? 0px : 1px;
+                    border-color: Theme.border-subtle;
 
-                    Image {
-                        source: root.msg.image;
-                        width: 100%;
-                        height: 100%;
-                        image-fit: contain;
+                    Rectangle {
+                        x: 0px;
+                        y: 0px;
+                        width: 4px;
+                        height: parent.height;
+                        background: root.reply-bar-color;
                     }
 
-                    if root.msg.link-url != "": TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => { root.open-url-clicked(root.msg.link-url); }
+                    VerticalLayout {
+                        padding-left: 11px;
+                        padding-right: 10px;
+                        padding-top: 5px;
+                        padding-bottom: 5px;
+                        spacing: 2px;
+
+                        if root.msg.reply-sender != "": Text {
+                            text: root.msg.reply-sender;
+                            color: root.reply-bar-color;
+                            font-size: 11px;
+                            font-weight: 700;
+                            overflow: elide;
+                        }
+                        Text {
+                            text: root.msg.reply-text;
+                            color: root.msg-text-color;
+                            opacity: 0.86;
+                            font-size: 12px;
+                            wrap: word-wrap;
+                        }
                     }
                 }
 
-                if root.msg.text != "": Text {
+                // Tarjeta de Imagen en chat
+                if root.msg.has-image: VerticalLayout {
+                    spacing: 4px;
+                    Rectangle {
+                        border-radius: Theme.radius-md;
+                        background: Theme.bg-base;
+                        border-width: 1px;
+                        border-color: Theme.border-subtle;
+                        clip: true;
+                        width: Math.min(300px, Math.max(160px, root.max-bubble-width - 28px));
+                        height: 190px;
+
+                        Image {
+                            source: root.msg.image;
+                            width: 100%;
+                            height: 100%;
+                            image-fit: contain;
+                        }
+
+                        if root.msg.link-url != "": TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.open-url-clicked(root.msg.link-url); }
+                        }
+                    }
+                    if root.msg.link-url != "" && bubble-rect.card-active: HorizontalLayout {
+                        spacing: 6px;
+                        Rectangle {
+                            height: 22px;
+                            border-radius: Theme.radius-sm;
+                            background: img-rev-t.has-hover ? Theme.bg-hover : Theme.bg-surface-alt;
+                            border-width: 1px;
+                            border-color: Theme.border-subtle;
+                            HorizontalLayout {
+                                padding-left: 7px;
+                                padding-right: 7px;
+                                spacing: 4px;
+                                VerticalLayout {
+                                    alignment: center;
+                                    FluentIcon { width: 11px; height: 11px; icon-name: "folder"; icon-color: Theme.accent; }
+                                }
+                                Text { text: "Abrir ubicación"; color: root.msg-text-color; font-size: 11px; font-weight: 600; vertical-alignment: center; }
+                            }
+                            img-rev-t := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.reveal-path-clicked(root.msg.link-url); }
+                            }
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                    }
+                }
+
+                // Reproductor de Nota de Voz / Audio en chat
+                if root.msg.has-audio: Rectangle {
+                    width: Math.min(286px, Math.max(204px, root.max-bubble-width - 24px));
+                    border-radius: 10px;
+                    background: root.is-wa ? Theme.wa-quote-bg :
+                        root.is-tg ? Theme.tg-quote-bg : Theme.bg-base;
+                    border-width: 1px;
+                    border-color: Theme.border-subtle;
+
+                    HorizontalLayout {
+                        padding: 8px;
+                        spacing: 10px;
+
+                        VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 34px;
+                                height: 34px;
+                                border-radius: 17px;
+                                background: play-touch.has-hover ? Theme.accent :
+                                    (root.is-wa ? Theme.wa-accent : root.is-tg ? Theme.tg-accent : Theme.accent);
+                                FluentIcon {
+                                    x: (parent.width - self.width) / 2 + (root.msg.audio-playing ? 0px : 1px);
+                                    y: (parent.height - self.height) / 2;
+                                    width: 16px;
+                                    height: 16px;
+                                    icon-name: root.msg.audio-playing ? "stop" : "play";
+                                    icon-color: #FFFFFF;
+                                }
+                                play-touch := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.toggle-audio-clicked(root.msg.link-url); }
+                                }
+                            }
+                        }
+
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            spacing: 4px;
+                            alignment: center;
+
+                            // Barras visuales de onda de audio
+                            HorizontalLayout {
+                                spacing: 3px;
+                                height: 16px;
+                                alignment: start;
+                                for bh in [6px, 12px, 9px, 15px, 11px, 7px, 14px, 10px, 16px, 8px, 13px, 9px, 12px, 6px]: VerticalLayout {
+                                    alignment: center;
+                                    Rectangle {
+                                        width: 3px;
+                                        height: bh;
+                                        border-radius: 1.5px;
+                                        background: root.msg.audio-playing
+                                            ? (root.is-wa ? Theme.wa-accent : root.is-tg ? Theme.tg-accent : Theme.accent)
+                                            : root.msg-muted-color;
+                                    }
+                                }
+                            }
+
+                            HorizontalLayout {
+                                spacing: 6px;
+                                min-width: 0px;
+                                Text {
+                                    text: root.msg.audio-duration != "" ? root.msg.audio-duration : "Audio";
+                                    color: root.msg-text-color;
+                                    font-size: 11px;
+                                    font-weight: 700;
+                                    vertical-alignment: center;
+                                }
+                                Text {
+                                    text: root.msg.audio-playing ? "· Reproduciendo..." : ("· " + root.msg.text);
+                                    color: root.msg-muted-color;
+                                    font-size: 11px;
+                                    overflow: elide;
+                                    min-width: 0px;
+                                    horizontal-stretch: 1;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+
+                        if root.msg.link-url != "": VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 26px;
+                                height: 26px;
+                                border-radius: 13px;
+                                background: aud-rev.has-hover ? Theme.bg-hover : transparent;
+                                FluentIcon {
+                                    x: (parent.width - self.width) / 2;
+                                    y: (parent.height - self.height) / 2;
+                                    width: 14px;
+                                    height: 14px;
+                                    icon-name: "folder";
+                                    icon-color: root.msg-muted-color;
+                                }
+                                aud-rev := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.reveal-path-clicked(root.msg.link-url); }
+                                    changed has-hover => {
+                                        if (self.has-hover) {
+                                            TooltipBar.active-text = "Abrir ubicación del audio en el Explorador";
+                                        } else {
+                                            TooltipBar.active-text = "";
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Tarjeta de Carpeta o Archivo (nunca se trata una carpeta como imagen)
+                if root.msg.has-folder || root.msg.has-file: Rectangle {
+                    width: Math.min(310px, Math.max(210px, root.max-bubble-width - 24px));
+                    border-radius: 8px;
+                    background: root.is-wa ? Theme.wa-quote-bg :
+                        root.is-tg ? Theme.tg-quote-bg : Theme.bg-base;
+                    border-width: 1px;
+                    border-color: Theme.border-subtle;
+                    clip: true;
+
+                    card-open-touch := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.open-url-clicked(root.msg.link-url); }
+                    }
+
+                    VerticalLayout {
+                        padding: 9px;
+                        spacing: 7px;
+                        min-width: 0px;
+
+                        HorizontalLayout {
+                            spacing: 9px;
+                            min-width: 0px;
+                            Rectangle {
+                                width: 34px;
+                                height: 34px;
+                                border-radius: 8px;
+                                background: root.msg.has-folder ? Theme.channel-tint : Theme.info-bg;
+                                FluentIcon {
+                                    x: (parent.width - self.width) / 2;
+                                    y: (parent.height - self.height) / 2;
+                                    width: 18px;
+                                    height: 18px;
+                                    icon-name: root.msg.has-folder ? "folder" : "file";
+                                    icon-color: root.msg.has-folder ? Theme.channel-accent : Theme.accent;
+                                }
+                            }
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                min-width: 0px;
+                                spacing: 2px;
+                                alignment: center;
+                                Text {
+                                    text: root.msg.text;
+                                    color: root.msg-text-color;
+                                    font-size: 13px;
+                                    font-weight: 700;
+                                    overflow: elide;
+                                    min-width: 0px;
+                                }
+                                Text {
+                                    text: root.msg.file-meta != "" ? root.msg.file-meta : (root.msg.has-folder ? "Carpeta recibida" : "Archivo adjunto");
+                                    color: root.msg-muted-color;
+                                    font-size: 11px;
+                                    overflow: elide;
+                                    min-width: 0px;
+                                }
+                            }
+                        }
+
+                        if root.msg.link-url != "": HorizontalLayout {
+                            spacing: 6px;
+                            Rectangle {
+                                horizontal-stretch: 1;
+                                min-width: 0px;
+                                height: 24px;
+                                border-radius: Theme.radius-sm;
+                                background: f-open-t.has-hover ? Theme.bg-selected : Theme.bg-surface;
+                                border-width: 1px;
+                                border-color: Theme.border-subtle;
+                                HorizontalLayout {
+                                    padding-left: 8px;
+                                    padding-right: 8px;
+                                    spacing: 4px;
+                                    alignment: center;
+                                    VerticalLayout {
+                                        alignment: center;
+                                        FluentIcon {
+                                            width: 12px;
+                                            height: 12px;
+                                            icon-name: root.msg.has-folder ? "folder-open" : "file";
+                                            icon-color: Theme.accent;
+                                        }
+                                    }
+                                    Text {
+                                        text: root.msg.has-folder ? "Abrir carpeta" : "Abrir";
+                                        color: Theme.text-primary;
+                                        font-size: 11px;
+                                        font-weight: 600;
+                                        overflow: elide;
+                                        min-width: 0px;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                                f-open-t := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.open-url-clicked(root.msg.link-url); }
+                                }
+                            }
+                            Rectangle {
+                                horizontal-stretch: 1;
+                                min-width: 0px;
+                                height: 24px;
+                                border-radius: Theme.radius-sm;
+                                background: f-rev-t.has-hover ? Theme.bg-selected : Theme.bg-surface;
+                                border-width: 1px;
+                                border-color: Theme.border-subtle;
+                                HorizontalLayout {
+                                    padding-left: 8px;
+                                    padding-right: 8px;
+                                    spacing: 4px;
+                                    alignment: center;
+                                    VerticalLayout {
+                                        alignment: center;
+                                        FluentIcon {
+                                            width: 12px;
+                                            height: 12px;
+                                            icon-name: "folder";
+                                            icon-color: Theme.channel-accent;
+                                        }
+                                    }
+                                    Text {
+                                        text: "Ubicación";
+                                        color: Theme.text-primary;
+                                        font-size: 11px;
+                                        font-weight: 600;
+                                        overflow: elide;
+                                        min-width: 0px;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                                f-rev-t := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.reveal-path-clicked(root.msg.link-url); }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Texto normal del mensaje
+                if root.msg.text != "" && !root.msg.has-folder && !root.msg.has-file && !root.msg.has-audio: Text {
                     text: root.msg.text;
-                    color: Theme.text-primary;
+                    color: root.msg-text-color;
                     font-size: root.font-px;
                     font-weight: 400;
                     wrap: word-wrap;
                 }
 
-                if root.msg.link-url != "" && !root.msg.has-image: HorizontalLayout {
-                    padding-top: 4px;
+                // Enlace clicable cuando es URL web
+                if root.msg.link-url != "" && !root.has-attachment: HorizontalLayout {
+                    padding-top: 2px;
                     Rectangle {
                         height: 26px;
                         border-radius: Theme.radius-sm;
@@ -479,10 +920,39 @@ export component MessageBubble inherits VerticalLayout {
                     }
                     Rectangle { horizontal-stretch: 1; }
                 }
+
+                // Pie de hora + doble check estilo WhatsApp / Telegram
+                if root.is-wa-tg: HorizontalLayout {
+                    padding-top: 1px;
+                    spacing: 4px;
+                    Rectangle { horizontal-stretch: 1; min-width: 10px; }
+                    if root.msg.is-edited: Text {
+                        text: "editado";
+                        color: root.msg-muted-color;
+                        font-size: 10px;
+                        font-italic: true;
+                        vertical-alignment: center;
+                    }
+                    if root.msg.timestamp != "": Text {
+                        text: root.msg.timestamp;
+                        color: root.msg-muted-color;
+                        font-size: 10px;
+                        vertical-alignment: center;
+                    }
+                    if root.msg.is-own: VerticalLayout {
+                        alignment: center;
+                        FluentIcon {
+                            width: 14px;
+                            height: 14px;
+                            icon-name: "check-double";
+                            icon-color: root.is-wa ? Theme.wa-check : Theme.tg-accent;
+                        }
+                    }
+                }
             }
         }
 
-        // Empuja a la izquierda los mensajes recibidos en Burbujas
-        if root.layout-style == 1 && !root.msg.is-own: Rectangle { horizontal-stretch: 1; min-width: 24px; }
+        // Empuja a la izquierda los mensajes recibidos en Burbujas / WhatsApp / Telegram
+        if root.is-bubble-right && !root.msg.is-own: Rectangle { horizontal-stretch: 1; min-width: 24px; }
     }
 }

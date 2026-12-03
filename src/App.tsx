@@ -5,9 +5,12 @@ import {
   Bell,
   Camera,
   Check,
+  CheckCheck,
+  ChevronDown,
   Copy,
   FileText,
   Folder,
+  FolderOpen,
   Forward,
   Globe,
   Hash,
@@ -18,11 +21,13 @@ import {
   LogOut,
   Megaphone,
   MessageSquare,
+  Mic,
   MoreVertical,
   PanelLeft,
   PanelRight,
   Paperclip,
   Pencil,
+  Play,
   Plus,
   RefreshCw,
   Reply,
@@ -30,10 +35,12 @@ import {
   Settings,
   ShieldCheck,
   Smile,
+  Square,
   Sun,
   Moon,
   Trash2,
   User,
+  Volume2,
   X,
   ArrowLeftRight,
 } from 'lucide-react';
@@ -47,17 +54,30 @@ interface PeerItem {
   trust: 'Verificado (TOFU)' | 'Nuevo (sin fijar)';
   status: PresenceStatus;
   statusMessage: string;
+  avatarUrl?: string;
 }
 
 interface ChatMessageItem {
   msgId: number;
   channel: string;
   privatePeerId?: string;
+  senderId?: string;
   sender: string;
+  senderAvatarUrl?: string;
   timestamp: string;
   text: string;
+  replySender?: string;
+  replyText?: string;
   linkUrl?: string;
   imageUrl?: string;
+  audioUrl?: string;
+  audioDuration?: string;
+  audioTitle?: string;
+  folderTitle?: string;
+  folderCount?: number;
+  fileTitle?: string;
+  fileMeta?: string;
+  savedPath?: string;
   isSystem: boolean;
   isOwn: boolean;
   isEdited?: boolean;
@@ -71,6 +91,9 @@ interface TransferItem {
   pendingDecision: boolean;
   isPaused: boolean;
   isActive: boolean;
+  isFolder?: boolean;
+  fileCount?: number;
+  savedPath?: string;
 }
 
 interface ChatTabItem {
@@ -133,11 +156,16 @@ interface SettingsState {
   fontSize: string;
   showTimestamps: boolean;
   shortTimestamps: boolean;
-  layoutIndex: number; // 0 = Compacto, 1 = Burbujas, 2 = Tarjetas, 3 = IRC
+  layoutIndex: number; // 0 = Compacto, 1 = Burbujas, 2 = Tarjetas, 3 = IRC, 4 = WhatsApp, 5 = Telegram
   accentIndex: number; // 0 = Azul, 1 = Esmeralda, 2 = Violeta, 3 = Ámbar, 4 = Coral
   showAvatarsInChat: boolean;
   messageDensity: number; // 0 = Normal, 1 = Compacta, 2 = Amplia
   bubbleRadius: number; // 0 = Recto, 1 = Medio, 2 = Redondeado
+}
+
+function makeAvatarDataUri(initials: string, bg: string): string {
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="64" height="64" rx="32" fill="${bg}"/><text x="50%" y="54%" dominant-baseline="middle" text-anchor="middle" fill="#FFFFFF" font-family="Segoe UI, sans-serif" font-size="26" font-weight="700">${initials}</text></svg>`;
+  return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`;
 }
 
 const INITIAL_PEERS: PeerItem[] = [
@@ -148,6 +176,7 @@ const INITIAL_PEERS: PeerItem[] = [
     trust: 'Verificado (TOFU)',
     status: 'Disponible',
     statusMessage: 'En línea · LAN Gigabit',
+    avatarUrl: makeAvatarDataUri('W', '#0EA5E9'),
   },
   {
     peerId: '3c8b77d019ab',
@@ -156,6 +185,7 @@ const INITIAL_PEERS: PeerItem[] = [
     trust: 'Verificado (TOFU)',
     status: 'Ausente',
     statusMessage: 'Revisando mockups',
+    avatarUrl: makeAvatarDataUri('S', '#8B5CF6'),
   },
   {
     peerId: 'a12e55f980cd',
@@ -164,6 +194,7 @@ const INITIAL_PEERS: PeerItem[] = [
     trust: 'Nuevo (sin fijar)',
     status: 'Ocupado',
     statusMessage: 'Compilando release',
+    avatarUrl: makeAvatarDataUri('C', '#10B981'),
   },
 ];
 
@@ -180,6 +211,7 @@ const INITIAL_MESSAGES: ChatMessageItem[] = [
   {
     msgId: 1,
     channel: '#Main',
+    senderId: '9f4a21c8e301',
     sender: 'William',
     timestamp: '17:51:04',
     text: 'Hola! Ya quedó listo el canal general P2P sin servidores centrales.',
@@ -191,6 +223,8 @@ const INITIAL_MESSAGES: ChatMessageItem[] = [
     channel: '#Main',
     sender: 'Nodo2',
     timestamp: '17:52:55',
+    replySender: 'William',
+    replyText: 'Hola! Ya quedó listo el canal general P2P sin servidores centrales.',
     text: 'Perfecto, recibiendo mensajes y transferencias por QUIC sin cortes.',
     linkUrl: 'https://laneco.local/docs',
     isSystem: false,
@@ -208,6 +242,7 @@ const INITIAL_MESSAGES: ChatMessageItem[] = [
   {
     msgId: 3,
     channel: '#equipo',
+    senderId: '9f4a21c8e301',
     sender: 'William',
     timestamp: '17:52:40',
     text: 'Probando la nueva interfaz Fluent responsiva con temas Claro y Oscuro.',
@@ -234,15 +269,19 @@ const INITIAL_TRANSFERS: TransferItem[] = [
     pendingDecision: false,
     isPaused: false,
     isActive: true,
+    isFolder: false,
   },
   {
     transferId: 2,
-    title: 'Activos_Diseno_UI.zip',
-    progressPercent: 0,
-    statusText: 'Oferta entrante de Sofía_Diseño · 24.5 MB',
-    pendingDecision: true,
+    title: 'Fondos',
+    progressPercent: 100,
+    statusText: 'Carpeta completada (6 archivos) · Verificado con BLAKE3',
+    pendingDecision: false,
     isPaused: false,
     isActive: false,
+    isFolder: true,
+    fileCount: 6,
+    savedPath: 'C:\\Users\\Usuario\\Downloads\\LanEco\\Fondos',
   },
 ];
 
@@ -459,9 +498,23 @@ export default function App() {
   const [joinChannelName, setJoinChannelName] = useState('#soporte');
   const [joinChannelPass, setJoinChannelPass] = useState('');
 
-  const [replyTo, setReplyTo] = useState<{ id: number; preview: string } | null>(null);
+  const [replyTo, setReplyTo] = useState<{
+    id: number;
+    sender: string;
+    preview: string;
+  } | null>(null);
   const [editingMsg, setEditingMsg] = useState<{ id: number; original: string } | null>(null);
   const [forwardMsg, setForwardMsg] = useState<ChatMessageItem | null>(null);
+  const [contextMessage, setContextMessage] = useState<{
+    msg: ChatMessageItem;
+    x: number;
+    y: number;
+  } | null>(null);
+  const [contextTransfer, setContextTransfer] = useState<{
+    tr: TransferItem;
+    x: number;
+    y: number;
+  } | null>(null);
   const [draftText, setDraftText] = useState('');
   const [showAttachMenu, setShowAttachMenu] = useState(false);
   const [showEmojiPicker, setShowEmojiPicker] = useState(false);
@@ -475,16 +528,24 @@ export default function App() {
   } | null>(null);
   const [hoverTooltip, setHoverTooltip] = useState('');
   const [isShaking, setIsShaking] = useState(false);
+  const [isRecordingVoice, setIsRecordingVoice] = useState(false);
+  const [recordingSeconds, setRecordingSeconds] = useState(0);
+  const [playingAudioMsgId, setPlayingAudioMsgId] = useState<number | null>(null);
+  const [showScrollToBottom, setShowScrollToBottom] = useState(false);
   const [debugLogs, setDebugLogs] = useState<string[]>(() => [
     `[${new Date().toISOString()}] INFO LanEco UI preview iniciado (modo desarrollo)`,
   ]);
   const [showDebugLogModal, setShowDebugLogModal] = useState(false);
 
+  const chatScrollRef = useRef<HTMLDivElement>(null);
   const chatBottomRef = useRef<HTMLDivElement>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const statusInputRef = useRef<HTMLInputElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const chatImageInputRef = useRef<HTMLInputElement>(null);
+  const chatAudioInputRef = useRef<HTMLInputElement>(null);
+  const activeAudioRef = useRef<HTMLAudioElement | null>(null);
+  const voiceTimerRef = useRef<number | null>(null);
 
   const appendDebugLog = (level: 'INFO' | 'WARN' | 'ERROR', message: string) => {
     const line = `[${new Date().toISOString()}] ${level} ${message}`;
@@ -549,6 +610,16 @@ export default function App() {
             channelTint: 'rgba(16, 185, 129, 0.15)',
             privateAccent: '#A855F7',
             privateTint: 'rgba(168, 85, 247, 0.16)',
+            waChatBg: '#0B141A',
+            waOwnBg: '#005C4B',
+            waOwnBorder: '#02735E',
+            waOtherBg: '#202C33',
+            waTick: '#53BDEB',
+            tgChatBg: '#0E1621',
+            tgOwnBg: '#2B5278',
+            tgOwnBorder: '#3B6D9C',
+            tgOtherBg: '#182533',
+            tgTick: '#64B5F6',
           }
         : {
             bgBase: '#F6F6F7',
@@ -576,6 +647,16 @@ export default function App() {
             channelTint: 'rgba(16, 185, 129, 0.13)',
             privateAccent: '#9333EA',
             privateTint: 'rgba(168, 85, 247, 0.13)',
+            waChatBg: '#EFEAE2',
+            waOwnBg: '#D9FDD3',
+            waOwnBorder: '#BBE6B3',
+            waOtherBg: '#FFFFFF',
+            waTick: '#0284C7',
+            tgChatBg: '#E6EBEE',
+            tgOwnBg: '#EFFDDE',
+            tgOwnBorder: '#C7E7B0',
+            tgOtherBg: '#FFFFFF',
+            tgTick: '#1D9BF0',
           },
     [isDark, accentPreset],
   );
@@ -593,8 +674,19 @@ export default function App() {
   );
 
   useEffect(() => {
+    setShowScrollToBottom(false);
     chatBottomRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [visibleMessages.length, activeChannel, privateTargetId]);
+
+  useEffect(() => {
+    return () => {
+      if (voiceTimerRef.current) window.clearInterval(voiceTimerRef.current);
+      if (activeAudioRef.current) {
+        activeAudioRef.current.pause();
+        activeAudioRef.current = null;
+      }
+    };
+  }, []);
 
   // Simular progreso de transferencia activa
   useEffect(() => {
@@ -651,16 +743,42 @@ export default function App() {
     return activeSettings.shortTimestamps ? d.toTimeString().slice(0, 5) : d.toTimeString().slice(0, 8);
   };
 
+  const formatMmSs = (totalSecs: number) => {
+    const mins = Math.floor(totalSecs / 60);
+    const secs = totalSecs % 60;
+    return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  };
+
+  const resolveSenderAvatar = (msg: ChatMessageItem): string => {
+    if (msg.isOwn) return settings.avatarUrl || '';
+    if (msg.senderAvatarUrl) return msg.senderAvatarUrl;
+    const byId = msg.senderId ? peers.find((p) => p.peerId === msg.senderId) : undefined;
+    if (byId?.avatarUrl) return byId.avatarUrl;
+    const byNick = peers.find((p) => p.nickname === msg.sender);
+    return byNick?.avatarUrl || '';
+  };
+
   const pushMessage = (
     text: string,
     opts?: {
       isSystem?: boolean;
       isOwn?: boolean;
       sender?: string;
+      senderId?: string;
       channel?: string;
       privatePeerId?: string;
+      replySender?: string;
+      replyText?: string;
       imageUrl?: string;
       linkUrl?: string;
+      audioUrl?: string;
+      audioDuration?: string;
+      audioTitle?: string;
+      folderTitle?: string;
+      folderCount?: number;
+      fileTitle?: string;
+      fileMeta?: string;
+      savedPath?: string;
     },
   ) => {
     setMessages((prev) => [
@@ -669,11 +787,22 @@ export default function App() {
         msgId: opts?.isSystem ? 0 : Date.now() + Math.floor(Math.random() * 1000),
         channel: opts?.channel ?? activeChannel,
         privatePeerId: opts?.privatePeerId ?? (privateTargetId || undefined),
+        senderId: opts?.senderId,
         sender: opts?.sender ?? (opts?.isSystem ? 'Sistema' : settings.nickname),
         timestamp: activeSettings.showTimestamps ? nowTime() : '',
         text,
+        replySender: opts?.replySender,
+        replyText: opts?.replyText,
         linkUrl: opts?.linkUrl,
         imageUrl: opts?.imageUrl,
+        audioUrl: opts?.audioUrl,
+        audioDuration: opts?.audioDuration,
+        audioTitle: opts?.audioTitle,
+        folderTitle: opts?.folderTitle,
+        folderCount: opts?.folderCount,
+        fileTitle: opts?.fileTitle,
+        fileMeta: opts?.fileMeta,
+        savedPath: opts?.savedPath,
         isSystem: Boolean(opts?.isSystem),
         isOwn: opts?.isOwn ?? !opts?.isSystem,
       },
@@ -808,8 +937,11 @@ export default function App() {
       }
     }
 
-    const body = replyTo ? `[Respuesta a: ${replyTo.preview.slice(0, 36)}] ${trimmed}` : trimmed;
-    pushMessage(body, { isOwn: true });
+    pushMessage(trimmed, {
+      isOwn: true,
+      replySender: replyTo?.sender,
+      replyText: replyTo?.preview,
+    });
     setReplyTo(null);
 
     if (!privateTargetId && peers.length > 0 && settings.sendTyping) {
@@ -819,7 +951,8 @@ export default function App() {
   };
 
   const handleCopyMessage = (msg: ChatMessageItem) => {
-    const payload = msg.text || msg.linkUrl || '';
+    const payload =
+      msg.text || msg.folderTitle || msg.fileTitle || msg.audioTitle || msg.linkUrl || '';
     if (!payload) return;
     navigator.clipboard?.writeText(payload).catch(() => {});
     showNotice('Mensaje copiado al portapapeles.');
@@ -850,6 +983,14 @@ export default function App() {
         channel: '#Main',
         imageUrl: forwardMsg.imageUrl,
         linkUrl: forwardMsg.linkUrl,
+        folderTitle: forwardMsg.folderTitle,
+        folderCount: forwardMsg.folderCount,
+        fileTitle: forwardMsg.fileTitle,
+        fileMeta: forwardMsg.fileMeta,
+        audioUrl: forwardMsg.audioUrl,
+        audioDuration: forwardMsg.audioDuration,
+        audioTitle: forwardMsg.audioTitle,
+        savedPath: forwardMsg.savedPath,
       });
     } else {
       pushMessage(fwdText, {
@@ -858,6 +999,14 @@ export default function App() {
         privatePeerId: undefined,
         imageUrl: forwardMsg.imageUrl,
         linkUrl: forwardMsg.linkUrl,
+        folderTitle: forwardMsg.folderTitle,
+        folderCount: forwardMsg.folderCount,
+        fileTitle: forwardMsg.fileTitle,
+        fileMeta: forwardMsg.fileMeta,
+        audioUrl: forwardMsg.audioUrl,
+        audioDuration: forwardMsg.audioDuration,
+        audioTitle: forwardMsg.audioTitle,
+        savedPath: forwardMsg.savedPath,
       });
     }
     setForwardMsg(null);
@@ -977,12 +1126,27 @@ export default function App() {
     showNotice('Contacto bloqueado.');
   };
 
-  const simulateSendFile = (label: string) => {
+  const openSimulatedPath = (label: string, path: string | undefined, isFolder: boolean) => {
+    const targetPath = path || `${settings.downloadDir}\\${label}`;
+    showNotice(
+      isFolder
+        ? `Abriendo carpeta: ${targetPath}`
+        : `Abriendo archivo: ${targetPath}`,
+    );
+  };
+
+  const revealSimulatedPath = (label: string, path?: string) => {
+    const targetPath = path || `${settings.downloadDir}\\${label}`;
+    showNotice(`Mostrando en Explorador: ${targetPath}`);
+  };
+
+  const simulateSendFile = (label: string, meta = '2.4 MB') => {
     const peer = privateTargetId
       ? peers.find((p) => p.peerId === privateTargetId)
       : null;
     const scopeLabel = peer ? peer.nickname : `${activeChannel} (todos los conectados)`;
     const id = Date.now() + Math.floor(Math.random() * 1000);
+    const savedPath = `${settings.downloadDir}\\${label}`;
     setTransfers((prev) => [
       {
         transferId: id,
@@ -992,12 +1156,122 @@ export default function App() {
         pendingDecision: false,
         isPaused: false,
         isActive: true,
+        isFolder: false,
+        savedPath,
       },
       ...prev,
     ]);
-    setDetailsTab(1);
-    setShowDetailsPanel(true);
-    pushMessage(`Enviando "${label}" a ${scopeLabel}...`, { isSystem: true });
+    pushMessage('', {
+      isOwn: true,
+      fileTitle: label,
+      fileMeta: meta,
+      savedPath,
+    });
+  };
+
+  const simulateSendFolder = (folderName: string, fileCount = 8) => {
+    const peer = privateTargetId
+      ? peers.find((p) => p.peerId === privateTargetId)
+      : null;
+    const scopeLabel = peer ? peer.nickname : `${activeChannel} (todos los conectados)`;
+    const savedPath = `${settings.downloadDir}\\${folderName}`;
+    setTransfers((prev) => [
+      {
+        transferId: Date.now() + Math.floor(Math.random() * 1000),
+        title: folderName,
+        progressPercent: 100,
+        statusText: `Carpeta enviada a ${scopeLabel} (${fileCount} archivos · BLAKE3 OK)`,
+        pendingDecision: false,
+        isPaused: false,
+        isActive: false,
+        isFolder: true,
+        fileCount,
+        savedPath,
+      },
+      ...prev,
+    ]);
+    pushMessage('', {
+      isOwn: true,
+      folderTitle: folderName,
+      folderCount: fileCount,
+      savedPath,
+    });
+    showNotice(`Carpeta "${folderName}" (${fileCount} archivos) enviada.`);
+  };
+
+  const handleSendAudioFiles = (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    Array.from(files).forEach((file) => {
+      const url = URL.createObjectURL(file);
+      pushMessage('', {
+        isOwn: true,
+        audioUrl: url,
+        audioTitle: file.name,
+        audioDuration: '00:12',
+        savedPath: `${settings.downloadDir}\\${file.name}`,
+      });
+    });
+    showNotice('Audio enviado al chat.');
+  };
+
+  const startVoiceRecording = () => {
+    if (isRecordingVoice) return;
+    setShowAttachMenu(false);
+    setShowEmojiPicker(false);
+    setRecordingSeconds(0);
+    setIsRecordingVoice(true);
+    if (voiceTimerRef.current) window.clearInterval(voiceTimerRef.current);
+    voiceTimerRef.current = window.setInterval(() => {
+      setRecordingSeconds((s) => s + 1);
+    }, 1000);
+  };
+
+  const cancelVoiceRecording = () => {
+    if (voiceTimerRef.current) {
+      window.clearInterval(voiceTimerRef.current);
+      voiceTimerRef.current = null;
+    }
+    setIsRecordingVoice(false);
+    setRecordingSeconds(0);
+  };
+
+  const stopAndSendVoiceRecording = () => {
+    if (voiceTimerRef.current) {
+      window.clearInterval(voiceTimerRef.current);
+      voiceTimerRef.current = null;
+    }
+    const dur = formatMmSs(Math.max(1, recordingSeconds));
+    setIsRecordingVoice(false);
+    setRecordingSeconds(0);
+    pushMessage('', {
+      isOwn: true,
+      audioTitle: 'Nota de voz',
+      audioDuration: dur,
+      savedPath: `${settings.downloadDir}\\nota_voz.wav`,
+    });
+    showNotice(`Nota de voz (${dur}) enviada.`);
+  };
+
+  const toggleAudioPlay = (msg: ChatMessageItem) => {
+    if (playingAudioMsgId === msg.msgId) {
+      activeAudioRef.current?.pause();
+      activeAudioRef.current = null;
+      setPlayingAudioMsgId(null);
+      return;
+    }
+    activeAudioRef.current?.pause();
+    if (msg.audioUrl) {
+      const audio = new Audio(msg.audioUrl);
+      activeAudioRef.current = audio;
+      audio.onended = () => setPlayingAudioMsgId(null);
+      audio.play().catch(() => {});
+    }
+    setPlayingAudioMsgId(msg.msgId);
+    if (!msg.audioUrl) {
+      window.setTimeout(() => {
+        setPlayingAudioMsgId((curr) => (curr === msg.msgId ? null : curr));
+      }, 2400);
+    }
   };
 
   const handleSendChatImages = (files: FileList | null) => {
@@ -1011,7 +1285,8 @@ export default function App() {
       reader.onload = () => {
         const dataUrl = typeof reader.result === 'string' ? reader.result : '';
         if (!dataUrl) return;
-        pushMessage('', { isOwn: true, imageUrl: dataUrl });
+        const savedPath = `${settings.downloadDir}\\${file.name}`;
+        pushMessage('', { isOwn: true, imageUrl: dataUrl, savedPath });
         setTransfers((prev) => [
           {
             transferId: Date.now() + idx + Math.floor(Math.random() * 1000),
@@ -1021,6 +1296,8 @@ export default function App() {
             pendingDecision: false,
             isPaused: false,
             isActive: false,
+            isFolder: false,
+            savedPath,
           },
           ...prev,
         ]);
@@ -1506,14 +1783,22 @@ export default function App() {
                         >
                           <div className="relative w-8.5 h-8.5 shrink-0">
                             <div
-                              className="w-8.5 h-8.5 rounded-full flex items-center justify-center"
+                              className="w-8.5 h-8.5 rounded-full flex items-center justify-center overflow-hidden"
                               style={{
                                 background: isDm ? palette.accent : palette.bgSurface,
                                 border: `1px solid ${palette.borderStrong}`,
                                 color: isDm ? palette.accentFg : palette.textSecondary,
                               }}
                             >
-                              <User className="w-4 h-4" />
+                              {peer.avatarUrl ? (
+                                <img
+                                  src={peer.avatarUrl}
+                                  alt={peer.nickname}
+                                  className="w-full h-full object-cover"
+                                />
+                              ) : (
+                                <User className="w-4 h-4" />
+                              )}
                             </div>
                             <span
                               className="absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full"
@@ -1719,17 +2004,17 @@ export default function App() {
                   type="button"
                   onClick={() => setShowDetailsPanel((v) => !v)}
                   {...tipProps('Mostrar u ocultar detalles y transferencias')}
-                  className="relative w-8.5 h-8.5 rounded-md flex items-center justify-center cursor-pointer transition-all duration-150 hover:scale-105"
+                  className="h-8.5 px-2 rounded-md flex items-center justify-center gap-1.5 cursor-pointer shrink-0 transition-all duration-150 hover:scale-105"
                   style={{
                     background: showDetailsPanel ? palette.bgSelected : 'transparent',
                     color: showDetailsPanel ? palette.accent : palette.textPrimary,
                     border: showDetailsPanel ? `1px solid ${palette.borderStrong}` : 'none',
                   }}
                 >
-                  <PanelRight className="w-4 h-4" />
+                  <PanelRight className="w-4 h-4 shrink-0" />
                   {transfers.length > 0 && (
                     <span
-                      className="absolute top-0.5 right-0.5 min-w-[15px] h-[15px] px-1 rounded-full text-[9px] font-bold flex items-center justify-center"
+                      className="min-w-[18px] h-[18px] px-1.5 rounded-full text-[10px] font-bold inline-flex items-center justify-center leading-none whitespace-nowrap"
                       style={{ background: palette.accent, color: palette.accentFg }}
                     >
                       {transfers.length}
@@ -1992,8 +2277,27 @@ export default function App() {
               </div>
             )}
 
-            {/* Historial de Mensajes (sin superposición) */}
-            <div className="flex-1 min-h-0 overflow-y-auto px-3 py-3 flex flex-col gap-1.5">
+            {/* Historial de Mensajes (sin superposición + FAB desplazamiento) */}
+            <div
+              className="relative flex-1 min-h-0 flex flex-col overflow-hidden"
+              style={{
+                background:
+                  layoutStyle === 4
+                    ? palette.waChatBg
+                    : layoutStyle === 5
+                      ? palette.tgChatBg
+                      : palette.bgBase,
+              }}
+            >
+              <div
+                ref={chatScrollRef}
+                onScroll={(e) => {
+                  const el = e.currentTarget;
+                  const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+                  setShowScrollToBottom(distFromBottom > 120);
+                }}
+                className="flex-1 min-h-0 overflow-y-auto px-3 py-3 flex flex-col gap-1.5"
+              >
               {visibleMessages.length === 0 ? (
                 <div className="m-auto text-center max-w-md px-6 py-10 flex flex-col items-center gap-2">
                   <MessageSquare className="w-8 h-8" style={{ color: palette.textMuted }} />
@@ -2036,7 +2340,254 @@ export default function App() {
                     );
                   }
 
-                  const canEdit = msg.isOwn && !msg.imageUrl && Boolean(msg.text);
+                  const avatarUrl = resolveSenderAvatar(msg);
+                  const canEdit =
+                    msg.isOwn &&
+                    !msg.imageUrl &&
+                    !msg.folderTitle &&
+                    !msg.fileTitle &&
+                    !msg.audioTitle &&
+                    Boolean(msg.text);
+                  const isWa = layoutStyle === 4;
+                  const isTg = layoutStyle === 5;
+                  const isMessenger = isWa || isTg;
+                  const isAudioPlaying = playingAudioMsgId === msg.msgId;
+
+                  const quoteBlock = msg.replyText ? (
+                    <div
+                      className="mb-1.5 px-2.5 py-1.5 rounded-md border-l-[3px] flex flex-col gap-0.5"
+                      style={{
+                        background: isDark ? 'rgba(0,0,0,0.22)' : 'rgba(0,0,0,0.05)',
+                        borderLeftColor: isWa
+                          ? '#25D366'
+                          : isTg
+                            ? palette.tgTick
+                            : palette.accent,
+                      }}
+                    >
+                      {msg.replySender && (
+                        <span
+                          className="text-[11px] font-bold truncate"
+                          style={{
+                            color: isWa
+                              ? '#25D366'
+                              : isTg
+                                ? palette.tgTick
+                                : palette.accent,
+                          }}
+                        >
+                          {msg.replySender}
+                        </span>
+                      )}
+                      <span
+                        className="text-[11px] truncate"
+                        style={{ color: palette.textSecondary }}
+                      >
+                        {msg.replyText}
+                      </span>
+                    </div>
+                  ) : null;
+
+                  const mediaBlocks = (
+                    <>
+                      {msg.imageUrl && (
+                        <div className="mt-1 flex flex-col gap-1">
+                          <div
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openSimulatedPath('Imagen', msg.savedPath, false);
+                            }}
+                            className="rounded-md overflow-hidden border max-w-[300px] cursor-pointer"
+                            style={{
+                              background: palette.bgBase,
+                              borderColor: palette.borderSubtle,
+                            }}
+                          >
+                            <img
+                              src={msg.imageUrl}
+                              alt="Imagen enviada"
+                              className="max-h-[200px] w-auto object-contain block"
+                            />
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                revealSimulatedPath('Imagen', msg.savedPath);
+                              }}
+                              className="inline-flex items-center gap-1 text-[11px] font-medium cursor-pointer hover:underline"
+                              style={{ color: palette.accent }}
+                            >
+                              <FolderOpen className="w-3 h-3" />
+                              <span>Abrir ubicación</span>
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
+                      {msg.folderTitle && (
+                        <div
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            openSimulatedPath(msg.folderTitle || 'Carpeta', msg.savedPath, true);
+                          }}
+                          className="mt-1 p-2.5 rounded-lg border flex items-center gap-2.5 cursor-pointer transition hover:opacity-95 max-w-[310px]"
+                          style={{
+                            background: isDark ? 'rgba(255,255,255,0.04)' : 'rgba(0,0,0,0.03)',
+                            borderColor: palette.borderSubtle,
+                          }}
+                        >
+                          <div
+                            className="w-9 h-9 rounded-md flex items-center justify-center shrink-0"
+                            style={{
+                              background: `${palette.accent}22`,
+                              color: palette.accent,
+                            }}
+                          >
+                            <Folder className="w-4.5 h-4.5" />
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <div
+                              className="text-xs font-bold truncate"
+                              style={{ color: palette.textPrimary }}
+                            >
+                              {msg.folderTitle}
+                            </div>
+                            <div className="text-[11px]" style={{ color: palette.textSecondary }}>
+                              Carpeta{msg.folderCount ? ` · ${msg.folderCount} archivos` : ''}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              revealSimulatedPath(msg.folderTitle || 'Carpeta', msg.savedPath);
+                            }}
+                            {...tipProps('Abrir ubicación')}
+                            className="w-7 h-7 rounded flex items-center justify-center cursor-pointer shrink-0"
+                            style={{
+                              background: palette.bgControl,
+                              color: palette.accent,
+                              border: `1px solid ${palette.borderSubtle}`,
+                            }}
+                          >
+                            <FolderOpen className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      )}
+
+                      {msg.fileTitle && (
+                        <div
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            openSimulatedPath(msg.fileTitle || 'Archivo', msg.savedPath, false);
+                          }}
+                          className="mt-1 p-2.5 rounded-lg border flex items-center gap-2.5 cursor-pointer transition hover:opacity-95 max-w-[310px]"
+                          style={{
+                            background: isDark ? 'rgba(255,255,255,0.04)' : 'rgba(0,0,0,0.03)',
+                            borderColor: palette.borderSubtle,
+                          }}
+                        >
+                          <div
+                            className="w-9 h-9 rounded-md flex items-center justify-center shrink-0"
+                            style={{
+                              background: `${palette.accent}22`,
+                              color: palette.accent,
+                            }}
+                          >
+                            <FileText className="w-4.5 h-4.5" />
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <div
+                              className="text-xs font-bold truncate"
+                              style={{ color: palette.textPrimary }}
+                            >
+                              {msg.fileTitle}
+                            </div>
+                            <div className="text-[11px]" style={{ color: palette.textSecondary }}>
+                              {msg.fileMeta || 'Archivo'}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              revealSimulatedPath(msg.fileTitle || 'Archivo', msg.savedPath);
+                            }}
+                            {...tipProps('Abrir ubicación')}
+                            className="w-7 h-7 rounded flex items-center justify-center cursor-pointer shrink-0"
+                            style={{
+                              background: palette.bgControl,
+                              color: palette.accent,
+                              border: `1px solid ${palette.borderSubtle}`,
+                            }}
+                          >
+                            <FolderOpen className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      )}
+
+                      {msg.audioTitle && (
+                        <div
+                          className="mt-1 p-2 rounded-lg border flex items-center gap-2.5 min-w-[220px] max-w-[300px]"
+                          style={{
+                            background: isDark ? 'rgba(0,0,0,0.22)' : 'rgba(0,0,0,0.04)',
+                            borderColor: palette.borderSubtle,
+                          }}
+                        >
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              toggleAudioPlay(msg);
+                            }}
+                            {...tipProps(isAudioPlaying ? 'Detener audio' : 'Reproducir audio')}
+                            className="w-8.5 h-8.5 rounded-full flex items-center justify-center shrink-0 cursor-pointer transition hover:scale-105"
+                            style={{
+                              background: isWa ? '#25D366' : palette.accent,
+                              color: palette.accentFg,
+                            }}
+                          >
+                            {isAudioPlaying ? (
+                              <Square className="w-3.5 h-3.5" />
+                            ) : (
+                              <Play className="w-3.5 h-3.5 ml-0.5" />
+                            )}
+                          </button>
+                          <div className="min-w-0 flex-1 flex flex-col gap-1">
+                            <div className="flex items-center justify-between gap-2">
+                              <span
+                                className="text-xs font-semibold truncate flex items-center gap-1"
+                                style={{ color: palette.textPrimary }}
+                              >
+                                <Volume2 className="w-3 h-3 shrink-0" />
+                                <span className="truncate">{msg.audioTitle}</span>
+                              </span>
+                              <span
+                                className="text-[11px] font-mono shrink-0"
+                                style={{ color: palette.textMuted }}
+                              >
+                                {msg.audioDuration || '00:05'}
+                              </span>
+                            </div>
+                            <div
+                              className="h-1.5 rounded-full overflow-hidden"
+                              style={{ background: palette.borderSubtle }}
+                            >
+                              <div
+                                className="h-full rounded-full transition-all duration-300"
+                                style={{
+                                  width: isAudioPlaying ? '78%' : '28%',
+                                  background: isWa ? '#25D366' : palette.accent,
+                                }}
+                              />
+                            </div>
+                          </div>
+                        </div>
+                      )}
+                    </>
+                  );
 
                   const actionToolbar = (
                     <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity shrink-0">
@@ -2047,7 +2598,14 @@ export default function App() {
                             e.stopPropagation();
                             setReplyTo({
                               id: msg.msgId,
-                              preview: `${msg.sender}: ${msg.text || msg.linkUrl || 'Imagen'}`,
+                              sender: msg.sender,
+                              preview:
+                                msg.text ||
+                                msg.folderTitle ||
+                                msg.fileTitle ||
+                                msg.audioTitle ||
+                                msg.linkUrl ||
+                                'Imagen',
                             });
                             composerRef.current?.focus();
                           }}
@@ -2118,6 +2676,10 @@ export default function App() {
                     return (
                       <div
                         key={`${msg.msgId}-${idx}`}
+                        onContextMenu={(e) => {
+                          e.preventDefault();
+                          setContextMessage({ msg, x: e.clientX, y: e.clientY });
+                        }}
                         className={`group flex items-baseline gap-2 px-3 ${padPy} rounded hover:bg-white/5 transition`}
                       >
                         {msg.timestamp && (
@@ -2135,7 +2697,14 @@ export default function App() {
                           className="flex-1 whitespace-pre-wrap break-words leading-snug"
                           style={{ fontSize: `${fontPx}px`, color: palette.textPrimary }}
                         >
-                          {msg.text}
+                          {msg.replyText ? `[Cita ${msg.replySender}: ${msg.replyText}] ` : ''}
+                          {msg.folderTitle
+                            ? `[Carpeta: ${msg.folderTitle}]`
+                            : msg.fileTitle
+                              ? `[Archivo: ${msg.fileTitle}]`
+                              : msg.audioTitle
+                                ? `[Audio: ${msg.audioTitle} (${msg.audioDuration || '00:05'})]`
+                                : msg.text}
                           {msg.isEdited && (
                             <span className="ml-1.5 text-[10px] italic" style={{ color: palette.textMuted }}>
                               (editado)
@@ -2149,7 +2718,14 @@ export default function App() {
 
                   if (layoutStyle === 2) {
                     return (
-                      <div key={`${msg.msgId}-${idx}`} className={`px-2 ${padPy}`}>
+                      <div
+                        key={`${msg.msgId}-${idx}`}
+                        onContextMenu={(e) => {
+                          e.preventDefault();
+                          setContextMessage({ msg, x: e.clientX, y: e.clientY });
+                        }}
+                        className={`px-2 ${padPy}`}
+                      >
                         <div
                           className="group w-full px-3.5 py-2.5 transition"
                           style={{
@@ -2161,14 +2737,18 @@ export default function App() {
                           <div className="flex items-center gap-2 mb-1">
                             {activeSettings.showAvatarsInChat && (
                               <div
-                                className="w-6 h-6 rounded-full flex items-center justify-center shrink-0"
+                                className="w-6 h-6 rounded-full flex items-center justify-center overflow-hidden shrink-0"
                                 style={{
                                   background: palette.bgBase,
                                   border: `1px solid ${palette.borderSubtle}`,
                                   color: palette.accent,
                                 }}
                               >
-                                <User className="w-3.5 h-3.5" />
+                                {avatarUrl ? (
+                                  <img src={avatarUrl} alt={msg.sender} className="w-full h-full object-cover" />
+                                ) : (
+                                  <User className="w-3.5 h-3.5" />
+                                )}
                               </div>
                             )}
                             <span
@@ -2190,14 +2770,8 @@ export default function App() {
                             <span className="flex-1" />
                             {actionToolbar}
                           </div>
-                          {msg.imageUrl && (
-                            <div
-                              className="mt-1 rounded-md overflow-hidden border max-w-[300px]"
-                              style={{ background: palette.bgBase, borderColor: palette.borderSubtle }}
-                            >
-                              <img src={msg.imageUrl} alt="Imagen" className="max-h-[200px] w-auto object-contain block" />
-                            </div>
-                          )}
+                          {quoteBlock}
+                          {mediaBlocks}
                           {msg.text && (
                             <div
                               className="whitespace-pre-wrap break-words leading-snug"
@@ -2211,49 +2785,94 @@ export default function App() {
                     );
                   }
 
-                  const isBubbles = layoutStyle === 1;
+                  const isBubbles = layoutStyle === 1 || isMessenger;
+                  const bubbleBg = isWa
+                    ? msg.isOwn
+                      ? palette.waOwnBg
+                      : palette.waOtherBg
+                    : isTg
+                      ? msg.isOwn
+                        ? palette.tgOwnBg
+                        : palette.tgOtherBg
+                      : !isBubbles
+                        ? 'transparent'
+                        : msg.isOwn
+                          ? palette.ownBubbleBg
+                          : palette.bgSurface;
+                  const bubbleBorder = isWa
+                    ? msg.isOwn
+                      ? palette.waOwnBorder
+                      : palette.borderSubtle
+                    : isTg
+                      ? msg.isOwn
+                        ? palette.tgOwnBorder
+                        : palette.borderSubtle
+                      : isBubbles
+                        ? msg.isOwn
+                          ? palette.ownBubbleBorder
+                          : palette.borderSubtle
+                        : 'transparent';
+
                   return (
                     <div
                       key={`${msg.msgId}-${idx}`}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        setContextMessage({ msg, x: e.clientX, y: e.clientY });
+                      }}
                       className={`flex items-start gap-2 px-2 ${padPy} ${
                         msg.isOwn && isBubbles ? 'justify-end' : 'justify-start'
                       }`}
                     >
                       {activeSettings.showAvatarsInChat && !(msg.isOwn && isBubbles) && (
                         <div
-                          className="w-7.5 h-7.5 rounded-full flex items-center justify-center shrink-0 mt-0.5"
+                          className="w-7.5 h-7.5 rounded-full flex items-center justify-center overflow-hidden shrink-0 mt-0.5"
                           style={{
                             background: palette.bgSurface,
                             border: `1px solid ${palette.borderSubtle}`,
                             color: palette.accent,
                           }}
                         >
-                          <User className="w-4 h-4" />
+                          {avatarUrl ? (
+                            <img src={avatarUrl} alt={msg.sender} className="w-full h-full object-cover" />
+                          ) : (
+                            <User className="w-4 h-4" />
+                          )}
                         </div>
                       )}
 
                       <div
-                        className="group max-w-[74%] px-3 py-2 transition"
+                        className="group max-w-[74%] px-3 py-2 transition shadow-xs"
                         style={{
-                          borderRadius: isBubbles ? radiusCss : '6px',
-                          background: !isBubbles
-                            ? 'transparent'
-                            : msg.isOwn
-                              ? palette.ownBubbleBg
-                              : palette.bgSurface,
-                          border: isBubbles
-                            ? `1px solid ${msg.isOwn ? palette.ownBubbleBorder : palette.borderSubtle}`
-                            : '1px solid transparent',
+                          borderRadius: isMessenger
+                            ? msg.isOwn
+                              ? '14px 4px 14px 14px'
+                              : '4px 14px 14px 14px'
+                            : isBubbles
+                              ? radiusCss
+                              : '6px',
+                          background: bubbleBg,
+                          border: `1px solid ${bubbleBorder}`,
                         }}
                       >
                         <div className="flex items-center gap-2 mb-1">
                           <span
                             className="text-xs font-bold"
-                            style={{ color: msg.isOwn ? palette.accent : palette.textPrimary }}
+                            style={{
+                              color: isWa
+                                ? msg.isOwn
+                                  ? '#25D366'
+                                  : '#34B7F1'
+                                : isTg
+                                  ? palette.tgTick
+                                  : msg.isOwn
+                                    ? palette.accent
+                                    : palette.textPrimary,
+                            }}
                           >
                             {msg.sender}
                           </span>
-                          {msg.timestamp && (
+                          {!isMessenger && msg.timestamp && (
                             <span className="text-[11px]" style={{ color: palette.textMuted }}>
                               {msg.timestamp}
                             </span>
@@ -2267,25 +2886,8 @@ export default function App() {
                           {actionToolbar}
                         </div>
 
-                        {msg.imageUrl && (
-                          <div
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              showNotice('Imagen adjunta en la conversación.');
-                            }}
-                            className="mt-1 rounded-md overflow-hidden border max-w-[300px]"
-                            style={{
-                              background: palette.bgBase,
-                              borderColor: palette.borderSubtle,
-                            }}
-                          >
-                            <img
-                              src={msg.imageUrl}
-                              alt="Imagen enviada"
-                              className="max-h-[200px] w-auto object-contain block"
-                            />
-                          </div>
-                        )}
+                        {quoteBlock}
+                        {mediaBlocks}
 
                         {msg.text && (
                           <div
@@ -2306,7 +2908,7 @@ export default function App() {
                                 e.stopPropagation();
                                 showNotice(`Enlace: ${msg.linkUrl}`);
                               }}
-                              className="inline-flex items-center gap-1.5 px-2 py-1 rounded text-xs font-semibold"
+                              className="inline-flex items-center gap-1.5 px-2 py-1 rounded text-xs font-semibold cursor-pointer"
                               style={{
                                 background: palette.bgSurfaceAlt,
                                 color: palette.accent,
@@ -2318,12 +2920,60 @@ export default function App() {
                             </span>
                           </div>
                         )}
+
+                        {isMessenger && msg.timestamp && (
+                          <div className="mt-1 flex items-center justify-end gap-1">
+                            <span className="text-[10px]" style={{ color: palette.textMuted }}>
+                              {msg.timestamp}
+                            </span>
+                            {msg.isOwn && (
+                              <CheckCheck
+                                className="w-3.5 h-3.5"
+                                style={{ color: isWa ? palette.waTick : palette.tgTick }}
+                              />
+                            )}
+                          </div>
+                        )}
                       </div>
+
+                      {activeSettings.showAvatarsInChat && msg.isOwn && isBubbles && (
+                        <div
+                          className="w-7.5 h-7.5 rounded-full flex items-center justify-center overflow-hidden shrink-0 mt-0.5"
+                          style={{
+                            background: palette.bgSurface,
+                            border: `1px solid ${palette.borderSubtle}`,
+                            color: palette.accent,
+                          }}
+                        >
+                          {avatarUrl ? (
+                            <img src={avatarUrl} alt={msg.sender} className="w-full h-full object-cover" />
+                          ) : (
+                            <User className="w-4 h-4" />
+                          )}
+                        </div>
+                      )}
                     </div>
                   );
                 })
               )}
               <div ref={chatBottomRef} />
+              </div>
+
+              {showScrollToBottom && (
+                <button
+                  type="button"
+                  onClick={() => chatBottomRef.current?.scrollIntoView({ behavior: 'smooth' })}
+                  {...tipProps('Ir al mensaje más reciente')}
+                  className="absolute bottom-3.5 right-4 w-9.5 h-9.5 rounded-full flex items-center justify-center shadow-lg cursor-pointer transition-all duration-150 hover:scale-110"
+                  style={{
+                    background: palette.bgSurface,
+                    color: palette.accent,
+                    border: `1px solid ${palette.borderStrong}`,
+                  }}
+                >
+                  <ChevronDown className="w-5 h-5" />
+                </button>
+              )}
             </div>
 
             {/* Indicador Escribiendo */}
@@ -2412,12 +3062,23 @@ export default function App() {
                 e.currentTarget.value = '';
               }}
             />
+            <input
+              type="file"
+              ref={chatAudioInputRef}
+              className="hidden"
+              accept="audio/*,.wav,.mp3,.ogg"
+              multiple
+              onChange={(e) => {
+                handleSendAudioFiles(e.target.files);
+                e.currentTarget.value = '';
+              }}
+            />
 
             {/* Popover Adjuntos */}
             {showAttachMenu && (
               <div className="px-4 pb-1.5">
                 <div
-                  className="w-68 p-1.5 rounded-lg flex flex-col gap-0.5 shadow-lg"
+                  className="w-72 p-1.5 rounded-lg flex flex-col gap-0.5 shadow-lg"
                   style={{
                     background: palette.bgSurface,
                     border: `1px solid ${palette.borderStrong}`,
@@ -2445,6 +3106,18 @@ export default function App() {
                     type="button"
                     onClick={() => {
                       setShowAttachMenu(false);
+                      chatAudioInputRef.current?.click();
+                    }}
+                    className="h-8 px-2 rounded flex items-center gap-2 text-xs text-left cursor-pointer"
+                    style={{ color: palette.textPrimary }}
+                  >
+                    <Volume2 className="w-3.5 h-3.5" style={{ color: palette.accent }} />
+                    <span>Enviar audio / nota (.wav, .mp3)...</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowAttachMenu(false);
                       simulateSendFile('Reporte_Red_LAN.pdf');
                     }}
                     className="h-8 px-2 rounded flex items-center gap-2 text-xs text-left cursor-pointer"
@@ -2457,7 +3130,7 @@ export default function App() {
                     type="button"
                     onClick={() => {
                       setShowAttachMenu(false);
-                      simulateSendFile('Carpeta_Compartida.zip');
+                      simulateSendFolder('Fondos', 8);
                     }}
                     className="h-8 px-2 rounded flex items-center gap-2 text-xs text-left cursor-pointer"
                     style={{ color: palette.textPrimary }}
@@ -2469,7 +3142,7 @@ export default function App() {
                     type="button"
                     onClick={() => {
                       setShowAttachMenu(false);
-                      simulateSendFile('Captura_Pantalla.bmp');
+                      simulateSendFile('Captura_Pantalla.bmp', '1.8 MB');
                     }}
                     className="h-8 px-2 rounded flex items-center gap-2 text-xs text-left cursor-pointer"
                     style={{ color: palette.textPrimary }}
@@ -2545,99 +3218,218 @@ export default function App() {
               </div>
             )}
 
-            {/* Barra de Entrada Multilínea Transparente */}
-            <div className="px-3.5 pt-1 pb-3.5 shrink-0">
-              <div
-                className="px-2 py-1.5 rounded-lg flex items-center gap-1.5"
-                style={{
-                  background: palette.bgInput,
-                  border: `1px solid ${
-                    privateTargetId
-                      ? palette.privateAccent
-                      : activeChannel === '#Main'
-                        ? palette.borderSubtle
-                        : palette.channelAccent
-                  }`,
-                }}
-              >
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowEmojiPicker(false);
-                    setShowAttachMenu((v) => !v);
-                  }}
-                  {...tipProps('Adjuntar imagen, archivo o carpeta')}
-                  className="w-8.5 h-8.5 rounded-md flex items-center justify-center cursor-pointer shrink-0 transition-all duration-150 hover:scale-105"
+            {/* Barra de Entrada Multilínea (estilo Fluent o WhatsApp/Telegram) */}
+            <div
+              className="px-3.5 pt-1 pb-3.5 shrink-0"
+              style={{
+                background:
+                  layoutStyle === 4
+                    ? palette.waChatBg
+                    : layoutStyle === 5
+                      ? palette.tgChatBg
+                      : 'transparent',
+              }}
+            >
+              {isRecordingVoice ? (
+                <div
+                  className={`px-3 py-1.5 flex items-center gap-2.5 ${
+                    layoutStyle === 4 || layoutStyle === 5 ? 'rounded-full' : 'rounded-lg'
+                  }`}
                   style={{
-                    background: showAttachMenu ? palette.bgSelected : 'transparent',
-                    color: showAttachMenu ? palette.accent : palette.textPrimary,
+                    background: palette.bgInput,
+                    border: `1px solid ${palette.dangerFg}`,
                   }}
                 >
-                  <Paperclip className="w-4.5 h-4.5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowAttachMenu(false);
-                    setShowEmojiPicker((v) => !v);
-                  }}
-                  {...tipProps('Insertar emoji')}
-                  className="w-8.5 h-8.5 rounded-md flex items-center justify-center cursor-pointer shrink-0 transition-all duration-150 hover:scale-105"
-                  style={{
-                    background: showEmojiPicker ? palette.bgSelected : 'transparent',
-                    color: showEmojiPicker ? palette.accent : palette.textPrimary,
-                  }}
-                >
-                  <Smile className="w-4.5 h-4.5" />
-                </button>
+                  <span className="w-2.5 h-2.5 rounded-full bg-red-500 animate-pulse shrink-0" />
+                  <span
+                    className="text-xs font-mono font-bold shrink-0"
+                    style={{ color: palette.dangerFg }}
+                  >
+                    Grabando audio · {formatMmSs(recordingSeconds)}
+                  </span>
+                  <span className="flex-1" />
+                  <button
+                    type="button"
+                    onClick={cancelVoiceRecording}
+                    {...tipProps('Cancelar grabación')}
+                    className="h-8 px-2.5 rounded-full flex items-center gap-1 text-xs font-medium cursor-pointer"
+                    style={{
+                      background: palette.bgControl,
+                      color: palette.dangerFg,
+                      border: `1px solid ${palette.borderSubtle}`,
+                    }}
+                  >
+                    <X className="w-3.5 h-3.5" />
+                    <span>Cancelar</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={stopAndSendVoiceRecording}
+                    {...tipProps('Enviar nota de voz')}
+                    className="w-9 h-9 rounded-full flex items-center justify-center cursor-pointer shrink-0 transition hover:scale-105"
+                    style={{
+                      background: layoutStyle === 4 ? '#25D366' : palette.accent,
+                      color: palette.accentFg,
+                    }}
+                  >
+                    <Send className="w-4 h-4" />
+                  </button>
+                </div>
+              ) : (
+                <div className="flex items-end gap-2">
+                  <div
+                    className={`flex-1 px-2.5 py-1.5 flex items-center gap-1.5 ${
+                      layoutStyle === 4 || layoutStyle === 5 ? 'rounded-3xl' : 'rounded-lg'
+                    }`}
+                    style={{
+                      background: palette.bgInput,
+                      border: `1px solid ${
+                        privateTargetId
+                          ? palette.privateAccent
+                          : activeChannel === '#Main'
+                            ? palette.borderSubtle
+                            : palette.channelAccent
+                      }`,
+                    }}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowAttachMenu(false);
+                        setShowEmojiPicker((v) => !v);
+                      }}
+                      {...tipProps('Insertar emoji')}
+                      className="w-8.5 h-8.5 rounded-full flex items-center justify-center cursor-pointer shrink-0 transition-all duration-150 hover:scale-105"
+                      style={{
+                        background: showEmojiPicker ? palette.bgSelected : 'transparent',
+                        color: showEmojiPicker ? palette.accent : palette.textPrimary,
+                      }}
+                    >
+                      <Smile className="w-4.5 h-4.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowEmojiPicker(false);
+                        setShowAttachMenu((v) => !v);
+                      }}
+                      {...tipProps('Adjuntar imagen, audio, archivo o carpeta')}
+                      className="w-8.5 h-8.5 rounded-full flex items-center justify-center cursor-pointer shrink-0 transition-all duration-150 hover:scale-105"
+                      style={{
+                        background: showAttachMenu ? palette.bgSelected : 'transparent',
+                        color: showAttachMenu ? palette.accent : palette.textPrimary,
+                      }}
+                    >
+                      <Paperclip className="w-4.5 h-4.5" />
+                    </button>
 
-                <textarea
-                  ref={composerRef}
-                  rows={Math.min(4, Math.max(1, draftText.split('\n').length))}
-                  value={draftText}
-                  onChange={(e) => setDraftText(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' && !e.shiftKey) {
-                      e.preventDefault();
-                      handleSendInput(draftText);
-                      setDraftText('');
-                      setShowAttachMenu(false);
-                      setShowEmojiPicker(false);
-                    }
-                  }}
-                  placeholder={
-                    editingMsg
-                      ? 'Edita tu mensaje (Enter guarda)...'
-                      : privateTargetId
-                        ? `Mensaje PRIVADO para ${privateTargetNick} (Enter envía)...`
-                        : `Mensaje para ${activeChannel} (Enter envía, Shift+Enter salto)...`
-                  }
-                  className="flex-1 bg-transparent outline-none resize-none py-1.5 px-1 leading-snug"
-                  style={{
-                    fontSize: `${fontPx}px`,
-                    color: palette.textPrimary,
-                  }}
-                />
+                    <textarea
+                      ref={composerRef}
+                      rows={Math.min(4, Math.max(1, draftText.split('\n').length))}
+                      value={draftText}
+                      onChange={(e) => setDraftText(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && !e.shiftKey) {
+                          e.preventDefault();
+                          handleSendInput(draftText);
+                          setDraftText('');
+                          setShowAttachMenu(false);
+                          setShowEmojiPicker(false);
+                        }
+                      }}
+                      placeholder={
+                        editingMsg
+                          ? 'Edita tu mensaje (Enter guarda)...'
+                          : privateTargetId
+                            ? `Mensaje PRIVADO para ${privateTargetNick}...`
+                            : `Mensaje para ${activeChannel}...`
+                      }
+                      className="flex-1 bg-transparent outline-none resize-none py-1.5 px-1 leading-snug"
+                      style={{
+                        fontSize: `${fontPx}px`,
+                        color: palette.textPrimary,
+                      }}
+                    />
 
-                <button
-                  type="button"
-                  disabled={!draftText.trim()}
-                  onClick={() => {
-                    handleSendInput(draftText);
-                    setDraftText('');
-                    setShowAttachMenu(false);
-                    setShowEmojiPicker(false);
-                  }}
-                  {...tipProps(editingMsg ? 'Guardar mensaje editado' : 'Enviar mensaje')}
-                  className="w-8.5 h-8.5 rounded-md flex items-center justify-center cursor-pointer shrink-0 disabled:opacity-40 transition-all duration-150 hover:scale-105"
-                  style={{
-                    background: draftText.trim() ? palette.accent : 'transparent',
-                    color: draftText.trim() ? palette.accentFg : palette.textPrimary,
-                  }}
-                >
-                  {editingMsg ? <Check className="w-4 h-4" /> : <Send className="w-4 h-4" />}
-                </button>
-              </div>
+                    {!(layoutStyle === 4 || layoutStyle === 5) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (draftText.trim() || editingMsg) {
+                            handleSendInput(draftText);
+                            setDraftText('');
+                            setShowAttachMenu(false);
+                            setShowEmojiPicker(false);
+                          } else {
+                            startVoiceRecording();
+                          }
+                        }}
+                        {...tipProps(
+                          editingMsg
+                            ? 'Guardar mensaje editado'
+                            : draftText.trim()
+                              ? 'Enviar mensaje'
+                              : 'Grabar nota de voz',
+                        )}
+                        className="w-8.5 h-8.5 rounded-md flex items-center justify-center cursor-pointer shrink-0 transition-all duration-150 hover:scale-105"
+                        style={{
+                          background: draftText.trim() ? palette.accent : 'transparent',
+                          color: draftText.trim() ? palette.accentFg : palette.textPrimary,
+                        }}
+                      >
+                        {editingMsg ? (
+                          <Check className="w-4 h-4" />
+                        ) : draftText.trim() ? (
+                          <Send className="w-4 h-4" />
+                        ) : (
+                          <Mic className="w-4 h-4" />
+                        )}
+                      </button>
+                    )}
+                  </div>
+
+                  {(layoutStyle === 4 || layoutStyle === 5) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (draftText.trim() || editingMsg) {
+                          handleSendInput(draftText);
+                          setDraftText('');
+                          setShowAttachMenu(false);
+                          setShowEmojiPicker(false);
+                        } else {
+                          startVoiceRecording();
+                        }
+                      }}
+                      {...tipProps(
+                        editingMsg
+                          ? 'Guardar mensaje editado'
+                          : draftText.trim()
+                            ? 'Enviar mensaje'
+                            : 'Grabar nota de voz',
+                      )}
+                      className="w-10.5 h-10.5 rounded-full flex items-center justify-center cursor-pointer shrink-0 shadow-sm transition-all duration-150 hover:scale-105"
+                      style={{
+                        background:
+                          layoutStyle === 4
+                            ? '#25D366'
+                            : layoutStyle === 5
+                              ? palette.tgTick
+                              : palette.accent,
+                        color: '#FFFFFF',
+                      }}
+                    >
+                      {editingMsg ? (
+                        <Check className="w-4.5 h-4.5" />
+                      ) : draftText.trim() ? (
+                        <Send className="w-4.5 h-4.5" />
+                      ) : (
+                        <Mic className="w-4.5 h-4.5" />
+                      )}
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
           </main>
 
@@ -2652,9 +3444,9 @@ export default function App() {
               }}
             >
               {/* Tabs Segmentados */}
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 min-w-0">
                 <div
-                  className="flex-1 h-8.5 p-[3px] rounded-md flex gap-[3px]"
+                  className="flex-1 min-w-0 h-8.5 p-[3px] rounded-md flex gap-[3px]"
                   style={{
                     background: palette.bgBase,
                     border: `1px solid ${palette.borderSubtle}`,
@@ -2663,7 +3455,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => setDetailsTab(0)}
-                    className={`flex-1 rounded text-xs cursor-pointer ${
+                    className={`flex-1 min-w-0 px-2 rounded text-xs cursor-pointer whitespace-nowrap truncate ${
                       detailsTab === 0 ? 'font-semibold' : 'font-medium'
                     }`}
                     style={{
@@ -2676,7 +3468,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => setDetailsTab(1)}
-                    className={`flex-1 rounded text-xs cursor-pointer ${
+                    className={`flex-[1.35] min-w-0 px-2 rounded text-xs cursor-pointer whitespace-nowrap flex items-center justify-center gap-1.5 ${
                       detailsTab === 1 ? 'font-semibold' : 'font-medium'
                     }`}
                     style={{
@@ -2684,13 +3476,23 @@ export default function App() {
                       color: detailsTab === 1 ? palette.textPrimary : palette.textSecondary,
                     }}
                   >
-                    Transferencias ({transfers.length})
+                    <span className="truncate">Transferencias</span>
+                    <span
+                      className="min-w-[18px] h-4 px-1.5 rounded-full text-[10px] font-bold inline-flex items-center justify-center leading-none shrink-0"
+                      style={{
+                        background:
+                          detailsTab === 1 ? palette.accent : palette.bgControl,
+                        color: detailsTab === 1 ? palette.accentFg : palette.textSecondary,
+                      }}
+                    >
+                      {transfers.length}
+                    </span>
                   </button>
                 </div>
                 <button
                   type="button"
                   onClick={() => setShowDetailsPanel(false)}
-                  className="w-8.5 h-8.5 rounded-md flex items-center justify-center cursor-pointer"
+                  className="w-8.5 h-8.5 rounded-md flex items-center justify-center cursor-pointer shrink-0"
                   style={{ color: palette.textPrimary }}
                 >
                   <X className="w-4 h-4" />
@@ -2724,15 +3526,25 @@ export default function App() {
                       }}
                     >
                       <div className="flex items-center gap-3">
-                        <div
-                          className="relative w-11 h-11 rounded-full flex items-center justify-center shrink-0"
-                          style={{
-                            background: palette.bgSelected,
-                            border: `1px solid ${palette.borderStrong}`,
-                            color: palette.accent,
-                          }}
-                        >
-                          <User className="w-5.5 h-5.5" />
+                        <div className="relative w-11 h-11 shrink-0">
+                          <div
+                            className="w-11 h-11 rounded-full flex items-center justify-center overflow-hidden"
+                            style={{
+                              background: palette.bgSelected,
+                              border: `1px solid ${palette.borderStrong}`,
+                              color: palette.accent,
+                            }}
+                          >
+                            {selectedPeer.avatarUrl ? (
+                              <img
+                                src={selectedPeer.avatarUrl}
+                                alt={selectedPeer.nickname}
+                                className="w-full h-full object-cover"
+                              />
+                            ) : (
+                              <User className="w-5.5 h-5.5" />
+                            )}
+                          </div>
                           <span
                             className="absolute bottom-0 right-0 w-3 h-3 rounded-full"
                             style={{
@@ -2883,22 +3695,34 @@ export default function App() {
                   </div>
                 </div>
               ) : (
-                <div className="flex-1 min-h-0 overflow-y-auto flex flex-col gap-2">
+                <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden flex flex-col gap-2 w-full">
                   {transfers.length > 0 && (
-                    <div className="flex items-center justify-between gap-2">
-                      <span
-                        className="text-[11px] font-semibold"
-                        style={{ color: palette.textMuted }}
-                      >
-                        Recibidos y enviados ({transfers.length})
-                      </span>
+                    <div className="flex items-center justify-between gap-2 w-full min-w-0">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span
+                          className="text-[11px] font-semibold truncate"
+                          style={{ color: palette.textMuted }}
+                        >
+                          Recibidos y enviados
+                        </span>
+                        <span
+                          className="min-w-[18px] h-4 px-1.5 rounded-full text-[10px] font-bold inline-flex items-center justify-center leading-none shrink-0"
+                          style={{
+                            background: palette.bgSurface,
+                            color: palette.textSecondary,
+                            border: `1px solid ${palette.borderSubtle}`,
+                          }}
+                        >
+                          {transfers.length}
+                        </span>
+                      </div>
                       <button
                         type="button"
                         onClick={() => {
                           setTransfers((prev) => prev.filter((x) => x.isActive));
                           showNotice('Transferencias finalizadas limpiadas.');
                         }}
-                        className="h-7 px-2.5 rounded text-xs font-medium cursor-pointer"
+                        className="h-7 px-2.5 rounded text-xs font-medium cursor-pointer shrink-0"
                         style={{
                           background: palette.bgControl,
                           color: palette.textPrimary,
@@ -2911,7 +3735,7 @@ export default function App() {
                   )}
                   {transfers.length === 0 ? (
                     <div
-                      className="p-4 rounded-lg text-center flex flex-col items-center gap-2"
+                      className="w-full p-4 rounded-lg text-center flex flex-col items-center gap-2"
                       style={{
                         background: palette.bgSurface,
                         border: `1px solid ${palette.borderSubtle}`,
@@ -2926,173 +3750,235 @@ export default function App() {
                       </div>
                     </div>
                   ) : (
-                    transfers.map((tr) => (
-                      <div
-                        key={tr.transferId}
-                        className="p-3 rounded-lg flex flex-col gap-2"
-                        style={{
-                          background: palette.bgSurface,
-                          border: `1px solid ${
-                            tr.pendingDecision ? palette.accent : palette.borderSubtle
-                          }`,
-                        }}
-                      >
-                        <div className="flex items-start gap-2">
-                          <FileText
-                            className="w-4 h-4 shrink-0 mt-0.5"
-                            style={{ color: palette.accent }}
-                          />
-                          <div className="min-w-0 flex-1">
-                            <div
-                              className="text-[13px] font-semibold break-words"
+                    transfers.map((tr) => {
+                      const canOpen = !tr.isActive && !tr.pendingDecision;
+                      return (
+                        <div
+                          key={tr.transferId}
+                          onClick={() => {
+                            if (canOpen) {
+                              openSimulatedPath(tr.title, tr.savedPath, Boolean(tr.isFolder));
+                            }
+                          }}
+                          onContextMenu={(e) => {
+                            e.preventDefault();
+                            setContextTransfer({ tr, x: e.clientX, y: e.clientY });
+                          }}
+                          className={`w-full min-w-0 p-3 rounded-lg flex flex-col gap-2 transition ${
+                            canOpen ? 'cursor-pointer hover:opacity-95' : ''
+                          }`}
+                          style={{
+                            background: palette.bgSurface,
+                            border: `1px solid ${
+                              tr.pendingDecision ? palette.accent : palette.borderSubtle
+                            }`,
+                          }}
+                        >
+                          <div className="flex items-start gap-2 min-w-0">
+                            {tr.isFolder ? (
+                              <Folder
+                                className="w-4 h-4 shrink-0 mt-0.5"
+                                style={{ color: palette.accent }}
+                              />
+                            ) : (
+                              <FileText
+                                className="w-4 h-4 shrink-0 mt-0.5"
+                                style={{ color: palette.accent }}
+                              />
+                            )}
+                            <div className="min-w-0 flex-1">
+                              <div
+                                className="text-[13px] font-semibold break-words"
+                                style={{ color: palette.textPrimary }}
+                              >
+                                {tr.title}
+                              </div>
+                              <div
+                                className="text-[11px] break-words"
+                                style={{ color: palette.textSecondary }}
+                              >
+                                {tr.statusText}
+                              </div>
+                            </div>
+                            <span
+                              className="text-xs font-bold shrink-0"
                               style={{ color: palette.textPrimary }}
                             >
-                              {tr.title}
-                            </div>
-                            <div
-                              className="text-[11px] break-words"
-                              style={{ color: palette.textSecondary }}
-                            >
-                              {tr.statusText}
-                            </div>
+                              {tr.progressPercent}%
+                            </span>
+                            {!tr.isActive && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setTransfers((prev) =>
+                                    prev.filter((x) => x.transferId !== tr.transferId),
+                                  );
+                                }}
+                                className="w-6 h-6 rounded flex items-center justify-center cursor-pointer shrink-0"
+                                style={{ color: palette.textSecondary }}
+                                title="Quitar de la lista"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                              </button>
+                            )}
                           </div>
-                          <span
-                            className="text-xs font-bold shrink-0"
-                            style={{ color: palette.textPrimary }}
+
+                          <div
+                            className="h-1.5 rounded-full overflow-hidden w-full"
+                            style={{ background: palette.bgBase }}
                           >
-                            {tr.progressPercent}%
-                          </span>
-                          {!tr.isActive && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setTransfers((prev) =>
-                                  prev.filter((x) => x.transferId !== tr.transferId),
-                                )
-                              }
-                              className="w-6 h-6 rounded flex items-center justify-center cursor-pointer shrink-0"
-                              style={{ color: palette.textSecondary }}
-                              title="Quitar de la lista"
-                            >
-                              <X className="w-3.5 h-3.5" />
-                            </button>
+                            <div
+                              className="h-full rounded-full transition-all"
+                              style={{
+                                width: `${Math.max(0, Math.min(100, tr.progressPercent))}%`,
+                                background: tr.isPaused ? '#F59E0B' : palette.accent,
+                              }}
+                            />
+                          </div>
+
+                          {canOpen && (
+                            <div className="flex items-center gap-1.5 w-full min-w-0">
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  openSimulatedPath(tr.title, tr.savedPath, Boolean(tr.isFolder));
+                                }}
+                                className="flex-1 h-7 px-2 rounded text-xs font-semibold cursor-pointer truncate"
+                                style={{
+                                  background: palette.bgControl,
+                                  color: palette.accent,
+                                  border: `1px solid ${palette.borderSubtle}`,
+                                }}
+                              >
+                                {tr.isFolder ? 'Abrir carpeta' : 'Abrir'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  revealSimulatedPath(tr.title, tr.savedPath);
+                                }}
+                                className="flex-1 h-7 px-2 rounded text-xs font-medium cursor-pointer flex items-center justify-center gap-1 truncate"
+                                style={{
+                                  background: palette.bgControl,
+                                  color: palette.textPrimary,
+                                  border: `1px solid ${palette.borderSubtle}`,
+                                }}
+                              >
+                                <FolderOpen className="w-3 h-3 shrink-0" />
+                                <span className="truncate">Ubicación</span>
+                              </button>
+                            </div>
+                          )}
+
+                          {(tr.pendingDecision || tr.isActive) && (
+                            <div className="flex gap-1.5 w-full min-w-0">
+                              {tr.pendingDecision && (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setTransfers((prev) =>
+                                        prev.map((x) =>
+                                          x.transferId === tr.transferId
+                                            ? {
+                                                ...x,
+                                                pendingDecision: false,
+                                                isActive: true,
+                                                progressPercent: 12,
+                                                statusText: 'Recibiendo · 12%',
+                                              }
+                                            : x,
+                                        ),
+                                      );
+                                    }}
+                                    className="flex-1 h-7 rounded text-xs font-semibold cursor-pointer"
+                                    style={{ background: palette.accent, color: palette.accentFg }}
+                                  >
+                                    Aceptar
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setTransfers((prev) =>
+                                        prev.filter((x) => x.transferId !== tr.transferId),
+                                      );
+                                    }}
+                                    className="flex-1 h-7 rounded text-xs font-medium cursor-pointer"
+                                    style={{
+                                      background: palette.bgControl,
+                                      color: palette.textPrimary,
+                                      border: `1px solid ${palette.borderSubtle}`,
+                                    }}
+                                  >
+                                    Rechazar
+                                  </button>
+                                </>
+                              )}
+                              {tr.isActive && (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setTransfers((prev) =>
+                                        prev.map((x) =>
+                                          x.transferId === tr.transferId
+                                            ? {
+                                                ...x,
+                                                isPaused: !x.isPaused,
+                                                statusText: !x.isPaused
+                                                  ? 'Pausado por usuario'
+                                                  : `Transfiriendo · ${x.progressPercent}%`,
+                                              }
+                                            : x,
+                                        ),
+                                      );
+                                    }}
+                                    className="flex-1 h-7 rounded text-xs font-medium cursor-pointer"
+                                    style={{
+                                      background: palette.bgControl,
+                                      color: palette.textPrimary,
+                                      border: `1px solid ${palette.borderSubtle}`,
+                                    }}
+                                  >
+                                    {tr.isPaused ? 'Reanudar' : 'Pausar'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setTransfers((prev) =>
+                                        prev.filter((x) => x.transferId !== tr.transferId),
+                                      );
+                                    }}
+                                    className="flex-1 h-7 rounded text-xs font-medium cursor-pointer"
+                                    style={{
+                                      background: palette.bgControl,
+                                      color: palette.textPrimary,
+                                      border: `1px solid ${palette.borderSubtle}`,
+                                    }}
+                                  >
+                                    Cancelar
+                                  </button>
+                                </>
+                              )}
+                            </div>
                           )}
                         </div>
-
-                        <div
-                          className="h-1.5 rounded-full overflow-hidden"
-                          style={{ background: palette.bgBase }}
-                        >
-                          <div
-                            className="h-full rounded-full transition-all"
-                            style={{
-                              width: `${Math.max(0, Math.min(100, tr.progressPercent))}%`,
-                              background: tr.isPaused ? '#F59E0B' : palette.accent,
-                            }}
-                          />
-                        </div>
-
-                        {(tr.pendingDecision || tr.isActive) && (
-                          <div className="flex gap-1.5">
-                            {tr.pendingDecision && (
-                              <>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setTransfers((prev) =>
-                                      prev.map((x) =>
-                                        x.transferId === tr.transferId
-                                          ? {
-                                              ...x,
-                                              pendingDecision: false,
-                                              isActive: true,
-                                              progressPercent: 12,
-                                              statusText: 'Recibiendo · 12%',
-                                            }
-                                          : x,
-                                      ),
-                                    )
-                                  }
-                                  className="flex-1 h-7 rounded text-xs font-semibold cursor-pointer"
-                                  style={{ background: palette.accent, color: palette.accentFg }}
-                                >
-                                  Aceptar
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setTransfers((prev) =>
-                                      prev.filter((x) => x.transferId !== tr.transferId),
-                                    )
-                                  }
-                                  className="flex-1 h-7 rounded text-xs font-medium cursor-pointer"
-                                  style={{
-                                    background: palette.bgControl,
-                                    color: palette.textPrimary,
-                                    border: `1px solid ${palette.borderSubtle}`,
-                                  }}
-                                >
-                                  Rechazar
-                                </button>
-                              </>
-                            )}
-                            {tr.isActive && (
-                              <>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setTransfers((prev) =>
-                                      prev.map((x) =>
-                                        x.transferId === tr.transferId
-                                          ? {
-                                              ...x,
-                                              isPaused: !x.isPaused,
-                                              statusText: !x.isPaused
-                                                ? 'Pausado por usuario'
-                                                : `Transfiriendo · ${x.progressPercent}%`,
-                                            }
-                                          : x,
-                                      ),
-                                    )
-                                  }
-                                  className="flex-1 h-7 rounded text-xs font-medium cursor-pointer"
-                                  style={{
-                                    background: palette.bgControl,
-                                    color: palette.textPrimary,
-                                    border: `1px solid ${palette.borderSubtle}`,
-                                  }}
-                                >
-                                  {tr.isPaused ? 'Reanudar' : 'Pausar'}
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setTransfers((prev) =>
-                                      prev.filter((x) => x.transferId !== tr.transferId),
-                                    )
-                                  }
-                                  className="flex-1 h-7 rounded text-xs font-medium cursor-pointer"
-                                  style={{
-                                    background: palette.bgControl,
-                                    color: palette.textPrimary,
-                                    border: `1px solid ${palette.borderSubtle}`,
-                                  }}
-                                >
-                                  Cancelar
-                                </button>
-                              </>
-                            )}
-                          </div>
-                        )}
-                      </div>
-                    ))
+                      );
+                    })
                   )}
                 </div>
               )}
             </aside>
           )}
 
-          {/* Menú Contextual Flotante */}
+          {/* Menú Contextual Flotante (Peers) */}
           {contextPeer && (
             <div
               className="fixed inset-0 z-40"
@@ -3172,6 +4058,226 @@ export default function App() {
                 >
                   <Ban className="w-3.5 h-3.5" />
                   <span>Bloquear contacto</span>
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Menú Contextual Flotante (Transferencias) */}
+          {contextTransfer && (
+            <div
+              className="fixed inset-0 z-40"
+              onClick={() => setContextTransfer(null)}
+            >
+              <div
+                onClick={(e) => e.stopPropagation()}
+                className="absolute w-56 p-1.5 rounded-lg flex flex-col gap-0.5 shadow-xl"
+                style={{
+                  left: `${Math.max(12, Math.min(windowSize.width - 236, contextTransfer.x))}px`,
+                  top: `${Math.max(50, Math.min(windowSize.height - 190, contextTransfer.y))}px`,
+                  background: palette.bgBase,
+                  border: `1px solid ${palette.borderStrong}`,
+                }}
+              >
+                <div
+                  className="px-2 py-1 text-[11px] font-bold truncate"
+                  style={{ color: palette.textMuted }}
+                >
+                  {contextTransfer.tr.title}
+                </div>
+                <div className="h-[1px]" style={{ background: palette.borderSubtle }} />
+                {!contextTransfer.tr.isActive && !contextTransfer.tr.pendingDecision && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        openSimulatedPath(
+                          contextTransfer.tr.title,
+                          contextTransfer.tr.savedPath,
+                          Boolean(contextTransfer.tr.isFolder),
+                        );
+                        setContextTransfer(null);
+                      }}
+                      className="h-8 px-2 rounded flex items-center gap-2 text-xs cursor-pointer hover:opacity-90"
+                      style={{ color: palette.textPrimary }}
+                    >
+                      {contextTransfer.tr.isFolder ? (
+                        <Folder className="w-3.5 h-3.5" style={{ color: palette.accent }} />
+                      ) : (
+                        <FileText className="w-3.5 h-3.5" style={{ color: palette.accent }} />
+                      )}
+                      <span>
+                        {contextTransfer.tr.isFolder ? 'Abrir carpeta' : 'Abrir archivo'}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        revealSimulatedPath(
+                          contextTransfer.tr.title,
+                          contextTransfer.tr.savedPath,
+                        );
+                        setContextTransfer(null);
+                      }}
+                      className="h-8 px-2 rounded flex items-center gap-2 text-xs cursor-pointer hover:opacity-90"
+                      style={{ color: palette.textPrimary }}
+                    >
+                      <FolderOpen className="w-3.5 h-3.5" />
+                      <span>Abrir ubicación</span>
+                    </button>
+                  </>
+                )}
+                {!contextTransfer.tr.isActive && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTransfers((prev) =>
+                        prev.filter((x) => x.transferId !== contextTransfer.tr.transferId),
+                      );
+                      setContextTransfer(null);
+                    }}
+                    className="h-8 px-2 rounded flex items-center gap-2 text-xs cursor-pointer hover:opacity-90"
+                    style={{ color: palette.dangerFg }}
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Quitar de la lista</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Menú Contextual Flotante (Mensajes de Chat) */}
+          {contextMessage && (
+            <div
+              className="fixed inset-0 z-40"
+              onClick={() => setContextMessage(null)}
+            >
+              <div
+                onClick={(e) => e.stopPropagation()}
+                className="absolute w-52 p-1.5 rounded-lg flex flex-col gap-0.5 shadow-xl"
+                style={{
+                  left: `${Math.max(12, Math.min(windowSize.width - 220, contextMessage.x))}px`,
+                  top: `${Math.max(50, Math.min(windowSize.height - 230, contextMessage.y))}px`,
+                  background: palette.bgBase,
+                  border: `1px solid ${palette.borderStrong}`,
+                }}
+              >
+                <div
+                  className="px-2 py-1 text-[11px] font-bold truncate"
+                  style={{ color: palette.textMuted }}
+                >
+                  {contextMessage.msg.sender}
+                </div>
+                <div className="h-[1px]" style={{ background: palette.borderSubtle }} />
+                {contextMessage.msg.msgId > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const m = contextMessage.msg;
+                      setReplyTo({
+                        id: m.msgId,
+                        sender: m.sender,
+                        preview:
+                          m.text ||
+                          m.folderTitle ||
+                          m.fileTitle ||
+                          m.audioTitle ||
+                          m.linkUrl ||
+                          'Imagen',
+                      });
+                      setContextMessage(null);
+                      composerRef.current?.focus();
+                    }}
+                    className="h-8 px-2 rounded flex items-center gap-2 text-xs cursor-pointer hover:opacity-90"
+                    style={{ color: palette.textPrimary }}
+                  >
+                    <Reply className="w-3.5 h-3.5" style={{ color: palette.accent }} />
+                    <span>Responder</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleCopyMessage(contextMessage.msg);
+                    setContextMessage(null);
+                  }}
+                  className="h-8 px-2 rounded flex items-center gap-2 text-xs cursor-pointer hover:opacity-90"
+                  style={{ color: palette.textPrimary }}
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                  <span>Copiar</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setForwardMsg(contextMessage.msg);
+                    setContextMessage(null);
+                  }}
+                  className="h-8 px-2 rounded flex items-center gap-2 text-xs cursor-pointer hover:opacity-90"
+                  style={{ color: palette.textPrimary }}
+                >
+                  <Forward className="w-3.5 h-3.5" />
+                  <span>Reenviar</span>
+                </button>
+                {(contextMessage.msg.savedPath ||
+                  contextMessage.msg.folderTitle ||
+                  contextMessage.msg.fileTitle ||
+                  contextMessage.msg.imageUrl ||
+                  contextMessage.msg.audioTitle) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      revealSimulatedPath(
+                        contextMessage.msg.folderTitle ||
+                          contextMessage.msg.fileTitle ||
+                          contextMessage.msg.audioTitle ||
+                          'Archivo',
+                        contextMessage.msg.savedPath,
+                      );
+                      setContextMessage(null);
+                    }}
+                    className="h-8 px-2 rounded flex items-center gap-2 text-xs cursor-pointer hover:opacity-90"
+                    style={{ color: palette.textPrimary }}
+                  >
+                    <FolderOpen className="w-3.5 h-3.5" />
+                    <span>Abrir ubicación</span>
+                  </button>
+                )}
+                {contextMessage.msg.isOwn &&
+                  !contextMessage.msg.imageUrl &&
+                  !contextMessage.msg.folderTitle &&
+                  !contextMessage.msg.fileTitle &&
+                  !contextMessage.msg.audioTitle &&
+                  Boolean(contextMessage.msg.text) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const m = contextMessage.msg;
+                        setReplyTo(null);
+                        setEditingMsg({ id: m.msgId, original: m.text });
+                        setDraftText(m.text);
+                        setContextMessage(null);
+                        composerRef.current?.focus();
+                      }}
+                      className="h-8 px-2 rounded flex items-center gap-2 text-xs cursor-pointer hover:opacity-90"
+                      style={{ color: palette.textPrimary }}
+                    >
+                      <Pencil className="w-3.5 h-3.5" />
+                      <span>Editar</span>
+                    </button>
+                  )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleDeleteMessage(contextMessage.msg);
+                    setContextMessage(null);
+                  }}
+                  className="h-8 px-2 rounded flex items-center gap-2 text-xs cursor-pointer hover:opacity-90"
+                  style={{ color: palette.dangerFg }}
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Eliminar</span>
                 </button>
               </div>
             </div>
@@ -4025,6 +5131,8 @@ export default function App() {
                       <option value={1}>Burbujas</option>
                       <option value={2}>Tarjetas modernas</option>
                       <option value={3}>IRC / Clásico</option>
+                      <option value={4}>WhatsApp</option>
+                      <option value={5}>Telegram</option>
                     </select>
                   </SettingRow>
                   <SettingRow label="Densidad vertical:" labelWidth={labelWidth} textColor={palette.textPrimary}>

@@ -172,11 +172,11 @@ mod win32_impl {
     use std::sync::mpsc::Sender;
     use tauri_winrt_notification::Toast;
     use windows::Win32::Foundation::{
-        CloseHandle, ERROR_ALREADY_EXISTS, ERROR_SUCCESS, GetLastError, HANDLE, HWND, LPARAM,
-        LRESULT, RECT, WPARAM,
+        CloseHandle, ERROR_ALREADY_EXISTS, ERROR_SUCCESS, GetLastError, HANDLE, HMODULE, HWND,
+        LPARAM, LRESULT, RECT, WPARAM,
     };
     use windows::Win32::System::Console::{ATTACH_PARENT_PROCESS, AllocConsole, AttachConsole};
-    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
     use windows::Win32::System::Registry::{
         HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, REG_SZ, RegCloseKey, RegDeleteValueW,
         RegOpenKeyExW, RegSetValueExW,
@@ -200,7 +200,7 @@ mod win32_impl {
         SetWindowPos, TranslateMessage, WM_DROPFILES, WM_HOTKEY, WM_POWERBROADCAST, WNDCLASSEXW,
         WNDPROC, WS_OVERLAPPEDWINDOW,
     };
-    use windows::core::{HSTRING, PCWSTR, w};
+    use windows::core::{HSTRING, PCWSTR, PWSTR, s, w};
 
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     const FIREWALL_RULE_NAME: &str = "LanEco P2P";
@@ -505,15 +505,47 @@ mod win32_impl {
         Ok(())
     }
 
-    pub fn open_local_file(path: &std::path::Path) -> Result<()> {
-        if !path.is_file() {
-            return Err(anyhow!("El archivo local ya no existe"));
-        }
+    fn clean_win_path(path: &std::path::Path) -> String {
         let canon = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-        let path_w = HSTRING::from(canon.to_string_lossy().as_ref());
+        let raw = canon.to_string_lossy();
+        raw.strip_prefix(r"\\?\").unwrap_or(&raw).to_string()
+    }
+
+    pub fn open_local_file(path: &std::path::Path) -> Result<()> {
+        if !path.exists() {
+            return Err(anyhow!("El archivo o carpeta local ya no existe"));
+        }
+        let clean = clean_win_path(path);
+        let path_w = HSTRING::from(clean.as_str());
         let hinst = unsafe { ShellExecuteW(None, w!("open"), &path_w, None, None, SW_SHOWNORMAL) };
         if (hinst.0 as isize) <= 32 {
-            return Err(anyhow!("No se pudo abrir el archivo local"));
+            return Err(anyhow!("No se pudo abrir el elemento local"));
+        }
+        Ok(())
+    }
+
+    pub fn reveal_in_explorer(path: &std::path::Path) -> Result<()> {
+        let target = if path.exists() {
+            path.to_path_buf()
+        } else if let Some(parent) = path.parent().filter(|p| p.exists()) {
+            parent.to_path_buf()
+        } else {
+            return Err(anyhow!("La ruta local ya no existe"));
+        };
+        let clean = clean_win_path(&target);
+        let args_w = HSTRING::from(format!("/select,\"{clean}\""));
+        let hinst = unsafe {
+            ShellExecuteW(
+                None,
+                w!("open"),
+                w!("explorer.exe"),
+                &args_w,
+                None,
+                SW_SHOWNORMAL,
+            )
+        };
+        if (hinst.0 as isize) <= 32 {
+            return Err(anyhow!("No se pudo abrir la ubicación en el Explorador"));
         }
         Ok(())
     }
@@ -697,6 +729,128 @@ mod win32_impl {
             let _ = SendInput(&inputs, size_of::<INPUT>() as i32);
         }
     }
+
+    type MciSendStringWFn = unsafe extern "system" fn(PCWSTR, PWSTR, u32, HWND) -> u32;
+
+    enum MciRecCmd {
+        Start(std::sync::mpsc::SyncSender<Result<()>>),
+        StopAndSave(PathBuf, std::sync::mpsc::SyncSender<Result<()>>),
+        Cancel,
+    }
+
+    fn load_mci_send_string() -> Result<MciSendStringWFn> {
+        static FN_CACHE: OnceLock<Option<MciSendStringWFn>> = OnceLock::new();
+        let cached = FN_CACHE.get_or_init(|| unsafe {
+            let hmod: HMODULE = LoadLibraryW(w!("winmm.dll")).ok()?;
+            let proc_addr = GetProcAddress(hmod, s!("mciSendStringW"))?;
+            Some(std::mem::transmute::<
+                unsafe extern "system" fn() -> isize,
+                MciSendStringWFn,
+            >(proc_addr))
+        });
+        cached.ok_or_else(|| anyhow!("No se pudo cargar winmm.dll (mciSendStringW)"))
+    }
+
+    fn exec_mci(func: MciSendStringWFn, cmd: &str) -> u32 {
+        let cmd_w = HSTRING::from(cmd);
+        // SAFETY: Cadena HSTRING válida terminada en nulo y buffers nulos para MCI sin retorno.
+        unsafe { func(PCWSTR(cmd_w.as_ptr()), PWSTR::null(), 0, HWND::default()) }
+    }
+
+    fn voice_rec_sender() -> &'static Sender<MciRecCmd> {
+        static REC_TX: OnceLock<Sender<MciRecCmd>> = OnceLock::new();
+        REC_TX.get_or_init(|| {
+            let (tx, rx) = std::sync::mpsc::channel::<MciRecCmd>();
+            let _ = std::thread::Builder::new()
+                .name("laneco-voice-rec".to_string())
+                .spawn(move || {
+                    while let Ok(cmd) = rx.recv() {
+                        match cmd {
+                            MciRecCmd::Start(reply) => {
+                                let res = (|| {
+                                    let func = load_mci_send_string()?;
+                                    let _ = exec_mci(func, "close laneco_rec");
+                                    let err = exec_mci(
+                                        func,
+                                        "open new Type waveaudio Alias laneco_rec",
+                                    );
+                                    if err != 0 {
+                                        return Err(anyhow!(
+                                            "No se pudo abrir el micrófono (MCI #{err})"
+                                        ));
+                                    }
+                                    let fmt_ok = exec_mci(
+                                        func,
+                                        "set laneco_rec time format ms bitspersample 16 channels 1 samplespersec 16000",
+                                    );
+                                    if fmt_ok != 0 {
+                                        let _ = exec_mci(func, "set laneco_rec time format ms");
+                                    }
+                                    let rec_err = exec_mci(func, "record laneco_rec");
+                                    if rec_err != 0 {
+                                        let _ = exec_mci(func, "close laneco_rec");
+                                        return Err(anyhow!(
+                                            "No se pudo iniciar grabación (MCI #{rec_err})"
+                                        ));
+                                    }
+                                    Ok(())
+                                })();
+                                let _ = reply.send(res);
+                            }
+                            MciRecCmd::StopAndSave(dest, reply) => {
+                                let res = (|| {
+                                    let func = load_mci_send_string()?;
+                                    let _ = exec_mci(func, "stop laneco_rec");
+                                    if let Some(parent) = dest.parent() {
+                                        std::fs::create_dir_all(parent)?;
+                                    }
+                                    let dest_str = clean_win_path(&dest);
+                                    let save_cmd = format!("save laneco_rec \"{dest_str}\"");
+                                    let save_err = exec_mci(func, &save_cmd);
+                                    let _ = exec_mci(func, "close laneco_rec");
+                                    if save_err != 0 || !dest.is_file() {
+                                        return Err(anyhow!(
+                                            "No se pudo guardar el audio (MCI #{save_err})"
+                                        ));
+                                    }
+                                    Ok(())
+                                })();
+                                let _ = reply.send(res);
+                            }
+                            MciRecCmd::Cancel => {
+                                if let Ok(func) = load_mci_send_string() {
+                                    let _ = exec_mci(func, "stop laneco_rec");
+                                    let _ = exec_mci(func, "close laneco_rec");
+                                }
+                            }
+                        }
+                    }
+                });
+            tx
+        })
+    }
+
+    pub fn start_voice_recording() -> Result<()> {
+        let (rtx, rrx) = std::sync::mpsc::sync_channel(1);
+        voice_rec_sender()
+            .send(MciRecCmd::Start(rtx))
+            .map_err(|_| anyhow!("Hilo grabador de voz no disponible"))?;
+        rrx.recv()
+            .map_err(|_| anyhow!("El grabador de voz no respondió"))?
+    }
+
+    pub fn stop_and_save_voice_recording(dest: &std::path::Path) -> Result<()> {
+        let (rtx, rrx) = std::sync::mpsc::sync_channel(1);
+        voice_rec_sender()
+            .send(MciRecCmd::StopAndSave(dest.to_path_buf(), rtx))
+            .map_err(|_| anyhow!("Hilo grabador de voz no disponible"))?;
+        rrx.recv()
+            .map_err(|_| anyhow!("El grabador de voz no respondió"))?
+    }
+
+    pub fn cancel_voice_recording() {
+        let _ = voice_rec_sender().send(MciRecCmd::Cancel);
+    }
 }
 
 #[cfg(not(windows))]
@@ -732,15 +886,26 @@ mod win32_impl {
     pub fn open_local_file(_path: &std::path::Path) -> Result<()> {
         Ok(())
     }
+    pub fn reveal_in_explorer(_path: &std::path::Path) -> Result<()> {
+        Ok(())
+    }
     pub fn enable_drag_drop_by_title(_title: &str) {}
     pub fn start_system_event_listener(_hotkey_spec: String, _tx: Sender<WinSystemEvent>) {}
     pub fn open_native_emoji_picker() {}
+    pub fn start_voice_recording() -> Result<()> {
+        Err(anyhow::anyhow!("Grabación de voz solo disponible en Windows"))
+    }
+    pub fn stop_and_save_voice_recording(_dest: &std::path::Path) -> Result<()> {
+        Err(anyhow::anyhow!("Grabación de voz solo disponible en Windows"))
+    }
+    pub fn cancel_voice_recording() {}
 }
 
 pub use win32_impl::{
-    acquire_profile_mutex, attach_or_alloc_console, enable_drag_drop_by_title,
-    flash_taskbar_by_title, idle_seconds, is_firewall_rule_present, open_external_url,
-    open_local_file, open_native_emoji_picker, register_windows_toast_identity,
-    request_firewall_rule_uac, set_windows_startup, shake_window_by_title, show_toast_notification,
-    start_system_event_listener,
+    acquire_profile_mutex, attach_or_alloc_console, cancel_voice_recording,
+    enable_drag_drop_by_title, flash_taskbar_by_title, idle_seconds, is_firewall_rule_present,
+    open_external_url, open_local_file, open_native_emoji_picker, register_windows_toast_identity,
+    request_firewall_rule_uac, reveal_in_explorer, set_windows_startup, shake_window_by_title,
+    show_toast_notification, start_system_event_listener, start_voice_recording,
+    stop_and_save_voice_recording,
 };

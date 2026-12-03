@@ -145,6 +145,7 @@ pub enum NetEvent {
         summary_name: String,
         file_count: usize,
         total_bytes: u64,
+        is_folder: bool,
         auto_accepted: bool,
     },
     FileTransferProgress {
@@ -164,6 +165,8 @@ pub enum NetEvent {
         from_nick: String,
         scope: ChatScope,
         summary_name: String,
+        file_count: usize,
+        is_folder: bool,
         saved_path: Option<PathBuf>,
         outbound: bool,
     },
@@ -290,7 +293,9 @@ struct PendingOutboundTransfer {
     peer_id: PeerId,
     scope: ChatScope,
     sources: Vec<OutboundFileSource>,
-    first_local_path: Option<PathBuf>,
+    display_local_path: Option<PathBuf>,
+    file_count: usize,
+    is_folder: bool,
     total_bytes: u64,
     control: TransferControl,
 }
@@ -761,8 +766,14 @@ async fn initiate_file_offer(
 ) -> Result<()> {
     let (sources, total_bytes) = collect_outbound_sources(&paths).await?;
     let transfer_id = state.next_id();
-    let entries = sources.iter().map(|s| s.entry.clone()).collect();
-    let first_local_path = sources.first().map(|s| s.local_path.clone());
+    let entries: Vec<FileOfferEntry> = sources.iter().map(|s| s.entry.clone()).collect();
+    let is_folder = offer_is_folder(&entries) || (paths.len() == 1 && paths[0].is_dir());
+    let file_count = sources.len();
+    let display_local_path = if paths.len() == 1 && paths[0].is_dir() {
+        Some(paths[0].clone())
+    } else {
+        sources.first().map(|s| s.local_path.clone())
+    };
     let ctrl = TransferControl::new();
 
     state
@@ -776,7 +787,9 @@ async fn initiate_file_offer(
             peer_id: target_peer,
             scope: scope.clone(),
             sources,
-            first_local_path,
+            display_local_path,
+            file_count,
+            is_folder,
             total_bytes,
             control: ctrl,
         },
@@ -879,11 +892,19 @@ async fn run_outbound_file_stream(
         return;
     };
 
-    let summary_name = transfer
-        .sources
-        .first()
-        .map(|s| s.entry.relative_path.clone())
-        .unwrap_or_else(|| "archivos".to_string());
+    let summary_name = if transfer.is_folder {
+        transfer
+            .sources
+            .first()
+            .and_then(|s| folder_name_from_rel(&s.entry.relative_path))
+            .unwrap_or_else(|| "carpeta".to_string())
+    } else {
+        transfer
+            .sources
+            .first()
+            .map(|s| s.entry.relative_path.clone())
+            .unwrap_or_else(|| "archivos".to_string())
+    };
     let limit_kbps = state.transfers_cfg.read().await.bandwidth_limit_kbps;
 
     let mut sent_total: u64 = 0;
@@ -1026,7 +1047,9 @@ async fn run_outbound_file_stream(
             from_nick: peer_nick,
             scope: transfer.scope,
             summary_name,
-            saved_path: transfer.first_local_path,
+            file_count: transfer.file_count,
+            is_folder: transfer.is_folder,
+            saved_path: transfer.display_local_path,
             outbound: true,
         })
         .await;
@@ -1146,7 +1169,7 @@ async fn handle_inbound_file_stream(
                     .as_ref()
                     .ok_or_else(|| anyhow!("FileComplete sin oferta previa"))?;
 
-                let mut first_saved_path: Option<PathBuf> = None;
+                let mut first_saved: Option<(PathBuf, String)> = None;
                 for (idx, (part_path, final_path)) in part_files.drain() {
                     let entry = &offer.entries[idx as usize];
                     let (sz, actual_hash) = hash_file_streaming(&part_path).await?;
@@ -1167,16 +1190,33 @@ async fn handle_inbound_file_stream(
                         let _ = tokio::fs::remove_file(&final_path).await;
                     }
                     tokio::fs::rename(&part_path, &final_path).await?;
-                    if idx == 0 || first_saved_path.is_none() {
-                        first_saved_path = Some(final_path);
+                    if idx == 0 || first_saved.is_none() {
+                        first_saved = Some((final_path, entry.relative_path.clone()));
                     }
                 }
 
-                let summary = offer
-                    .entries
-                    .first()
-                    .map(|e| e.relative_path.clone())
-                    .unwrap_or_else(|| "archivos".to_string());
+                let is_folder = offer_is_folder(&offer.entries);
+                let file_count = offer.entries.len();
+                let summary = if is_folder {
+                    offer
+                        .entries
+                        .first()
+                        .and_then(|e| folder_name_from_rel(&e.relative_path))
+                        .unwrap_or_else(|| "carpeta".to_string())
+                } else {
+                    offer
+                        .entries
+                        .first()
+                        .map(|e| e.relative_path.clone())
+                        .unwrap_or_else(|| "archivos".to_string())
+                };
+                let saved_path = first_saved.map(|(p, rel)| {
+                    if is_folder {
+                        resolve_saved_folder_root(&p, &rel)
+                    } else {
+                        p
+                    }
+                });
                 let scope = offer.scope.clone();
                 let from_nick = state
                     .peers
@@ -1194,7 +1234,9 @@ async fn handle_inbound_file_stream(
                         from_nick,
                         scope,
                         summary_name: summary,
-                        saved_path: first_saved_path,
+                        file_count,
+                        is_folder,
+                        saved_path,
                         outbound: false,
                     })
                     .await;
@@ -1662,19 +1704,30 @@ async fn run_peer_session(
                             }
                             WirePayload::FileOffer(offer) => {
                                 let transfer_id = offer.transfer_id;
-                                let summary = offer
-                                    .entries
-                                    .first()
-                                    .map(|e| e.relative_path.clone())
-                                    .unwrap_or_else(|| "archivos".to_string());
+                                let is_folder = offer_is_folder(&offer.entries);
+                                let summary = if is_folder {
+                                    offer
+                                        .entries
+                                        .first()
+                                        .and_then(|e| folder_name_from_rel(&e.relative_path))
+                                        .unwrap_or_else(|| "carpeta".to_string())
+                                } else {
+                                    offer
+                                        .entries
+                                        .first()
+                                        .map(|e| e.relative_path.clone())
+                                        .unwrap_or_else(|| "archivos".to_string())
+                                };
                                 let file_count = offer.entries.len();
                                 let total_bytes = offer.total_bytes;
 
-                                let is_chat_img = file_count == 1
+                                let is_chat_media = !is_folder
+                                    && file_count == 1
                                     && total_bytes <= 20 * 1024 * 1024
-                                    && is_image_file_ext(&summary);
+                                    && (is_image_file_ext(&summary)
+                                        || is_audio_file_ext(&summary));
 
-                                let auto_accepted = is_chat_img || {
+                                let auto_accepted = is_chat_media || {
                                     let cfg = state.transfers_cfg.read().await;
                                     should_auto_accept(&cfg, peer_trust, total_bytes)
                                 };
@@ -1699,6 +1752,7 @@ async fn run_peer_session(
                                     summary_name: summary,
                                     file_count,
                                     total_bytes,
+                                    is_folder,
                                     auto_accepted,
                                 }).await;
                             }
@@ -2069,6 +2123,37 @@ fn now_unix_ms() -> u64 {
         .unwrap_or(0)
 }
 
+fn offer_is_folder(entries: &[FileOfferEntry]) -> bool {
+    entries
+        .iter()
+        .any(|e| e.relative_path.contains('/') || e.relative_path.contains('\\'))
+}
+
+fn folder_name_from_rel(rel: &str) -> Option<String> {
+    rel.split(['/', '\\'])
+        .next()
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+}
+
+fn resolve_saved_folder_root(saved_file: &Path, rel_path: &str) -> PathBuf {
+    let segs = rel_path
+        .split(['/', '\\'])
+        .filter(|s| !s.is_empty())
+        .count();
+    let mut cur = saved_file.to_path_buf();
+    if segs > 1 {
+        for _ in 0..(segs - 1) {
+            if let Some(p) = cur.parent() {
+                cur = p.to_path_buf();
+            }
+        }
+    } else if let Some(p) = cur.parent() {
+        cur = p.to_path_buf();
+    }
+    cur
+}
+
 pub fn is_image_file_ext(name: &str) -> bool {
     let ext = std::path::Path::new(name)
         .extension()
@@ -2077,6 +2162,17 @@ pub fn is_image_file_ext(name: &str) -> bool {
     matches!(
         ext.as_deref(),
         Some("png" | "jpg" | "jpeg" | "gif" | "bmp" | "webp")
+    )
+}
+
+pub fn is_audio_file_ext(name: &str) -> bool {
+    let ext = std::path::Path::new(name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase());
+    matches!(
+        ext.as_deref(),
+        Some("wav" | "ogg" | "mp3" | "m4a" | "flac" | "opus" | "aac")
     )
 }
 

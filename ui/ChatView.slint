@@ -30,6 +30,8 @@ export component ChatView inherits Rectangle {
     in-out property <string> editing-preview: "";
     in property <int> scroll-seq: 0;
     in-out property <string> draft-text: "";
+    in property <bool> is-recording: false;
+    in property <string> recording-duration: "0:00";
 
     callback send-input(string);
     callback typing-edited(string);
@@ -39,10 +41,16 @@ export component ChatView inherits Rectangle {
     callback leave-channel-clicked(string);
     callback exit-private-clicked();
     callback open-url-clicked(string);
+    callback reveal-path-clicked(string);
     callback attach-images-clicked(string);
     callback attach-files-clicked(string);
     callback attach-folder-clicked(string);
+    callback attach-audio-clicked(string);
     callback paste-screenshot-clicked(string);
+    callback start-voice-record();
+    callback stop-voice-record();
+    callback cancel-voice-record();
+    callback toggle-audio-clicked(string);
     callback fix-firewall-clicked();
     callback dismiss-firewall-banner();
     callback dismiss-mass-banner();
@@ -56,6 +64,7 @@ export component ChatView inherits Rectangle {
     callback forward-message-clicked(string, string, string);
     callback edit-message-submitted(int, string, string);
     callback delete-message-clicked(int, string, bool);
+    callback message-context-requested(int, int, string, string, string, string, bool, bool);
 
     changed scroll-seq => {
         chat-scroll.content-y = Math.min(0px, chat-scroll.visible-height - chat-scroll.content-height);
@@ -220,15 +229,67 @@ export component ChatView inherits Rectangle {
                             tooltip: "Unirse o crear un canal o grupo";
                             clicked => { root.show-channel-join = !root.show-channel-join; }
                         }
-                        IconButton {
-                            icon-name: "panel";
-                            icon-size: 17px;
-                            active: root.show-details-panel;
-                            badge-text: root.transfers-count > 0 ? ("" + root.transfers-count) : "";
-                            tooltip: root.show-details-panel
-                                ? "Ocultar panel de detalles y transferencias"
-                                : "Mostrar detalles del nodo y transferencias";
-                            clicked => { root.toggle-details-panel(); }
+                        Rectangle {
+                            height: 34px;
+                            border-radius: Theme.radius-md;
+                            background: panel-t.pressed ? Theme.bg-selected :
+                                panel-t.has-hover ? Theme.bg-hover :
+                                root.show-details-panel ? Theme.bg-selected : transparent;
+                            border-width: root.show-details-panel || panel-t.has-hover ? 1px : 0px;
+                            border-color: panel-t.has-hover ? Theme.accent : Theme.border-strong;
+
+                            animate background, border-color { duration: 120ms; }
+
+                            HorizontalLayout {
+                                padding-left: 8px;
+                                padding-right: 8px;
+                                spacing: 5px;
+                                alignment: center;
+
+                                VerticalLayout {
+                                    alignment: center;
+                                    FluentIcon {
+                                        width: 17px;
+                                        height: 17px;
+                                        icon-name: "panel";
+                                        icon-color: root.show-details-panel || panel-t.has-hover ? Theme.accent : Theme.text-primary;
+                                    }
+                                }
+
+                                if root.transfers-count > 0: VerticalLayout {
+                                    alignment: center;
+                                    Rectangle {
+                                        height: 16px;
+                                        border-radius: 8px;
+                                        background: Theme.accent;
+                                        HorizontalLayout {
+                                            padding-left: 5px;
+                                            padding-right: 5px;
+                                            Text {
+                                                text: "" + root.transfers-count;
+                                                color: Theme.accent-fg;
+                                                font-size: 10px;
+                                                font-weight: 700;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            panel-t := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.toggle-details-panel(); }
+                                changed has-hover => {
+                                    if (self.has-hover) {
+                                        TooltipBar.active-text = root.show-details-panel
+                                            ? "Ocultar panel de detalles y transferencias"
+                                            : "Mostrar detalles del nodo y transferencias";
+                                    } else {
+                                        TooltipBar.active-text = "";
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -581,85 +642,139 @@ export component ChatView inherits Rectangle {
             }
         }
 
-        // 3) Historial de chat con ScrollView independiente + auto-scroll
-        chat-scroll := ScrollView {
+        // 3) Historial de chat con ScrollView independiente + botón ir al final
+        Rectangle {
             vertical-stretch: 1;
+            min-height: 0px;
+            clip: true;
+            background: root.layout-style == 4 ? Theme.wa-chat-bg :
+                root.layout-style == 5 ? Theme.tg-chat-bg : Theme.bg-base;
 
-            VerticalLayout {
-                width: chat-scroll.visible-width;
-                padding-top: 12px;
-                padding-bottom: 12px;
-                padding-left: 8px;
-                padding-right: 8px;
-                spacing: root.message-density == 1 ? 2px : root.message-density == 2 ? 10px : 6px;
-                alignment: start;
+            chat-scroll := ScrollView {
+                width: 100%;
+                height: 100%;
 
-                if root.messages.length == 0: VerticalLayout {
-                    padding: 36px;
-                    spacing: 8px;
-                    HorizontalLayout {
-                        alignment: center;
-                        FluentIcon {
-                            width: 34px;
-                            height: 34px;
-                            icon-name: root.is-private-scope ? "lock" : "chat";
-                            icon-color: Theme.text-muted;
+                VerticalLayout {
+                    width: chat-scroll.visible-width;
+                    padding-top: 12px;
+                    padding-bottom: 18px;
+                    padding-left: 8px;
+                    padding-right: 8px;
+                    spacing: root.message-density == 1 ? 2px : root.message-density == 2 ? 10px : 6px;
+                    alignment: start;
+
+                    if root.messages.length == 0: VerticalLayout {
+                        padding: 36px;
+                        spacing: 8px;
+                        HorizontalLayout {
+                            alignment: center;
+                            FluentIcon {
+                                width: 34px;
+                                height: 34px;
+                                icon-name: root.is-private-scope ? "lock" : "chat";
+                                icon-color: Theme.text-muted;
+                            }
+                        }
+                        Text {
+                            text: root.is-private-scope
+                                ? "Chat privado con " + root.private-target-nick
+                                : "Inicio de " + root.active-channel;
+                            color: Theme.text-primary;
+                            font-size: 15px;
+                            font-weight: 600;
+                            horizontal-alignment: center;
+                        }
+                        Text {
+                            text: "Envía un mensaje, graba una nota de voz, arrastra archivos a la ventana o usa comandos (/msg, /me, /join, /leave, /help).";
+                            color: Theme.text-secondary;
+                            font-size: 13px;
+                            wrap: word-wrap;
+                            horizontal-alignment: center;
                         }
                     }
-                    Text {
-                        text: root.is-private-scope
-                            ? "Chat privado con " + root.private-target-nick
-                            : "Inicio de " + root.active-channel;
-                        color: Theme.text-primary;
-                        font-size: 15px;
-                        font-weight: 600;
-                        horizontal-alignment: center;
-                    }
-                    Text {
-                        text: "Envía un mensaje, arrastra archivos a la ventana o usa comandos (/msg, /me, /join, /leave, /help).";
-                        color: Theme.text-secondary;
-                        font-size: 13px;
-                        wrap: word-wrap;
-                        horizontal-alignment: center;
+
+                    for msg in root.messages: MessageBubble {
+                        msg: msg;
+                        font-px: root.chat-font-px;
+                        layout-style: root.layout-style;
+                        show-avatar: root.show-avatars-in-chat;
+                        density: root.message-density;
+                        radius-mode: root.bubble-radius;
+                        max-bubble-width: Math.max(220px, chat-scroll.visible-width * 0.72);
+                        reply-clicked(id, preview) => {
+                            root.editing-db-id = 0;
+                            root.editing-wire-id = "";
+                            root.editing-preview = "";
+                            root.reply-to-id = id;
+                            root.reply-to-preview = preview;
+                            msg-input.focus();
+                        }
+                        copy-clicked(payload) => {
+                            root.copy-message-clicked(payload);
+                        }
+                        forward-clicked(txt, sender, url) => {
+                            root.forward-message-clicked(txt, sender, url);
+                        }
+                        edit-clicked(db-id, wire-id, current-text) => {
+                            root.reply-to-id = 0;
+                            root.reply-to-preview = "";
+                            root.editing-db-id = db-id;
+                            root.editing-wire-id = wire-id;
+                            root.editing-preview = current-text;
+                            root.draft-text = current-text;
+                            msg-input.focus();
+                        }
+                        delete-clicked(db-id, wire-id, is-own) => {
+                            root.delete-message-clicked(db-id, wire-id, is-own);
+                        }
+                        open-url-clicked(url) => {
+                            root.open-url-clicked(url);
+                        }
+                        reveal-path-clicked(path) => {
+                            root.reveal-path-clicked(path);
+                        }
+                        toggle-audio-clicked(path) => {
+                            root.toggle-audio-clicked(path);
+                        }
+                        message-context-requested(mid, did, wid, snd, txt, url, is-own, has-att) => {
+                            root.message-context-requested(mid, did, wid, snd, txt, url, is-own, has-att);
+                        }
                     }
                 }
+            }
 
-                for msg in root.messages: MessageBubble {
-                    msg: msg;
-                    font-px: root.chat-font-px;
-                    layout-style: root.layout-style;
-                    show-avatar: root.show-avatars-in-chat;
-                    density: root.message-density;
-                    radius-mode: root.bubble-radius;
-                    max-bubble-width: Math.max(220px, chat-scroll.visible-width * 0.72);
-                    reply-clicked(id, preview) => {
-                        root.editing-db-id = 0;
-                        root.editing-wire-id = "";
-                        root.editing-preview = "";
-                        root.reply-to-id = id;
-                        root.reply-to-preview = preview;
-                        msg-input.focus();
+            if chat-scroll.content-height > chat-scroll.visible-height && chat-scroll.content-y > (chat-scroll.visible-height - chat-scroll.content-height + 36px): Rectangle {
+                x: parent.width - self.width - 16px;
+                y: parent.height - self.height - 14px;
+                width: 38px;
+                height: 38px;
+                border-radius: 19px;
+                background: scroll-btn-t.has-hover ? Theme.bg-hover : Theme.bg-surface;
+                border-width: 1px;
+                border-color: scroll-btn-t.has-hover ? Theme.accent : Theme.border-strong;
+
+                animate background, border-color { duration: 110ms; }
+
+                FluentIcon {
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    width: 19px;
+                    height: 19px;
+                    icon-name: "chevron-down";
+                    icon-color: scroll-btn-t.has-hover ? Theme.accent : Theme.text-primary;
+                }
+
+                scroll-btn-t := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        chat-scroll.content-y = Math.min(0px, chat-scroll.visible-height - chat-scroll.content-height);
                     }
-                    copy-clicked(payload) => {
-                        root.copy-message-clicked(payload);
-                    }
-                    forward-clicked(txt, sender, url) => {
-                        root.forward-message-clicked(txt, sender, url);
-                    }
-                    edit-clicked(db-id, wire-id, current-text) => {
-                        root.reply-to-id = 0;
-                        root.reply-to-preview = "";
-                        root.editing-db-id = db-id;
-                        root.editing-wire-id = wire-id;
-                        root.editing-preview = current-text;
-                        root.draft-text = current-text;
-                        msg-input.focus();
-                    }
-                    delete-clicked(db-id, wire-id, is-own) => {
-                        root.delete-message-clicked(db-id, wire-id, is-own);
-                    }
-                    open-url-clicked(url) => {
-                        root.open-url-clicked(url);
+                    changed has-hover => {
+                        if (self.has-hover) {
+                            TooltipBar.active-text = "Ir al mensaje actual (final del chat)";
+                        } else if (TooltipBar.active-text == "Ir al mensaje actual (final del chat)") {
+                            TooltipBar.active-text = "";
+                        }
                     }
                 }
             }
@@ -913,6 +1028,39 @@ export component ChatView inherits Rectangle {
                     Rectangle {
                         height: 32px;
                         border-radius: Theme.radius-sm;
+                        background: att-aud.has-hover ? Theme.bg-hover : transparent;
+                        HorizontalLayout {
+                            padding-left: 8px;
+                            padding-right: 8px;
+                            spacing: 8px;
+                            VerticalLayout {
+                                alignment: center;
+                                FluentIcon {
+                                    width: 15px;
+                                    height: 15px;
+                                    icon-name: "audio";
+                                    icon-color: Theme.wa-accent;
+                                }
+                            }
+                            Text {
+                                text: "Enviar audio / nota (.wav, .mp3)...";
+                                color: Theme.text-primary;
+                                font-size: 12px;
+                                vertical-alignment: center;
+                            }
+                        }
+                        att-aud := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.show-attach-menu = false;
+                                root.attach-audio-clicked(root.private-target-id);
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        height: 32px;
+                        border-radius: Theme.radius-sm;
                         background: att3.has-hover ? Theme.bg-hover : transparent;
                         HorizontalLayout {
                             padding-left: 8px;
@@ -1070,42 +1218,107 @@ export component ChatView inherits Rectangle {
             Rectangle { horizontal-stretch: 1; min-width: 0px; }
         }
 
-        // 7) Barra de entrada limpia con indicador explícito del destino actual
+        // 7) Barra de entrada estilo WhatsApp / Telegram o Fluent + grabación de nota de voz
         HorizontalLayout {
             vertical-stretch: 0;
             padding-left: 14px;
             padding-right: 14px;
-            padding-top: 4px;
+            padding-top: 6px;
             padding-bottom: 14px;
+            spacing: 8px;
 
-            Rectangle {
+            if root.is-recording: Rectangle {
                 horizontal-stretch: 1;
-                border-radius: Theme.radius-lg;
+                height: 46px;
+                border-radius: 23px;
                 background: Theme.bg-input;
                 border-width: 1px;
-                border-color: msg-input.has-focus
-                    ? (root.is-private-scope ? Theme.private-accent : root.is-main-scope ? Theme.accent : Theme.channel-accent)
-                    : Theme.border-subtle;
+                border-color: Theme.danger-fg;
 
                 HorizontalLayout {
-                    padding-left: 8px;
+                    padding-left: 14px;
                     padding-right: 8px;
-                    padding-top: 6px;
-                    padding-bottom: 6px;
-                    spacing: 6px;
+                    spacing: 10px;
+
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 10px;
+                            height: 10px;
+                            border-radius: 5px;
+                            background: Theme.danger-fg;
+                        }
+                    }
+
+                    Text {
+                        text: "Grabando nota de voz · " + root.recording-duration;
+                        color: Theme.text-primary;
+                        font-size: 13px;
+                        font-weight: 600;
+                        horizontal-stretch: 1;
+                        vertical-alignment: center;
+                    }
 
                     VerticalLayout {
                         alignment: center;
                         IconButton {
-                            icon-name: "attach";
-                            active: root.show-attach-menu;
-                            tooltip: "Adjuntar imagen, archivo, carpeta o captura";
-                            clicked => {
-                                root.show-emoji-picker = false;
-                                root.show-attach-menu = !root.show-attach-menu;
+                            icon-name: "trash";
+                            danger: true;
+                            tooltip: "Descartar grabación de voz";
+                            clicked => { root.cancel-voice-record(); }
+                        }
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 34px;
+                            height: 34px;
+                            border-radius: 17px;
+                            background: root.layout-style == 4 ? Theme.wa-accent :
+                                root.layout-style == 5 ? Theme.tg-accent : Theme.accent;
+                            FluentIcon {
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                                width: 17px;
+                                height: 17px;
+                                icon-name: "send";
+                                icon-color: #FFFFFF;
+                            }
+                            rec-send-t := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.stop-voice-record(); }
+                                changed has-hover => {
+                                    if (self.has-hover) {
+                                        TooltipBar.active-text = "Detener y enviar nota de voz";
+                                    } else {
+                                        TooltipBar.active-text = "";
+                                    }
+                                }
                             }
                         }
                     }
+                }
+            }
+
+            if !root.is-recording: Rectangle {
+                horizontal-stretch: 1;
+                border-radius: (root.layout-style == 4 || root.layout-style == 5) ? 23px : Theme.radius-lg;
+                background: Theme.bg-input;
+                border-width: 1px;
+                border-color: msg-input.has-focus
+                    ? (root.layout-style == 4 ? Theme.wa-accent :
+                        root.layout-style == 5 ? Theme.tg-accent :
+                        root.is-private-scope ? Theme.private-accent :
+                        root.is-main-scope ? Theme.accent : Theme.channel-accent)
+                    : Theme.border-subtle;
+
+                HorizontalLayout {
+                    padding-left: (root.layout-style == 4 || root.layout-style == 5) ? 10px : 8px;
+                    padding-right: 8px;
+                    padding-top: 5px;
+                    padding-bottom: 5px;
+                    spacing: 6px;
 
                     VerticalLayout {
                         alignment: center;
@@ -1116,6 +1329,19 @@ export component ChatView inherits Rectangle {
                             clicked => {
                                 root.show-attach-menu = false;
                                 root.show-emoji-picker = !root.show-emoji-picker;
+                            }
+                        }
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        IconButton {
+                            icon-name: "attach";
+                            active: root.show-attach-menu;
+                            tooltip: "Adjuntar imagen, archivo, audio, carpeta o captura";
+                            clicked => {
+                                root.show-emoji-picker = false;
+                                root.show-attach-menu = !root.show-attach-menu;
                             }
                         }
                     }
@@ -1132,8 +1358,8 @@ export component ChatView inherits Rectangle {
                             text: root.is-editing
                                 ? "Escribe el nuevo texto del mensaje (Enter guarda)..."
                                 : root.is-private-scope
-                                ? "Mensaje PRIVADO para " + root.private-target-nick + " (Enter envía)..."
-                                : "Mensaje para " + root.active-channel + " (Enter envía, Shift+Enter salto)...";
+                                ? "Mensaje PRIVADO para " + root.private-target-nick + "..."
+                                : "Mensaje para " + root.active-channel + "...";
                             color: Theme.text-muted;
                             font-size: root.chat-font-px;
                             overflow: elide;
@@ -1174,26 +1400,91 @@ export component ChatView inherits Rectangle {
                         }
                     }
 
-                    VerticalLayout {
+                    if root.draft-text == "" && !root.is-editing: VerticalLayout {
                         alignment: center;
-                        IconButton {
-                            icon-name: root.is-editing ? "check" : "send";
-                            primary: true;
-                            enabled: root.draft-text != "";
-                            tooltip: root.is-editing ? "Guardar edición del mensaje" : "Enviar mensaje (Enter)";
-                            clicked => {
-                                if (root.draft-text != "") {
-                                    if (root.is-editing) {
-                                        root.edit-message-submitted(root.editing-db-id, root.editing-wire-id, root.draft-text);
-                                        root.editing-db-id = 0;
-                                        root.editing-wire-id = "";
-                                        root.editing-preview = "";
-                                    } else {
-                                        root.send-input(root.draft-text);
-                                    }
-                                    root.draft-text = "";
+                        Rectangle {
+                            width: 34px;
+                            height: 34px;
+                            border-radius: (root.layout-style == 4 || root.layout-style == 5) ? 17px : Theme.radius-md;
+                            background: mic-t.has-hover ? Theme.bg-hover :
+                                (root.layout-style == 4 ? Theme.wa-accent :
+                                root.layout-style == 5 ? Theme.tg-accent : transparent);
+                            border-width: (root.layout-style == 4 || root.layout-style == 5) ? 0px : (mic-t.has-hover ? 1px : 0px);
+                            border-color: Theme.accent;
+
+                            FluentIcon {
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                                width: 17px;
+                                height: 17px;
+                                icon-name: "mic";
+                                icon-color: (root.layout-style == 4 || root.layout-style == 5) && !mic-t.has-hover
+                                    ? #FFFFFF
+                                    : (mic-t.has-hover ? Theme.accent : Theme.text-primary);
+                            }
+
+                            mic-t := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
                                     root.show-attach-menu = false;
                                     root.show-emoji-picker = false;
+                                    root.start-voice-record();
+                                }
+                                changed has-hover => {
+                                    if (self.has-hover) {
+                                        TooltipBar.active-text = "Grabar nota de voz con micrófono";
+                                    } else {
+                                        TooltipBar.active-text = "";
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if root.draft-text != "" || root.is-editing: VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 34px;
+                            height: 34px;
+                            border-radius: (root.layout-style == 4 || root.layout-style == 5) ? 17px : Theme.radius-md;
+                            background: root.draft-text == "" ? Theme.bg-surface :
+                                (root.layout-style == 4 ? Theme.wa-accent :
+                                root.layout-style == 5 ? Theme.tg-accent : Theme.accent);
+                            opacity: root.draft-text != "" ? 1.0 : 0.45;
+
+                            FluentIcon {
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                                width: 17px;
+                                height: 17px;
+                                icon-name: root.is-editing ? "check" : "send";
+                                icon-color: root.draft-text != "" ? #FFFFFF : Theme.text-muted;
+                            }
+
+                            send-t := TouchArea {
+                                enabled: root.draft-text != "";
+                                mouse-cursor: root.draft-text != "" ? pointer : default;
+                                clicked => {
+                                    if (root.draft-text != "") {
+                                        if (root.is-editing) {
+                                            root.edit-message-submitted(root.editing-db-id, root.editing-wire-id, root.draft-text);
+                                            root.editing-db-id = 0;
+                                            root.editing-wire-id = "";
+                                            root.editing-preview = "";
+                                        } else {
+                                            root.send-input(root.draft-text);
+                                        }
+                                        root.draft-text = "";
+                                        root.show-attach-menu = false;
+                                        root.show-emoji-picker = false;
+                                    }
+                                }
+                                changed has-hover => {
+                                    if (self.has-hover) {
+                                        TooltipBar.active-text = root.is-editing ? "Guardar edición del mensaje" : "Enviar mensaje (Enter)";
+                                    } else {
+                                        TooltipBar.active-text = "";
+                                    }
                                 }
                             }
                         }
