@@ -1219,16 +1219,14 @@ export component ChatView inherits Rectangle {
         }
 
         // 7) Barra de entrada estilo WhatsApp / Telegram o Fluent + grabación de nota de voz
-        HorizontalLayout {
+        VerticalLayout {
             vertical-stretch: 0;
             padding-left: 14px;
             padding-right: 14px;
             padding-top: 6px;
             padding-bottom: 14px;
-            spacing: 8px;
 
             if root.is-recording: Rectangle {
-                horizontal-stretch: 1;
                 height: 46px;
                 border-radius: 23px;
                 background: Theme.bg-input;
@@ -1301,11 +1299,13 @@ export component ChatView inherits Rectangle {
                 }
             }
 
-            if !root.is-recording: Rectangle {
-                horizontal-stretch: 1;
+            Rectangle {
+                visible: !root.is-recording;
+                height: root.is-recording ? 0px : composer-row.preferred-height;
+                clip: true;
                 border-radius: (root.layout-style == 4 || root.layout-style == 5) ? 23px : Theme.radius-lg;
                 background: Theme.bg-input;
-                border-width: 1px;
+                border-width: root.is-recording ? 0px : 1px;
                 border-color: msg-input.has-focus
                     ? (root.layout-style == 4 ? Theme.wa-accent :
                         root.layout-style == 5 ? Theme.tg-accent :
@@ -1313,7 +1313,7 @@ export component ChatView inherits Rectangle {
                         root.is-main-scope ? Theme.accent : Theme.channel-accent)
                     : Theme.border-subtle;
 
-                HorizontalLayout {
+                composer-row := HorizontalLayout {
                     padding-left: (root.layout-style == 4 || root.layout-style == 5) ? 10px : 8px;
                     padding-right: 8px;
                     padding-top: 5px;

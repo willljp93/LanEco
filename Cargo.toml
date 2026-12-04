@@ -2,7 +2,7 @@
 name = "laneco"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.96"
 authors = ["LanEco Contributors"]
 description = "Cliente de mensajería y transferencia de archivos P2P para LAN/VLAN en Windows"
 build = "build.rs"
