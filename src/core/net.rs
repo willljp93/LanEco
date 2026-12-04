@@ -10,8 +10,9 @@ use crate::core::files::{
 };
 use crate::core::protocol::{
     ChannelBody, ChatScope, DiscoveryBeacon, FILE_CHUNK_SIZE, FileAcceptPayload, FileChunkPacket,
-    FileOfferHeader, HandshakeAck, HandshakeHello, MAX_FRAME_BYTES, PROTOCOL_VERSION, PeerId,
-    PresenceStatus, WireEnvelope, WirePayload, decode_envelope_body, encode_envelope,
+    FileOfferEntry, FileOfferHeader, HandshakeAck, HandshakeHello, MAX_FRAME_BYTES,
+    PROTOCOL_VERSION, PeerId, PresenceStatus, WireEnvelope, WirePayload, decode_envelope_body,
+    encode_envelope,
 };
 use anyhow::{Context, Result, anyhow};
 use mdns_sd::{ServiceDaemon, ServiceEvent, ServiceInfo};
@@ -19,7 +20,7 @@ use quinn::{Connection, Endpoint, RecvStream, SendStream};
 use socket2::{Domain, Protocol, SockAddr, Socket, Type};
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};

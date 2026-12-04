@@ -352,24 +352,23 @@ fn refresh_chat_avatars(
     target_short: Option<&str>,
     new_avatar: Option<slint::Image>,
 ) {
-    let Some(model) = ui
+    if let Some(model) = ui
         .get_messages()
         .as_any()
         .downcast_ref::<VecModel<ChatMessageItem>>()
-    else {
-        return;
-    };
-    let has_av = new_avatar.is_some();
-    for i in 0..model.row_count() {
-        if let Some(mut row) = model.row_data(i) {
-            let matches = match target_short {
-                None => row.is_own,
-                Some(short) => !row.is_own && row.sender_id.as_str() == short,
-            };
-            if matches && !row.is_system {
-                row.has_avatar = has_av;
-                row.avatar = new_avatar.clone().unwrap_or_default();
-                model.set_row_data(i, row);
+    {
+        let has_av = new_avatar.is_some();
+        for i in 0..model.row_count() {
+            if let Some(mut row) = model.row_data(i) {
+                let matches = match target_short {
+                    None => row.is_own,
+                    Some(short) => !row.is_own && row.sender_id.as_str() == short,
+                };
+                if matches && !row.is_system {
+                    row.has_avatar = has_av;
+                    row.avatar = new_avatar.clone().unwrap_or_default();
+                    model.set_row_data(i, row);
+                }
             }
         }
     }

@@ -251,6 +251,7 @@ pub fn build_quic_configs(
     let cert_der: CertificateDer<'static> = cert.der().clone();
     let cert_blake3: [u8; 32] = *blake3::hash(cert_der.as_ref()).as_bytes();
 
+    #[allow(deprecated)]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
 
     let mut server_tls = rustls::ServerConfig::builder_with_provider(provider.clone())
