@@ -77,7 +77,6 @@ pub fn wav_duration_secs(path: &Path) -> Option<u32> {
             bytes[offset + 7],
         ]);
         let payload_start = offset + 8;
-        let payload_end = payload_start.saturating_add(chunk_sz as usize);
         if id == b"fmt " && payload_start + 12 <= bytes.len() {
             byte_rate = u32::from_le_bytes([
                 bytes[payload_start + 8],
