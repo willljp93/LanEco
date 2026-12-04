@@ -5293,9 +5293,7 @@ fn run() -> Result<()> {
                             &ui,
                             TransferItem {
                                 transfer_id: transfer_id as i32,
-                                title: if is_folder {
-                                    format!("{summary_name} ({file_count} arch.)").into()
-                                } else if file_count > 1 {
+                                title: if is_folder || file_count > 1 {
                                     format!("{summary_name} ({file_count} arch.)").into()
                                 } else {
                                     summary_name.clone().into()
