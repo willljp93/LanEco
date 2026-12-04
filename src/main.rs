@@ -1250,6 +1250,8 @@ fn leave_channel_and_switch_to_main(
     ui: &MainWindow,
     hist: &HistoryStore,
     local_short: &str,
+    prof_dir: Option<&Path>,
+    playing_audio_path: &str,
     handle: &core::net::P2pHandle,
     rt_handle: &tokio::runtime::Handle,
     toast_seq: &Arc<AtomicUsize>,
@@ -1269,7 +1271,15 @@ fn leave_channel_and_switch_to_main(
         ui.set_private_target_nick("".into());
         ui.set_active_channel("#Main".into());
         ui.set_typing_hint("".into());
-        load_scope_messages(ui, hist, local_short, None, "channel", "#Main", "");
+        load_scope_messages(
+            ui,
+            hist,
+            local_short,
+            prof_dir,
+            "channel",
+            "#Main",
+            playing_audio_path,
+        );
     }
     let ch_owned = channel.to_string();
     let h = handle.clone();
@@ -1901,22 +1911,28 @@ fn run() -> Result<()> {
                     }
                 } else if idle < 15 && auto_away_active {
                     auto_away_active = false;
-                    if let Ok(mut s) = status_away.lock() {
-                        *s = PresenceStatus::Available;
-                    }
-                    let _ = h_away
-                        .send_command(NetCommand::UpdatePresence {
-                            nickname: nick,
-                            status: PresenceStatus::Available,
-                            status_message: saved_status_msg,
-                        })
-                        .await;
-                    let ui_w = ui_weak_away.clone();
-                    let _ = slint::invoke_from_event_loop(move || {
-                        if let Some(ui) = ui_w.upgrade() {
-                            ui.set_status_index(0);
+                    let is_away = status_away
+                        .lock()
+                        .map(|s| *s == PresenceStatus::Away)
+                        .unwrap_or(false);
+                    if is_away {
+                        if let Ok(mut s) = status_away.lock() {
+                            *s = PresenceStatus::Available;
                         }
-                    });
+                        let _ = h_away
+                            .send_command(NetCommand::UpdatePresence {
+                                nickname: nick,
+                                status: PresenceStatus::Available,
+                                status_message: saved_status_msg,
+                            })
+                            .await;
+                        let ui_w = ui_weak_away.clone();
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(ui) = ui_w.upgrade() {
+                                ui.set_status_index(0);
+                            }
+                        });
+                    }
                 }
             }
         });
@@ -2288,6 +2304,8 @@ fn run() -> Result<()> {
         let ui_weak = main_window.as_weak();
         let hist = history.clone();
         let local_short_join = identity.peer_id().short_hex();
+        let prof_dir_join = paths.profile_dir.clone();
+        let playing_join = playing_audio_path.clone();
         main_window.on_join_channel_clicked(move |raw_ch, raw_pass| {
             let trimmed = raw_ch.trim();
             if trimmed.is_empty() {
@@ -2310,6 +2328,7 @@ fn run() -> Result<()> {
                 } else {
                     "channel"
                 };
+                let cur_play = playing_join.lock().map(|g| g.clone()).unwrap_or_default();
                 ensure_channel_listed(&ui, &channel);
                 ensure_chat_tab(&ui, &channel, &channel, kind);
                 reset_tab_unread(&ui, &channel, kind);
@@ -2317,7 +2336,15 @@ fn run() -> Result<()> {
                 ui.set_private_target_nick("".into());
                 ui.set_active_channel(channel.clone().into());
                 ui.set_typing_hint("".into());
-                load_scope_messages(&ui, &hist, &local_short_join, None, "channel", &channel, "");
+                load_scope_messages(
+                    &ui,
+                    &hist,
+                    &local_short_join,
+                    Some(&prof_dir_join),
+                    "channel",
+                    &channel,
+                    &cur_play,
+                );
                 let enc_note = if pass_opt.is_some() {
                     " (canal cifrado con ChaCha20-Poly1305)"
                 } else {
@@ -2392,6 +2419,8 @@ fn run() -> Result<()> {
         let ui_weak = main_window.as_weak();
         let hist = history.clone();
         let local_short_leave = identity.peer_id().short_hex();
+        let prof_dir_leave = paths.profile_dir.clone();
+        let playing_leave = playing_audio_path.clone();
         let h = p2p_handle.clone();
         let rt_h = rt.handle().clone();
         let ts = toast_seq.clone();
@@ -2399,10 +2428,13 @@ fn run() -> Result<()> {
             let Some(ui) = ui_weak.upgrade() else {
                 return;
             };
+            let cur_play = playing_leave.lock().map(|g| g.clone()).unwrap_or_default();
             leave_channel_and_switch_to_main(
                 &ui,
                 &hist,
                 &local_short_leave,
+                Some(&prof_dir_leave),
+                &cur_play,
                 &h,
                 &rt_h,
                 &ts,
@@ -2430,10 +2462,13 @@ fn run() -> Result<()> {
                 return;
             }
             if kind_str == "channel" {
+                let cur_play = playing_close.lock().map(|g| g.clone()).unwrap_or_default();
                 leave_channel_and_switch_to_main(
                     &ui,
                     &hist,
                     &local_short_close,
+                    Some(&prof_dir_close),
+                    &cur_play,
                     &h,
                     &rt_h,
                     &ts,
@@ -3910,6 +3945,8 @@ fn run() -> Result<()> {
         let cfg_chat = shared_config.clone();
         let hist = history.clone();
         let local_short = identity.peer_id().short_hex();
+        let prof_dir_send = paths.profile_dir.clone();
+        let playing_send = playing_audio_path.clone();
         let dir_chat = peer_directory.clone();
         let nudge_cd = last_outbound_nudge.clone();
         let wire_seq = client_wire_seq.clone();
@@ -4169,14 +4206,16 @@ fn run() -> Result<()> {
                                 reset_tab_unread(&ui, &target_short, "private");
                                 ui.set_private_target_id(target_short.clone().into());
                                 ui.set_private_target_nick(target_nick.into());
+                                let cur_play =
+                                    playing_send.lock().map(|g| g.clone()).unwrap_or_default();
                                 load_scope_messages(
                                     &ui,
                                     &hist,
                                     &local_short,
-                                    None,
+                                    Some(&prof_dir_send),
                                     "private",
                                     &target_short,
-                                    "",
+                                    &cur_play,
                                 );
                             }
                             let h = handle.clone();
@@ -4242,14 +4281,15 @@ fn run() -> Result<()> {
                         ui.set_private_target_id("".into());
                         ui.set_private_target_nick("".into());
                         ui.set_active_channel(channel.clone().into());
+                        let cur_play = playing_send.lock().map(|g| g.clone()).unwrap_or_default();
                         load_scope_messages(
                             &ui,
                             &hist,
                             &local_short,
-                            None,
+                            Some(&prof_dir_send),
                             "channel",
                             &channel,
-                            "",
+                            &cur_play,
                         );
                         let h = handle.clone();
                         rt_handle.spawn(async move {
@@ -4260,10 +4300,13 @@ fn run() -> Result<()> {
                     }
                     IrcCommand::Leave { channel } => {
                         let target_ch = channel.unwrap_or(active_channel);
+                        let cur_play = playing_send.lock().map(|g| g.clone()).unwrap_or_default();
                         leave_channel_and_switch_to_main(
                             &ui,
                             &hist,
                             &local_short,
+                            Some(&prof_dir_send),
+                            &cur_play,
                             &handle,
                             &rt_handle,
                             &ts_send,

@@ -973,6 +973,29 @@ async fn run_outbound_file_stream(
                 }
             };
             if n == 0 {
+                if offset == 0 {
+                    let pkt = WireEnvelope {
+                        protocol_version: PROTOCOL_VERSION,
+                        msg_id: state.next_id(),
+                        timestamp_unix_ms: now_unix_ms(),
+                        payload: WirePayload::FileChunk(FileChunkPacket {
+                            transfer_id,
+                            entry_index: idx as u32,
+                            offset_bytes: 0,
+                            chunk_blake3: *blake3::hash(&[]).as_bytes(),
+                            data: Vec::new(),
+                        }),
+                    };
+                    if let Err(err) = write_frame(&mut send_stream, &pkt).await {
+                        state
+                            .emit(NetEvent::FileTransferFailed {
+                                transfer_id,
+                                reason: format!("Error enviando chunk QUIC: {err}"),
+                            })
+                            .await;
+                        return;
+                    }
+                }
                 break;
             }
 

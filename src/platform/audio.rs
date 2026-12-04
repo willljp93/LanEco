@@ -90,10 +90,11 @@ pub fn wav_duration_secs(path: &Path) -> Option<u32> {
             break;
         }
         let step = (chunk_sz as usize).saturating_add((chunk_sz as usize) & 1);
-        offset = payload_start.saturating_add(step);
-        if offset <= payload_start && payload_end >= bytes.len() {
+        let next_offset = payload_start.saturating_add(step);
+        if next_offset <= offset {
             break;
         }
+        offset = next_offset;
     }
     if byte_rate > 0 && data_size > 0 {
         Some((data_size.saturating_add(byte_rate / 2) / byte_rate).max(1))
