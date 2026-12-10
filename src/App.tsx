@@ -23,6 +23,8 @@ import {
   MessageSquare,
   Mic,
   MoreVertical,
+  Monitor,
+  Palette,
   PanelLeft,
   PanelRight,
   Paperclip,
@@ -33,6 +35,7 @@ import {
   Reply,
   Send,
   Settings,
+  ShieldAlert,
   ShieldCheck,
   Smile,
   Square,
@@ -41,6 +44,7 @@ import {
   Trash2,
   User,
   Volume2,
+  Wifi,
   X,
   ArrowLeftRight,
 } from 'lucide-react';
@@ -330,19 +334,19 @@ const EMOJI_CATEGORIES = [
   },
 ];
 const SETTINGS_TABS = [
-  'General',
-  'Red P2P',
-  'Notificaciones y Sonidos',
-  'Privacidad y Seguridad',
-  'Transferencias y Apariencia',
+  { title: 'General', icon: 'user' as const },
+  { title: 'Red P2P', icon: 'wifi' as const },
+  { title: 'Notificaciones y Sonidos', icon: 'bell' as const },
+  { title: 'Privacidad y Seguridad', icon: 'shield' as const },
+  { title: 'Transferencias y Apariencia', icon: 'palette' as const },
 ];
 
 const ACCENT_PRESETS = [
-  { name: 'Azul Fluent', dark: '#60CDFF', light: '#0067C0', darkFg: '#0B1924', lightFg: '#FFFFFF' },
-  { name: 'Esmeralda', dark: '#34D399', light: '#059669', darkFg: '#052E1E', lightFg: '#FFFFFF' },
-  { name: 'Violeta', dark: '#C084FC', light: '#7C3AED', darkFg: '#1E1035', lightFg: '#FFFFFF' },
-  { name: 'Ámbar', dark: '#FBBF24', light: '#D97706', darkFg: '#271A03', lightFg: '#FFFFFF' },
-  { name: 'Coral', dark: '#FB7185', light: '#E11D48', darkFg: '#2C0711', lightFg: '#FFFFFF' },
+  { name: 'Azul Fluent', dark: '#60CDFF', light: '#0067C0', darkSolid: '#0078D4', lightSolid: '#0067C0', darkFg: '#FFFFFF', lightFg: '#FFFFFF' },
+  { name: 'Esmeralda', dark: '#34D399', light: '#059669', darkSolid: '#10B981', lightSolid: '#059669', darkFg: '#FFFFFF', lightFg: '#FFFFFF' },
+  { name: 'Violeta', dark: '#A78BFA', light: '#7C3AED', darkSolid: '#8B5CF6', lightSolid: '#7C3AED', darkFg: '#FFFFFF', lightFg: '#FFFFFF' },
+  { name: 'Ámbar', dark: '#FBBF24', light: '#D97706', darkSolid: '#D97706', lightSolid: '#B45309', darkFg: '#FFFFFF', lightFg: '#FFFFFF' },
+  { name: 'Coral', dark: '#FB7185', light: '#E11D48', darkSolid: '#E11D48', lightSolid: '#BE123C', darkFg: '#FFFFFF', lightFg: '#FFFFFF' },
 ];
 
 function statusColor(status: PresenceStatus): string {
@@ -377,10 +381,24 @@ export default function App() {
       : true,
   );
 
+  const [reducedMotion, setReducedMotion] = useState<boolean>(() =>
+    typeof window !== 'undefined'
+      ? Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches)
+      : false,
+  );
+
   useEffect(() => {
     const mq = window.matchMedia?.('(prefers-color-scheme: dark)');
     if (!mq) return;
     const handler = (e: MediaQueryListEvent) => setOsDark(e.matches);
+    mq.addEventListener('change', handler);
+    return () => mq.removeEventListener('change', handler);
+  }, []);
+
+  useEffect(() => {
+    const mq = window.matchMedia?.('(prefers-reduced-motion: reduce)');
+    if (!mq) return;
+    const handler = (e: MediaQueryListEvent) => setReducedMotion(e.matches);
     mq.addEventListener('change', handler);
     return () => mq.removeEventListener('change', handler);
   }, []);
@@ -579,9 +597,9 @@ export default function App() {
 
   const effectiveShowSidebar =
     windowSize.width < 840 ? sidebarForcedOpen : !userHidSidebar;
-  const sidebarWidth = windowSize.width < 940 ? 226 : 254;
-  const panelWidth = windowSize.width < 960 ? 248 : 296;
-  const labelWidth = windowSize.width < 860 ? 155 : 210;
+  const sidebarWidth = windowSize.width < 940 ? 236 : 264;
+  const panelWidth = windowSize.width < 960 ? 256 : 304;
+  const labelWidth = windowSize.width < 860 ? 160 : 216;
 
   const accentPreset = ACCENT_PRESETS[activeSettings.accentIndex] ?? ACCENT_PRESETS[0];
 
@@ -589,85 +607,93 @@ export default function App() {
     () =>
       isDark
         ? {
-            bgBase: '#202020',
-            bgSidebar: '#1A1A1A',
-            bgSurface: '#2C2C2C',
-            bgSurfaceAlt: '#262626',
-            bgInput: '#2B2B2B',
-            bgControl: '#323232',
+            bgBase: '#18191D',
+            bgSidebar: '#121316',
+            surfaceLow: '#1C1D22',
+            bgSurface: '#22242A',
+            bgSurfaceAlt: '#2A2C33',
+            surfaceHigh: '#30333B',
+            bgInput: '#191A1F',
+            bgControl: '#2A2C33',
             bgHover: 'rgba(255,255,255,0.07)',
-            bgSelected: `${accentPreset.dark}29`,
-            borderSubtle: 'rgba(255,255,255,0.09)',
-            borderStrong: 'rgba(255,255,255,0.18)',
-            textPrimary: '#F4F4F5',
-            textSecondary: '#D4D4D8',
-            textMuted: '#9CA3AF',
+            bgSelected: `${accentPreset.dark}2E`,
+            divider: 'rgba(255,255,255,0.08)',
+            borderSubtle: 'rgba(255,255,255,0.10)',
+            borderStrong: 'rgba(255,255,255,0.21)',
+            textPrimary: '#F3F4F6',
+            textSecondary: '#B5BAC5',
+            textMuted: '#868D9B',
             accent: accentPreset.dark,
+            accentSolid: accentPreset.darkSolid,
             accentFg: accentPreset.darkFg,
-            ownBubbleBg: `${accentPreset.dark}26`,
-            ownBubbleBorder: `${accentPreset.dark}73`,
-            warningBg: 'rgba(245, 158, 11, 0.15)',
-            infoBg: `${accentPreset.dark}24`,
-            dangerBg: 'rgba(239, 68, 68, 0.16)',
+            ownBubbleBg: `${accentPreset.dark}2B`,
+            ownBubbleBorder: `${accentPreset.dark}75`,
+            warningBg: 'rgba(245, 158, 11, 0.17)',
+            infoBg: `${accentPreset.dark}2B`,
+            dangerBg: 'rgba(239, 68, 68, 0.18)',
             dangerFg: '#F87171',
-            channelAccent: '#10B981',
-            channelTint: 'rgba(16, 185, 129, 0.15)',
-            privateAccent: '#A855F7',
+            channelAccent: '#34D399',
+            channelTint: 'rgba(16, 185, 129, 0.16)',
+            privateAccent: '#C084FC',
             privateTint: 'rgba(168, 85, 247, 0.16)',
             waChatBg: '#0B141A',
             waOwnBg: '#005C4B',
-            waOwnBorder: '#02735E',
+            waOwnBorder: '#027A66',
             waOtherBg: '#202C33',
             waTick: '#53BDEB',
             tgChatBg: '#0E1621',
             tgOwnBg: '#2B5278',
-            tgOwnBorder: '#3B6D9C',
+            tgOwnBorder: '#3A6A98',
             tgOtherBg: '#182533',
             tgTick: '#64B5F6',
-            glassBase: 'rgba(30, 30, 36, 0.76)',
-            glassSurface: 'rgba(42, 42, 50, 0.74)',
-            glassTooltipBg: 'rgba(26, 26, 32, 0.84)',
+            glassBase: 'rgba(30, 32, 38, 0.80)',
+            glassSurface: 'rgba(38, 41, 50, 0.78)',
+            glassTooltipBg: 'rgba(24, 26, 32, 0.86)',
             glassBorder: 'rgba(255, 255, 255, 0.16)',
           }
         : {
-            bgBase: '#F6F6F7',
-            bgSidebar: '#EFEFF1',
+            bgBase: '#F3F4F6',
+            bgSidebar: '#EAECEF',
+            surfaceLow: '#F8F9FB',
             bgSurface: '#FFFFFF',
-            bgSurfaceAlt: '#F3F3F5',
+            bgSurfaceAlt: '#F1F3F6',
+            surfaceHigh: '#FFFFFF',
             bgInput: '#FFFFFF',
-            bgControl: '#FFFFFF',
+            bgControl: '#F8F9FB',
             bgHover: 'rgba(0,0,0,0.05)',
-            bgSelected: `${accentPreset.light}1F`,
-            borderSubtle: 'rgba(0,0,0,0.09)',
-            borderStrong: 'rgba(0,0,0,0.18)',
-            textPrimary: '#18181B',
-            textSecondary: '#3F3F46',
-            textMuted: '#71717A',
+            bgSelected: `${accentPreset.light}21`,
+            divider: 'rgba(0,0,0,0.09)',
+            borderSubtle: 'rgba(0,0,0,0.10)',
+            borderStrong: 'rgba(0,0,0,0.20)',
+            textPrimary: '#111827',
+            textSecondary: '#4B5563',
+            textMuted: '#6B7280',
             accent: accentPreset.light,
+            accentSolid: accentPreset.lightSolid,
             accentFg: accentPreset.lightFg,
-            ownBubbleBg: `${accentPreset.light}18`,
+            ownBubbleBg: `${accentPreset.light}1F`,
             ownBubbleBorder: `${accentPreset.light}61`,
             warningBg: 'rgba(245, 158, 11, 0.14)',
-            infoBg: `${accentPreset.light}1A`,
-            dangerBg: 'rgba(239, 68, 68, 0.12)',
+            infoBg: `${accentPreset.light}1F`,
+            dangerBg: 'rgba(239, 68, 68, 0.13)',
             dangerFg: '#DC2626',
             channelAccent: '#059669',
-            channelTint: 'rgba(16, 185, 129, 0.13)',
+            channelTint: 'rgba(16, 185, 129, 0.12)',
             privateAccent: '#9333EA',
-            privateTint: 'rgba(168, 85, 247, 0.13)',
+            privateTint: 'rgba(168, 85, 247, 0.12)',
             waChatBg: '#EFEAE2',
             waOwnBg: '#D9FDD3',
-            waOwnBorder: '#BBE6B3',
+            waOwnBorder: '#B8E7B0',
             waOtherBg: '#FFFFFF',
             waTick: '#0284C7',
-            tgChatBg: '#E6EBEE',
+            tgChatBg: '#E7EBF0',
             tgOwnBg: '#EFFDDE',
-            tgOwnBorder: '#C7E7B0',
+            tgOwnBorder: '#CBE9B4',
             tgOtherBg: '#FFFFFF',
-            tgTick: '#1D9BF0',
-            glassBase: 'rgba(255, 255, 255, 0.80)',
-            glassSurface: 'rgba(248, 250, 252, 0.80)',
-            glassTooltipBg: 'rgba(255, 255, 255, 0.86)',
+            tgTick: '#3390EC',
+            glassBase: 'rgba(255, 255, 255, 0.84)',
+            glassSurface: 'rgba(249, 250, 251, 0.84)',
+            glassTooltipBg: 'rgba(255, 255, 255, 0.90)',
             glassBorder: 'rgba(0, 0, 0, 0.14)',
           },
     [isDark, accentPreset],
@@ -687,8 +713,8 @@ export default function App() {
 
   useEffect(() => {
     setShowScrollToBottom(false);
-    chatBottomRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [visibleMessages.length, activeChannel, privateTargetId]);
+    chatBottomRef.current?.scrollIntoView({ behavior: reducedMotion ? 'auto' : 'smooth' });
+  }, [visibleMessages.length, activeChannel, privateTargetId, reducedMotion]);
 
   useEffect(() => {
     return () => {
@@ -1489,11 +1515,11 @@ export default function App() {
       {/* CONTENIDO PRINCIPAL */}
       {!showSettings ? (
         <div
-          className={`flex-1 min-h-0 overflow-hidden ${isShaking ? 'animate-pulse' : ''}`}
+          className={`flex-1 min-h-0 overflow-hidden ${isShaking && !reducedMotion ? 'animate-pulse' : ''}`}
           style={{
             display: 'grid',
             gridTemplateColumns: `${effectiveShowSidebar ? sidebarWidth : 0}px minmax(0, 1fr) ${showDetailsPanel ? panelWidth : 0}px`,
-            transition: 'grid-template-columns 0.15s ease-in-out',
+            transition: reducedMotion ? 'none' : 'grid-template-columns 0.18s cubic-bezier(0.2, 0.8, 0.2, 1)',
           }}
         >
           {/* 1) SIDEBAR IZQUIERDO (colapsable y auto-ocultable en ventanas estrechas) */}
@@ -1503,26 +1529,40 @@ export default function App() {
               style={{
                 width: `${sidebarWidth}px`,
                 background: palette.bgSidebar,
-                borderRight: `1px solid ${palette.borderSubtle}`,
+                borderRight: `1px solid ${palette.divider}`,
               }}
             >
-            <div className="p-2.5 flex flex-col gap-2.5 h-full min-h-0 min-w-0 overflow-hidden">
+            <div className="p-3 flex flex-col gap-3 h-full min-h-0 min-w-0 overflow-hidden">
               {/* Marca + Settings */}
-              <div className="flex items-center gap-2 min-w-0">
-                <img src="/icon.png" alt="LanEco" className="w-5.5 h-5.5 rounded shrink-0" />
-                <span
-                  className="text-base font-bold flex-1 truncate min-w-0"
-                  style={{ color: palette.textPrimary }}
-                >
-                  LanEco
-                </span>
+              <div
+                className="px-2.5 py-2 rounded-xl flex items-center gap-2 min-w-0"
+                style={{
+                  background: palette.surfaceLow,
+                  border: `1px solid ${palette.borderSubtle}`,
+                }}
+              >
+                <img src="/icon.png" alt="LanEco" className="w-6 h-6 rounded-md shrink-0" />
+                <div className="min-w-0 flex-1">
+                  <div
+                    className="text-sm font-bold truncate leading-tight"
+                    style={{ color: palette.textPrimary }}
+                  >
+                    LanEco
+                  </div>
+                  <div
+                    className="text-[10px] truncate"
+                    style={{ color: palette.textMuted }}
+                  >
+                    P2P · LAN cifrada
+                  </div>
+                </div>
                 <button
                   type="button"
                   onClick={() => {
                     setDraftSettings(settings);
                     setShowSettings(true);
                   }}
-                  className="w-7.5 h-7.5 rounded-md flex items-center justify-center cursor-pointer transition-all duration-150 hover:scale-105"
+                  className="w-8 h-8 rounded-lg flex items-center justify-center cursor-pointer transition-all duration-150 shrink-0"
                   style={{ color: palette.textPrimary, border: '1px solid transparent' }}
                   onMouseEnter={(e) => {
                     e.currentTarget.style.background = palette.bgHover;
@@ -1547,25 +1587,25 @@ export default function App() {
 
               {/* Tarjeta de Perfil Propio */}
               <div
-                className="p-2 rounded-lg flex flex-col gap-2 min-w-0 overflow-hidden"
+                className="p-2.5 rounded-xl flex flex-col gap-2 min-w-0 overflow-hidden"
                 style={{
                   background: palette.bgSurface,
                   border: `1px solid ${palette.borderSubtle}`,
                 }}
               >
-                <div className="flex items-center gap-2 min-w-0">
+                <div className="flex items-center gap-2.5 min-w-0">
                   <div className="relative shrink-0">
                     <button
                       type="button"
                       onClick={() => fileInputRef.current?.click()}
                       {...tipProps('Clic para cambiar foto de perfil')}
-                      className="group relative w-9 h-9 rounded-full flex items-center justify-center cursor-pointer overflow-hidden shadow-sm transition-transform hover:scale-105"
-                      style={{ background: palette.accent, color: palette.accentFg }}
+                      className="group relative w-10 h-10 rounded-full flex items-center justify-center cursor-pointer overflow-hidden shadow-sm transition-transform hover:scale-105"
+                      style={{ background: palette.accentSolid, color: palette.accentFg }}
                     >
                       {settings.avatarUrl ? (
                         <img src={settings.avatarUrl} alt="Avatar" className="w-full h-full object-cover" />
                       ) : (
-                        <User className="w-4.5 h-4.5" />
+                        <User className="w-5 h-5" />
                       )}
                       <span className="absolute inset-0 bg-black/45 opacity-0 group-hover:opacity-100 flex items-center justify-center transition">
                         <Camera className="w-3.5 h-3.5 text-white" />
@@ -1601,7 +1641,7 @@ export default function App() {
                     <select
                       value={statusIndex}
                       onChange={(e) => persistStatus(Number(e.target.value), statusMessage)}
-                      className="w-full min-w-0 h-6.5 px-1.5 rounded text-xs outline-none cursor-pointer"
+                      className="w-full min-w-0 h-6.5 px-1.5 rounded-md text-xs outline-none cursor-pointer"
                       style={{
                         background: palette.bgControl,
                         color: palette.textPrimary,
@@ -1617,7 +1657,7 @@ export default function App() {
                   </div>
                 </div>
 
-                <div className="flex items-center gap-1 min-w-0">
+                <div className="flex items-center gap-1.5 min-w-0">
                   <input
                     ref={statusInputRef}
                     type="text"
@@ -1634,7 +1674,7 @@ export default function App() {
                       }
                     }}
                     placeholder="Estado rápido..."
-                    className="flex-1 min-w-0 h-7 px-2 rounded text-xs outline-none"
+                    className="flex-1 min-w-0 h-7.5 px-2.5 rounded-lg text-xs outline-none"
                     style={{
                       background: palette.bgInput,
                       color: palette.textPrimary,
@@ -1645,7 +1685,7 @@ export default function App() {
                     type="button"
                     onClick={() => persistStatus(statusIndex, statusMessage, true)}
                     {...tipProps('Guardar estado rápido')}
-                    className="w-7 h-7 rounded flex items-center justify-center cursor-pointer shrink-0 transition-all duration-150 hover:scale-105"
+                    className="w-7.5 h-7.5 rounded-lg flex items-center justify-center cursor-pointer shrink-0 transition-all duration-150"
                     style={{
                       background: palette.bgControl,
                       color: palette.accent,
@@ -1778,12 +1818,13 @@ export default function App() {
                 <div className="flex-1 min-h-0 overflow-y-auto flex flex-col gap-1 pr-0.5">
                   {peers.length === 0 ? (
                     <div
-                      className="p-3 rounded-md text-center"
+                      className="p-3.5 rounded-xl text-center flex flex-col items-center gap-1.5"
                       style={{
                         background: palette.bgSurface,
                         border: `1px solid ${palette.borderSubtle}`,
                       }}
                     >
+                      <Wifi className="w-5 h-5" style={{ color: palette.textMuted }} />
                       <div
                         className="text-xs font-semibold"
                         style={{ color: palette.textSecondary }}
@@ -1816,7 +1857,7 @@ export default function App() {
                             setContextPeer({ id: peer.peerId, nick: peer.nickname, y: e.clientY });
                           }}
                           title="Doble clic para abrir chat privado 1 a 1"
-                          className="group min-h-[52px] px-2 py-1.5 rounded-md flex items-center gap-2 cursor-pointer transition shrink-0 min-w-0"
+                          className="group min-h-[54px] px-2 py-1.5 rounded-xl flex items-center gap-2 cursor-pointer transition shrink-0 min-w-0"
                           style={{
                             background: isDm
                               ? palette.ownBubbleBg
@@ -1829,11 +1870,17 @@ export default function App() {
                                 : '1px solid transparent',
                           }}
                         >
+                          <span
+                            className="w-[3px] h-5 rounded-full shrink-0 transition-opacity"
+                            style={{
+                              background: isDm || isSel ? palette.accent : 'transparent',
+                            }}
+                          />
                           <div className="relative w-8.5 h-8.5 shrink-0">
                             <div
                               className="w-8.5 h-8.5 rounded-full flex items-center justify-center overflow-hidden"
                               style={{
-                                background: isDm ? palette.accent : palette.bgSurface,
+                                background: isDm ? palette.accentSolid : palette.bgSurface,
                                 border: `1px solid ${palette.borderStrong}`,
                                 color: isDm ? palette.accentFg : palette.textSecondary,
                               }}
@@ -1885,7 +1932,7 @@ export default function App() {
                               setContextPeer({ id: peer.peerId, nick: peer.nickname, y: e.clientY });
                             }}
                             {...tipProps(`Acciones para ${peer.nickname}`)}
-                            className="w-6.5 h-6.5 rounded flex items-center justify-center opacity-70 group-hover:opacity-100 cursor-pointer transition-all duration-150 hover:scale-110 shrink-0"
+                            className="w-7 h-7 rounded-md flex items-center justify-center opacity-0 group-hover:opacity-100 cursor-pointer transition-all duration-150 shrink-0"
                             style={{ color: palette.textSecondary }}
                           >
                             <MoreVertical className="w-3.5 h-3.5" />
@@ -1907,8 +1954,8 @@ export default function App() {
           >
             {/* Cabecera del Chat */}
             <header
-              className="h-13 px-3 flex items-center gap-2 shrink-0"
-              style={{ borderBottom: `1px solid ${palette.borderSubtle}` }}
+              className="h-14 px-3.5 flex items-center gap-2.5 shrink-0"
+              style={{ borderBottom: `1px solid ${palette.divider}` }}
             >
               <button
                 type="button"
@@ -2052,18 +2099,18 @@ export default function App() {
                   type="button"
                   onClick={() => setShowDetailsPanel((v) => !v)}
                   {...tipProps('Mostrar u ocultar detalles y transferencias')}
-                  className="h-8.5 px-2 rounded-md flex items-center justify-center gap-1.5 cursor-pointer shrink-0 transition-all duration-150 hover:scale-105"
+                  className="h-8.5 px-2.5 rounded-lg flex items-center justify-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap transition-all duration-150"
                   style={{
                     background: showDetailsPanel ? palette.bgSelected : 'transparent',
                     color: showDetailsPanel ? palette.accent : palette.textPrimary,
-                    border: showDetailsPanel ? `1px solid ${palette.borderStrong}` : 'none',
+                    border: showDetailsPanel ? `1px solid ${palette.borderStrong}` : '1px solid transparent',
                   }}
                 >
                   <PanelRight className="w-4 h-4 shrink-0" />
                   {transfers.length > 0 && (
                     <span
-                      className="min-w-[18px] h-[18px] px-1.5 rounded-full text-[10px] font-bold inline-flex items-center justify-center leading-none whitespace-nowrap"
-                      style={{ background: palette.accent, color: palette.accentFg }}
+                      className="min-w-[18px] h-[18px] px-1.5 rounded-full text-[10px] font-bold inline-flex items-center justify-center leading-none whitespace-nowrap tabular-nums"
+                      style={{ background: palette.accentSolid, color: palette.accentFg }}
                     >
                       {transfers.length}
                     </span>
@@ -2072,12 +2119,12 @@ export default function App() {
               </div>
             </header>
 
-            {/* Material 3 Primary Tabs (Main / Canales / Privados) */}
+            {/* Primary Tabs (Main / Canales / Privados) */}
             <nav
-              className="h-11 px-2.5 flex items-stretch gap-1 overflow-x-auto shrink-0"
+              className="h-11 px-3 flex items-stretch gap-1 overflow-x-auto shrink-0"
               style={{
-                background: palette.bgSidebar,
-                borderBottom: `1px solid ${palette.borderSubtle}`,
+                background: palette.surfaceLow,
+                borderBottom: `1px solid ${palette.divider}`,
               }}
             >
               {chatTabs.map((tab) => {
@@ -2921,7 +2968,7 @@ export default function App() {
                             {msg.sender}
                           </span>
                           {!isMessenger && msg.timestamp && (
-                            <span className="text-[11px]" style={{ color: palette.textMuted }}>
+                            <span className="text-[11px] tabular-nums" style={{ color: palette.textMuted }}>
                               {msg.timestamp}
                             </span>
                           )}
@@ -2971,7 +3018,7 @@ export default function App() {
 
                         {isMessenger && msg.timestamp && (
                           <div className="mt-1 flex items-center justify-end gap-1">
-                            <span className="text-[10px]" style={{ color: palette.textMuted }}>
+                            <span className="text-[10px] tabular-nums" style={{ color: palette.textMuted }}>
                               {msg.timestamp}
                             </span>
                             {msg.isOwn && (
@@ -3279,9 +3326,9 @@ export default function App() {
               </div>
             )}
 
-            {/* Barra de Entrada Multilínea (estilo Fluent o WhatsApp/Telegram) */}
+            {/* Barra de Entrada Multilínea (estilo Fluent 2 Expressive o WhatsApp/Telegram) */}
             <div
-              className="px-3.5 pt-1 pb-3.5 shrink-0"
+              className="px-4 pt-1 pb-4 shrink-0"
               style={{
                 background:
                   layoutStyle === 4
@@ -3293,17 +3340,17 @@ export default function App() {
             >
               {isRecordingVoice ? (
                 <div
-                  className={`px-3 py-1.5 flex items-center gap-2.5 ${
-                    layoutStyle === 4 || layoutStyle === 5 ? 'rounded-full' : 'rounded-lg'
+                  className={`px-3 py-2 flex items-center gap-2.5 ${
+                    layoutStyle === 4 || layoutStyle === 5 ? 'rounded-full' : 'rounded-2xl'
                   }`}
                   style={{
                     background: palette.bgInput,
                     border: `1px solid ${palette.dangerFg}`,
                   }}
                 >
-                  <span className="w-2.5 h-2.5 rounded-full bg-red-500 animate-pulse shrink-0" />
+                  <span className={`w-2.5 h-2.5 rounded-full bg-red-500 shrink-0 ${reducedMotion ? '' : 'animate-pulse'}`} />
                   <span
-                    className="text-xs font-mono font-bold shrink-0"
+                    className="text-xs font-mono tabular-nums font-bold shrink-0"
                     style={{ color: palette.dangerFg }}
                   >
                     Grabando audio · {formatMmSs(recordingSeconds)}
@@ -3327,9 +3374,9 @@ export default function App() {
                     type="button"
                     onClick={stopAndSendVoiceRecording}
                     {...tipProps('Enviar nota de voz')}
-                    className="w-9 h-9 rounded-full flex items-center justify-center cursor-pointer shrink-0 transition hover:scale-105"
+                    className="w-9 h-9 rounded-full flex items-center justify-center cursor-pointer shrink-0 transition"
                     style={{
-                      background: layoutStyle === 4 ? '#25D366' : palette.accent,
+                      background: layoutStyle === 4 ? '#25D366' : palette.accentSolid,
                       color: palette.accentFg,
                     }}
                   >
@@ -3339,8 +3386,8 @@ export default function App() {
               ) : (
                 <div className="flex items-end gap-2">
                   <div
-                    className={`flex-1 px-2.5 py-1.5 flex items-center gap-1.5 ${
-                      layoutStyle === 4 || layoutStyle === 5 ? 'rounded-3xl' : 'rounded-lg'
+                    className={`flex-1 px-2.5 py-1.5 flex items-center gap-1.5 shadow-xs ${
+                      layoutStyle === 4 || layoutStyle === 5 ? 'rounded-[23px]' : 'rounded-[18px]'
                     }`}
                     style={{
                       background: palette.bgInput,
@@ -3501,26 +3548,26 @@ export default function App() {
               style={{
                 width: `${panelWidth}px`,
                 background: palette.bgSidebar,
-                borderLeft: `1px solid ${palette.borderSubtle}`,
+                borderLeft: `1px solid ${palette.divider}`,
               }}
             >
               {/* Tabs Segmentados */}
               <div className="flex items-center gap-2 min-w-0">
                 <div
-                  className="flex-1 min-w-0 h-8.5 p-[3px] rounded-md flex gap-[3px]"
+                  className="flex-1 min-w-0 h-9 p-1 rounded-xl flex gap-1"
                   style={{
-                    background: palette.bgBase,
+                    background: palette.surfaceLow,
                     border: `1px solid ${palette.borderSubtle}`,
                   }}
                 >
                   <button
                     type="button"
                     onClick={() => setDetailsTab(0)}
-                    className={`flex-1 min-w-0 px-2 rounded text-xs cursor-pointer whitespace-nowrap truncate ${
-                      detailsTab === 0 ? 'font-semibold' : 'font-medium'
+                    className={`flex-1 min-w-0 px-2 rounded-lg text-xs cursor-pointer whitespace-nowrap truncate ${
+                      detailsTab === 0 ? 'font-semibold shadow-xs' : 'font-medium'
                     }`}
                     style={{
-                      background: detailsTab === 0 ? palette.bgSurface : 'transparent',
+                      background: detailsTab === 0 ? palette.surfaceHigh : 'transparent',
                       color: detailsTab === 0 ? palette.textPrimary : palette.textSecondary,
                     }}
                   >
@@ -3529,20 +3576,20 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => setDetailsTab(1)}
-                    className={`flex-[1.35] min-w-0 px-2 rounded text-xs cursor-pointer whitespace-nowrap flex items-center justify-center gap-1.5 ${
-                      detailsTab === 1 ? 'font-semibold' : 'font-medium'
+                    className={`flex-[1.35] min-w-0 px-2 rounded-lg text-xs cursor-pointer whitespace-nowrap flex items-center justify-center gap-1.5 ${
+                      detailsTab === 1 ? 'font-semibold shadow-xs' : 'font-medium'
                     }`}
                     style={{
-                      background: detailsTab === 1 ? palette.bgSurface : 'transparent',
+                      background: detailsTab === 1 ? palette.surfaceHigh : 'transparent',
                       color: detailsTab === 1 ? palette.textPrimary : palette.textSecondary,
                     }}
                   >
                     <span className="truncate">Transferencias</span>
                     <span
-                      className="min-w-[18px] h-4 px-1.5 rounded-full text-[10px] font-bold inline-flex items-center justify-center leading-none shrink-0"
+                      className="min-w-[18px] h-4 px-1.5 rounded-full text-[10px] font-bold inline-flex items-center justify-center leading-none shrink-0 tabular-nums"
                       style={{
                         background:
-                          detailsTab === 1 ? palette.accent : palette.bgControl,
+                          detailsTab === 1 ? palette.accentSolid : palette.bgControl,
                         color: detailsTab === 1 ? palette.accentFg : palette.textSecondary,
                       }}
                     >
@@ -4445,14 +4492,21 @@ export default function App() {
           )}
         </div>
       ) : (
-        /* VISTA DE CONFIGURACIÓN COMPLETA */
-        <div className="flex-1 min-h-0 p-4.5 flex flex-col gap-3.5 overflow-hidden">
+        /* VISTA DE CONFIGURACIÓN COMPLETA FLUENT 2 + EXPRESSIVE */
+        <div
+          className="flex-1 min-h-0 p-5 flex flex-col gap-4 overflow-hidden"
+          style={{ background: palette.bgBase }}
+        >
           <div className="flex items-center gap-3 shrink-0">
             <button
               type="button"
               onClick={() => setShowSettings(false)}
-              className="w-8.5 h-8.5 rounded-md flex items-center justify-center cursor-pointer"
-              style={{ color: palette.textPrimary }}
+              className="w-8.5 h-8.5 rounded-lg flex items-center justify-center cursor-pointer transition"
+              style={{
+                color: palette.textPrimary,
+                background: palette.surfaceLow,
+                border: `1px solid ${palette.borderSubtle}`,
+              }}
             >
               <ArrowLeft className="w-4.5 h-4.5" />
             </button>
@@ -4473,7 +4527,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => setShowSettings(false)}
-              className="h-8 px-3 rounded text-xs font-medium cursor-pointer"
+              className="h-8.5 px-3.5 rounded-lg text-xs font-medium cursor-pointer"
               style={{
                 background: palette.bgControl,
                 color: palette.textPrimary,
@@ -4489,9 +4543,9 @@ export default function App() {
                 setShowSettings(false);
                 showNotice('Configuración guardada.');
               }}
-              className="h-8 px-3.5 rounded text-xs font-semibold cursor-pointer"
+              className="h-8.5 px-4 rounded-lg text-xs font-semibold cursor-pointer"
               style={{
-                background: palette.accent,
+                background: palette.accentSolid,
                 color: palette.accentFg,
               }}
             >
@@ -4499,69 +4553,82 @@ export default function App() {
             </button>
           </div>
 
-          {/* TabWidget Fluent */}
-          <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
-            <div className="flex items-end gap-1 overflow-x-auto shrink-0">
-              {SETTINGS_TABS.map((title, idx) => {
+          {/* Fluent 2 Tab Strip + Tarjetas Agrupadas */}
+          <div className="flex-1 min-h-0 flex flex-col gap-3 overflow-hidden">
+            <div
+              className="p-1.5 rounded-xl flex items-center gap-1.5 overflow-x-auto shrink-0"
+              style={{
+                background: palette.surfaceLow,
+                border: `1px solid ${palette.borderSubtle}`,
+              }}
+            >
+              {SETTINGS_TABS.map((tab, idx) => {
                 const active = settingsTab === idx;
+                const TabIcon =
+                  tab.icon === 'user'
+                    ? User
+                    : tab.icon === 'wifi'
+                      ? Wifi
+                      : tab.icon === 'bell'
+                        ? Bell
+                        : tab.icon === 'shield'
+                          ? ShieldCheck
+                          : Palette;
                 return (
                   <button
-                    key={title}
+                    key={tab.title}
                     type="button"
                     onClick={() => setSettingsTab(idx)}
-                    className="px-3.5 py-2 rounded-t-md text-xs font-semibold whitespace-nowrap cursor-pointer"
+                    className="h-8.5 px-3.5 rounded-lg text-xs font-semibold whitespace-nowrap cursor-pointer flex items-center gap-2 transition"
                     style={{
-                      background: active ? palette.bgSurface : 'transparent',
-                      color: active ? palette.textPrimary : palette.textSecondary,
-                      borderTop: active
-                        ? `1px solid ${palette.borderSubtle}`
-                        : '1px solid transparent',
-                      borderLeft: active
-                        ? `1px solid ${palette.borderSubtle}`
-                        : '1px solid transparent',
-                      borderRight: active
-                        ? `1px solid ${palette.borderSubtle}`
-                        : '1px solid transparent',
+                      background: active ? palette.surfaceHigh : 'transparent',
+                      color: active ? palette.accent : palette.textSecondary,
+                      border: `1px solid ${active ? palette.borderSubtle : 'transparent'}`,
                     }}
                   >
-                    {title}
+                    <TabIcon className="w-3.5 h-3.5 shrink-0" />
+                    <span>{tab.title}</span>
                   </button>
                 );
               })}
             </div>
 
-            <div
-              className="flex-1 min-h-0 overflow-y-auto p-4 rounded-b-lg rounded-tr-lg flex flex-col gap-3"
-              style={{
-                background: palette.bgSurface,
-                border: `1px solid ${palette.borderSubtle}`,
-              }}
-            >
+            <div className="flex-1 min-h-0 overflow-y-auto pr-1 flex flex-col gap-4">
               {settingsTab === 0 && (
                 <>
-                  <SettingRow label="Nickname:" labelWidth={labelWidth} textColor={palette.textPrimary}>
-                    <input
-                      type="text"
-                      value={draftSettings.nickname}
-                      onChange={(e) =>
-                        setDraftSettings((s) => ({ ...s, nickname: e.target.value }))
-                      }
-                      className="flex-1 h-8 px-2.5 rounded text-xs outline-none"
-                      style={{
-                        background: palette.bgInput,
-                        color: palette.textPrimary,
-                        border: `1px solid ${palette.borderSubtle}`,
-                      }}
-                    />
-                  </SettingRow>
+                  <div className="text-[11px] font-bold tracking-[0.06em] px-1" style={{ color: palette.textMuted }}>
+                    IDENTIDAD Y PERFIL
+                  </div>
+                  <div
+                    className="p-4 rounded-xl flex flex-col gap-3"
+                    style={{
+                      background: palette.bgSurface,
+                      border: `1px solid ${palette.borderSubtle}`,
+                    }}
+                  >
+                    <SettingRow label="Nickname:" labelWidth={labelWidth} textColor={palette.textPrimary}>
+                      <input
+                        type="text"
+                        value={draftSettings.nickname}
+                        onChange={(e) =>
+                          setDraftSettings((s) => ({ ...s, nickname: e.target.value }))
+                        }
+                        className="flex-1 h-8.5 px-2.5 rounded-lg text-xs outline-none"
+                        style={{
+                          background: palette.bgInput,
+                          color: palette.textPrimary,
+                          border: `1px solid ${palette.borderSubtle}`,
+                        }}
+                      />
+                    </SettingRow>
                   <SettingRow
                     label="Foto de perfil:"
                     labelWidth={labelWidth}
                     textColor={palette.textPrimary}
                   >
                     <div
-                      className="w-9.5 h-9.5 rounded-full flex items-center justify-center overflow-hidden shrink-0"
-                      style={{ background: palette.accent, color: palette.accentFg }}
+                      className="w-10 h-10 rounded-full flex items-center justify-center overflow-hidden shrink-0"
+                      style={{ background: palette.accentSolid, color: palette.accentFg }}
                     >
                       {settings.avatarUrl ? (
                         <img
@@ -4576,7 +4643,7 @@ export default function App() {
                     <button
                       type="button"
                       onClick={() => fileInputRef.current?.click()}
-                      className="h-8 px-3 rounded text-xs font-medium cursor-pointer"
+                      className="h-8 px-3 rounded-lg text-xs font-medium cursor-pointer"
                       style={{
                         background: palette.bgControl,
                         color: palette.textPrimary,
@@ -4589,7 +4656,7 @@ export default function App() {
                       <button
                         type="button"
                         onClick={handleClearAvatar}
-                        className="h-8 px-3 rounded text-xs font-medium cursor-pointer"
+                        className="h-8 px-3 rounded-lg text-xs font-medium cursor-pointer"
                         style={{
                           background: palette.bgControl,
                           color: palette.textPrimary,
@@ -4613,7 +4680,7 @@ export default function App() {
                           languageIndex: Number(e.target.value),
                         }))
                       }
-                      className="flex-1 h-8 px-2.5 rounded text-xs outline-none"
+                      className="flex-1 h-8.5 px-2.5 rounded-lg text-xs outline-none"
                       style={{
                         background: palette.bgControl,
                         color: palette.textPrimary,
@@ -4624,6 +4691,18 @@ export default function App() {
                       <option value={1}>English</option>
                     </select>
                   </SettingRow>
+                  </div>
+
+                  <div className="text-[11px] font-bold tracking-[0.06em] px-1" style={{ color: palette.textMuted }}>
+                    INICIO E INTEGRACIÓN CON WINDOWS
+                  </div>
+                  <div
+                    className="p-4 rounded-xl flex flex-col gap-3"
+                    style={{
+                      background: palette.bgSurface,
+                      border: `1px solid ${palette.borderSubtle}`,
+                    }}
+                  >
                   <FluentCheckbox
                     checked={draftSettings.launchStartup}
                     onChange={(v) => setDraftSettings((s) => ({ ...s, launchStartup: v }))}
@@ -4659,7 +4738,7 @@ export default function App() {
                       onChange={(e) =>
                         setDraftSettings((s) => ({ ...s, globalHotkey: e.target.value }))
                       }
-                      className="flex-1 h-8 px-2.5 rounded text-xs outline-none"
+                      className="flex-1 h-8.5 px-2.5 rounded-lg text-xs outline-none"
                       style={{
                         background: palette.bgInput,
                         color: palette.textPrimary,
@@ -4667,15 +4746,26 @@ export default function App() {
                       }}
                     />
                   </SettingRow>
-                  <div className="h-[1px]" style={{ background: palette.borderSubtle }} />
+                  </div>
+
+                  <div className="text-[11px] font-bold tracking-[0.06em] px-1" style={{ color: palette.textMuted }}>
+                    IDENTIFICADOR Y DIAGNÓSTICO
+                  </div>
+                  <div
+                    className="p-4 rounded-xl flex flex-col gap-3"
+                    style={{
+                      background: palette.bgSurface,
+                      border: `1px solid ${palette.borderSubtle}`,
+                    }}
+                  >
                   <div className="flex items-center gap-2.5">
-                    <span className="text-xs flex-1 break-all" style={{ color: palette.textMuted }}>
+                    <span className="text-xs flex-1 break-all font-mono" style={{ color: palette.textMuted }}>
                       PeerId público: dbc1f23527498f45a09d2c8819e4b30199f2c771
                     </span>
                     <button
                       type="button"
                       onClick={() => showNotice('PeerId público copiado.')}
-                      className="h-8 px-3 rounded text-xs font-medium cursor-pointer shrink-0"
+                      className="h-8 px-3 rounded-lg text-xs font-medium cursor-pointer shrink-0"
                       style={{
                         background: palette.bgControl,
                         color: palette.textPrimary,
@@ -4685,7 +4775,7 @@ export default function App() {
                       Copiar PeerId
                     </button>
                   </div>
-                  <div className="h-[1px]" style={{ background: palette.borderSubtle }} />
+                  <div className="h-[1px]" style={{ background: palette.divider }} />
                   <div className="flex items-center gap-2.5 flex-wrap">
                     <span className="text-xs flex-1 break-all" style={{ color: palette.textMuted }}>
                       Log de depuración (errores desarrollo): E:\LanEco\data\profiles\nodo2\logs\laneco-debug.log
@@ -4693,7 +4783,7 @@ export default function App() {
                     <button
                       type="button"
                       onClick={() => setShowDebugLogModal(true)}
-                      className="h-8 px-3 rounded text-xs font-medium cursor-pointer shrink-0"
+                      className="h-8 px-3 rounded-lg text-xs font-medium cursor-pointer shrink-0"
                       style={{
                         background: palette.bgControl,
                         color: palette.textPrimary,
@@ -4716,7 +4806,7 @@ export default function App() {
                         URL.revokeObjectURL(url);
                         showNotice('Log de depuración exportado (laneco-debug.log).');
                       }}
-                      className="h-8 px-3 rounded text-xs font-medium cursor-pointer shrink-0"
+                      className="h-8 px-3 rounded-lg text-xs font-medium cursor-pointer shrink-0"
                       style={{
                         background: palette.bgControl,
                         color: palette.textPrimary,
@@ -4726,11 +4816,22 @@ export default function App() {
                       Exportar log...
                     </button>
                   </div>
+                  </div>
                 </>
               )}
 
               {settingsTab === 1 && (
                 <>
+                  <div className="text-[11px] font-bold tracking-[0.06em] px-1" style={{ color: palette.textMuted }}>
+                    PUERTOS Y PROTOCOLOS DE DESCUBRIMIENTO
+                  </div>
+                  <div
+                    className="p-4 rounded-xl flex flex-col gap-3"
+                    style={{
+                      background: palette.bgSurface,
+                      border: `1px solid ${palette.borderSubtle}`,
+                    }}
+                  >
                   <SettingRow label="Puerto QUIC/UDP:" labelWidth={labelWidth} textColor={palette.textPrimary}>
                     <input
                       type="text"
@@ -4738,7 +4839,7 @@ export default function App() {
                       onChange={(e) =>
                         setDraftSettings((s) => ({ ...s, quicPort: e.target.value }))
                       }
-                      className="flex-1 h-8 px-2.5 rounded text-xs outline-none"
+                      className="flex-1 h-8.5 px-2.5 rounded-lg text-xs outline-none tabular-nums"
                       style={{
                         background: palette.bgInput,
                         color: palette.textPrimary,
@@ -4757,7 +4858,7 @@ export default function App() {
                       onChange={(e) =>
                         setDraftSettings((s) => ({ ...s, discoveryPort: e.target.value }))
                       }
-                      className="flex-1 h-8 px-2.5 rounded text-xs outline-none"
+                      className="flex-1 h-8.5 px-2.5 rounded-lg text-xs outline-none tabular-nums"
                       style={{
                         background: palette.bgInput,
                         color: palette.textPrimary,
@@ -4784,7 +4885,7 @@ export default function App() {
                       onChange={(e) =>
                         setDraftSettings((s) => ({ ...s, multicastGroup: e.target.value }))
                       }
-                      className="flex-1 h-8 px-2.5 rounded text-xs outline-none"
+                      className="flex-1 h-8.5 px-2.5 rounded-lg text-xs outline-none tabular-nums"
                       style={{
                         background: palette.bgInput,
                         color: palette.textPrimary,
@@ -4798,6 +4899,18 @@ export default function App() {
                     label="Broadcast fallback"
                     palette={palette}
                   />
+                  </div>
+
+                  <div className="text-[11px] font-bold tracking-[0.06em] px-1" style={{ color: palette.textMuted }}>
+                    INTERFAZ DE RED Y PARES
+                  </div>
+                  <div
+                    className="p-4 rounded-xl flex flex-col gap-3"
+                    style={{
+                      background: palette.bgSurface,
+                      border: `1px solid ${palette.borderSubtle}`,
+                    }}
+                  >
                   <SettingRow
                     label="Interfaz preferida (NIC):"
                     labelWidth={labelWidth}
@@ -4808,7 +4921,7 @@ export default function App() {
                       onChange={(e) =>
                         setDraftSettings((s) => ({ ...s, preferredNic: e.target.value }))
                       }
-                      className="flex-1 h-8 px-2.5 rounded text-xs outline-none cursor-pointer"
+                      className="flex-1 h-8.5 px-2.5 rounded-lg text-xs outline-none cursor-pointer"
                       style={{
                         background: palette.bgControl,
                         color: palette.textPrimary,
@@ -4835,7 +4948,7 @@ export default function App() {
                       onChange={(e) =>
                         setDraftSettings((s) => ({ ...s, staticPeersCsv: e.target.value }))
                       }
-                      className="flex-1 h-8 px-2.5 rounded text-xs outline-none"
+                      className="flex-1 h-8.5 px-2.5 rounded-lg text-xs outline-none"
                       style={{
                         background: palette.bgInput,
                         color: palette.textPrimary,
@@ -4843,11 +4956,22 @@ export default function App() {
                       }}
                     />
                   </SettingRow>
+                  </div>
                 </>
               )}
 
               {settingsTab === 2 && (
                 <>
+                  <div className="text-[11px] font-bold tracking-[0.06em] px-1" style={{ color: palette.textMuted }}>
+                    ALERTAS NATIVAS DE WINDOWS
+                  </div>
+                  <div
+                    className="p-4 rounded-xl flex flex-col gap-3"
+                    style={{
+                      background: palette.bgSurface,
+                      border: `1px solid ${palette.borderSubtle}`,
+                    }}
+                  >
                   <FluentCheckbox
                     checked={draftSettings.enableToast}
                     onChange={(v) => setDraftSettings((s) => ({ ...s, enableToast: v }))}
@@ -4865,7 +4989,7 @@ export default function App() {
                       onChange={(e) =>
                         setDraftSettings((s) => ({ ...s, toastAppName: e.target.value }))
                       }
-                      className="flex-1 h-8 px-2.5 rounded text-xs outline-none"
+                      className="flex-1 h-8.5 px-2.5 rounded-lg text-xs outline-none"
                       style={{
                         background: palette.bgInput,
                         color: palette.textPrimary,
@@ -4883,8 +5007,8 @@ export default function App() {
                             : 'Nuevo mensaje recibido',
                         )
                       }
-                      className="h-8 px-3 rounded text-xs font-semibold cursor-pointer shrink-0"
-                      style={{ background: palette.accent, color: palette.accentFg }}
+                      className="h-8.5 px-3.5 rounded-lg text-xs font-semibold cursor-pointer shrink-0"
+                      style={{ background: palette.accentSolid, color: palette.accentFg }}
                     >
                       Probar notificación
                     </button>
@@ -4930,7 +5054,7 @@ export default function App() {
                       onChange={(e) =>
                         setDraftSettings((s) => ({ ...s, nudgeCooldownSecs: e.target.value }))
                       }
-                      className="flex-1 h-8 px-2.5 rounded text-xs outline-none"
+                      className="flex-1 h-8.5 px-2.5 rounded-lg text-xs outline-none tabular-nums"
                       style={{
                         background: palette.bgInput,
                         color: palette.textPrimary,
@@ -4938,7 +5062,18 @@ export default function App() {
                       }}
                     />
                   </SettingRow>
-                  <div className="h-[1px]" style={{ background: palette.borderSubtle }} />
+                  </div>
+
+                  <div className="text-[11px] font-bold tracking-[0.06em] px-1" style={{ color: palette.textMuted }}>
+                    SONIDOS POR EVENTO
+                  </div>
+                  <div
+                    className="p-4 rounded-xl flex flex-col gap-3"
+                    style={{
+                      background: palette.bgSurface,
+                      border: `1px solid ${palette.borderSubtle}`,
+                    }}
+                  >
                   {[
                     { key: 'sndPublicEnabled' as const, label: 'Sonido msg público' },
                     { key: 'sndPrivateEnabled' as const, label: 'Sonido msg privado' },
@@ -4962,7 +5097,7 @@ export default function App() {
                         type="text"
                         readOnly
                         placeholder="WAV embebido por defecto"
-                        className="flex-1 h-8 px-2.5 rounded text-xs outline-none"
+                        className="flex-1 h-8.5 px-2.5 rounded-lg text-xs outline-none"
                         style={{
                           background: palette.bgInput,
                           color: palette.textPrimary,
@@ -4972,7 +5107,7 @@ export default function App() {
                       <button
                         type="button"
                         onClick={() => showNotice('Selector de archivo WAV nativo.')}
-                        className="h-8 px-3 rounded text-xs font-medium cursor-pointer"
+                        className="h-8.5 px-3 rounded-lg text-xs font-medium cursor-pointer"
                         style={{
                           background: palette.bgControl,
                           color: palette.textPrimary,
@@ -4983,11 +5118,22 @@ export default function App() {
                       </button>
                     </div>
                   ))}
+                  </div>
                 </>
               )}
 
               {settingsTab === 3 && (
                 <>
+                  <div className="text-[11px] font-bold tracking-[0.06em] px-1" style={{ color: palette.textMuted }}>
+                    HISTORIAL Y PRESENCIA
+                  </div>
+                  <div
+                    className="p-4 rounded-xl flex flex-col gap-3"
+                    style={{
+                      background: palette.bgSurface,
+                      border: `1px solid ${palette.borderSubtle}`,
+                    }}
+                  >
                   <FluentCheckbox
                     checked={draftSettings.saveHistory}
                     onChange={(v) => setDraftSettings((s) => ({ ...s, saveHistory: v }))}
@@ -5017,7 +5163,7 @@ export default function App() {
                       onChange={(e) =>
                         setDraftSettings((s) => ({ ...s, autoAwayMinutes: e.target.value }))
                       }
-                      className="flex-1 h-8 px-2.5 rounded text-xs outline-none"
+                      className="flex-1 h-8.5 px-2.5 rounded-lg text-xs outline-none tabular-nums"
                       style={{
                         background: palette.bgInput,
                         color: palette.textPrimary,
@@ -5025,7 +5171,18 @@ export default function App() {
                       }}
                     />
                   </SettingRow>
-                  <div className="h-[1px]" style={{ background: palette.borderSubtle }} />
+                  </div>
+
+                  <div className="text-[11px] font-bold tracking-[0.06em] px-1" style={{ color: palette.textMuted }}>
+                    CONFIANZA CRIPTOGRÁFICA (TOFU) Y BLOQUEOS
+                  </div>
+                  <div
+                    className="p-4 rounded-xl flex flex-col gap-3"
+                    style={{
+                      background: palette.bgSurface,
+                      border: `1px solid ${palette.borderSubtle}`,
+                    }}
+                  >
                   <div className="flex items-center gap-2.5">
                     <span className="text-[13px] flex-1" style={{ color: palette.textPrimary }}>
                       Contactos verificados (TOFU): {trustedSummary}
@@ -5038,7 +5195,7 @@ export default function App() {
                         );
                         showNotice('Contactos verificados limpiados.');
                       }}
-                      className="h-8 px-3 rounded text-xs font-medium cursor-pointer"
+                      className="h-8 px-3 rounded-lg text-xs font-medium cursor-pointer"
                       style={{
                         background: palette.bgControl,
                         color: palette.textPrimary,
@@ -5048,6 +5205,7 @@ export default function App() {
                       Limpiar verificados
                     </button>
                   </div>
+                  <div className="h-[1px]" style={{ background: palette.divider }} />
                   <div className="flex items-center gap-2.5">
                     <span className="text-[13px] flex-1" style={{ color: palette.textPrimary }}>
                       Pares bloqueados:{' '}
@@ -5060,7 +5218,7 @@ export default function App() {
                         setPeers(INITIAL_PEERS);
                         showNotice('Lista de bloqueados limpiada.');
                       }}
-                      className="h-8 px-3 rounded text-xs font-medium cursor-pointer"
+                      className="h-8 px-3 rounded-lg text-xs font-medium cursor-pointer"
                       style={{
                         background: palette.bgControl,
                         color: palette.textPrimary,
@@ -5070,11 +5228,22 @@ export default function App() {
                       Desbloquear todos
                     </button>
                   </div>
+                  </div>
                 </>
               )}
 
               {settingsTab === 4 && (
                 <>
+                  <div className="text-[11px] font-bold tracking-[0.06em] px-1" style={{ color: palette.textMuted }}>
+                    TRANSFERENCIAS Y ALMACENAMIENTO
+                  </div>
+                  <div
+                    className="p-4 rounded-xl flex flex-col gap-3"
+                    style={{
+                      background: palette.bgSurface,
+                      border: `1px solid ${palette.borderSubtle}`,
+                    }}
+                  >
                   <SettingRow
                     label="Carpeta de descargas:"
                     labelWidth={labelWidth}
@@ -5086,7 +5255,7 @@ export default function App() {
                       onChange={(e) =>
                         setDraftSettings((s) => ({ ...s, downloadDir: e.target.value }))
                       }
-                      className="flex-1 h-8 px-2.5 rounded text-xs outline-none"
+                      className="flex-1 h-8.5 px-2.5 rounded-lg text-xs outline-none"
                       style={{
                         background: palette.bgInput,
                         color: palette.textPrimary,
@@ -5096,7 +5265,7 @@ export default function App() {
                     <button
                       type="button"
                       onClick={() => showNotice('Selector de carpeta nativo.')}
-                      className="h-8 px-3 rounded text-xs font-medium cursor-pointer"
+                      className="h-8.5 px-3 rounded-lg text-xs font-medium cursor-pointer"
                       style={{
                         background: palette.bgControl,
                         color: palette.textPrimary,
@@ -5119,7 +5288,7 @@ export default function App() {
                           acceptPolicyIndex: Number(e.target.value),
                         }))
                       }
-                      className="flex-1 h-8 px-2.5 rounded text-xs outline-none"
+                      className="flex-1 h-8.5 px-2.5 rounded-lg text-xs outline-none"
                       style={{
                         background: palette.bgControl,
                         color: palette.textPrimary,
@@ -5131,6 +5300,18 @@ export default function App() {
                       <option value={2}>Auto-aceptar menores al límite MB</option>
                     </select>
                   </SettingRow>
+                  </div>
+
+                  <div className="text-[11px] font-bold tracking-[0.06em] px-1" style={{ color: palette.textMuted }}>
+                    TEMA Y PERSONALIZACIÓN VISUAL FLUENT 2
+                  </div>
+                  <div
+                    className="p-4 rounded-xl flex flex-col gap-3"
+                    style={{
+                      background: palette.bgSurface,
+                      border: `1px solid ${palette.borderSubtle}`,
+                    }}
+                  >
                   <SettingRow label="Tema de interfaz:" labelWidth={labelWidth} textColor={palette.textPrimary}>
                     <select
                       value={draftSettings.themeIndex}
@@ -5140,7 +5321,7 @@ export default function App() {
                           themeIndex: Number(e.target.value),
                         }))
                       }
-                      className="flex-1 h-8 px-2.5 rounded text-xs outline-none"
+                      className="flex-1 h-8.5 px-2.5 rounded-lg text-xs outline-none"
                       style={{
                         background: palette.bgControl,
                         color: palette.textPrimary,
@@ -5163,7 +5344,7 @@ export default function App() {
                             onClick={() =>
                               setDraftSettings((s) => ({ ...s, accentIndex: idx }))
                             }
-                            className="h-7 px-2.5 rounded text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                            className="h-7.5 px-2.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
                             style={{
                               background: selected ? palette.bgSelected : palette.bgControl,
                               color: palette.textPrimary,
@@ -5189,7 +5370,7 @@ export default function App() {
                           layoutIndex: Number(e.target.value),
                         }))
                       }
-                      className="flex-1 h-8 px-2.5 rounded text-xs outline-none"
+                      className="flex-1 h-8.5 px-2.5 rounded-lg text-xs outline-none"
                       style={{
                         background: palette.bgControl,
                         color: palette.textPrimary,
@@ -5213,7 +5394,7 @@ export default function App() {
                           messageDensity: Number(e.target.value),
                         }))
                       }
-                      className="flex-1 h-8 px-2.5 rounded text-xs outline-none"
+                      className="flex-1 h-8.5 px-2.5 rounded-lg text-xs outline-none"
                       style={{
                         background: palette.bgControl,
                         color: palette.textPrimary,
@@ -5234,7 +5415,7 @@ export default function App() {
                           bubbleRadius: Number(e.target.value),
                         }))
                       }
-                      className="flex-1 h-8 px-2.5 rounded text-xs outline-none"
+                      className="flex-1 h-8.5 px-2.5 rounded-lg text-xs outline-none"
                       style={{
                         background: palette.bgControl,
                         color: palette.textPrimary,
@@ -5253,7 +5434,7 @@ export default function App() {
                       onChange={(e) =>
                         setDraftSettings((s) => ({ ...s, fontSize: e.target.value }))
                       }
-                      className="flex-1 h-8 px-2.5 rounded text-xs outline-none"
+                      className="flex-1 h-8.5 px-2.5 rounded-lg text-xs outline-none tabular-nums"
                       style={{
                         background: palette.bgInput,
                         color: palette.textPrimary,
@@ -5285,6 +5466,7 @@ export default function App() {
                     label="Transparencia con desenfoque en ventanas flotantes y tooltips (Efecto cristal)"
                     palette={palette}
                   />
+                  </div>
                 </>
               )}
             </div>

@@ -28,10 +28,10 @@ use platform::tray::{TrayAction, TrayController};
 use platform::windows::{
     WinSystemEvent, acquire_profile_mutex, attach_or_alloc_console, cancel_voice_recording,
     copy_text_to_clipboard, enable_drag_drop_by_title, flash_taskbar_by_title, idle_seconds,
-    is_firewall_rule_present, is_windows_dark_mode, open_external_url, open_local_file,
-    open_native_emoji_picker,
-    register_windows_toast_identity, request_firewall_rule_uac, resolve_profile_paths,
-    reveal_in_explorer, save_clipboard_image_to_temp, set_windows_startup, shake_window_by_title,
+    is_firewall_rule_present, is_windows_dark_mode, is_windows_reduced_motion, open_external_url,
+    open_local_file, open_native_emoji_picker, register_windows_toast_identity,
+    request_firewall_rule_uac, resolve_profile_paths, reveal_in_explorer,
+    save_clipboard_image_to_temp, set_windows_startup, shake_window_by_title,
     show_toast_notification, start_system_event_listener, start_voice_recording,
     stop_and_save_voice_recording,
 };
@@ -1544,6 +1544,7 @@ fn run() -> Result<()> {
     ));
     let init_os_dark = is_windows_dark_mode();
     main_window.invoke_set_os_dark_mode(init_os_dark);
+    main_window.invoke_set_reduced_motion(is_windows_reduced_motion());
     match config.appearance.theme {
         ThemeMode::Light => main_window.invoke_apply_theme_mode(1),
         ThemeMode::Dark => main_window.invoke_apply_theme_mode(2),
@@ -1873,12 +1874,14 @@ fn run() -> Result<()> {
         rt.spawn(async move {
             let mut auto_away_active = false;
             let mut last_os_dark = is_windows_dark_mode();
+            let mut last_reduced_motion = is_windows_reduced_motion();
             let mut sub_ticks: u32 = 0;
             let mut tick = tokio::time::interval(Duration::from_secs(4));
             loop {
                 tick.tick().await;
                 sub_ticks = sub_ticks.wrapping_add(1);
                 let cur_os_dark = is_windows_dark_mode();
+                let cur_reduced_motion = is_windows_reduced_motion();
                 let theme_mode = cfg_away
                     .lock()
                     .map(|c| c.appearance.theme)
@@ -1894,6 +1897,15 @@ fn run() -> Result<()> {
                             }
                         });
                     }
+                }
+                if cur_reduced_motion != last_reduced_motion {
+                    last_reduced_motion = cur_reduced_motion;
+                    let ui_w = ui_weak_away.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = ui_w.upgrade() {
+                            ui.invoke_set_reduced_motion(cur_reduced_motion);
+                        }
+                    });
                 }
                 if !sub_ticks.is_multiple_of(3) {
                     continue;

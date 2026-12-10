@@ -196,9 +196,9 @@ mod win32_impl {
         CallWindowProcW, CreateWindowExW, DefWindowProcW, DispatchMessageW, FLASHW_TIMERNOFG,
         FLASHW_TRAY, FLASHWINFO, FindWindowW, FlashWindowEx, GWLP_WNDPROC, GetMessageW,
         GetWindowRect, MSG, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, RegisterClassExW,
-        SW_HIDE, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetWindowLongPtrW,
-        SetWindowPos, TranslateMessage, WM_DROPFILES, WM_HOTKEY, WM_POWERBROADCAST, WNDCLASSEXW,
-        WNDPROC, WS_OVERLAPPEDWINDOW,
+        SPI_GETCLIENTAREAANIMATION, SW_HIDE, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOSIZE,
+        SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos, SystemParametersInfoW, TranslateMessage,
+        WM_DROPFILES, WM_HOTKEY, WM_POWERBROADCAST, WNDCLASSEXW, WNDPROC, WS_OVERLAPPEDWINDOW,
     };
     use windows::core::{HSTRING, PCWSTR, PWSTR, s, w};
 
@@ -290,6 +290,20 @@ mod win32_impl {
         };
         let _ = unsafe { RegCloseKey(hkey) };
         query_res == ERROR_SUCCESS && value_type == REG_DWORD && data_len == 4 && data == 0
+    }
+
+    pub fn is_windows_reduced_motion() -> bool {
+        let mut client_anim_enabled: i32 = 1;
+        // SAFETY: Puntero válido a BOOL (i32) inicializado para consultar SPI_GETCLIENTAREAANIMATION.
+        let ok = unsafe {
+            SystemParametersInfoW(
+                SPI_GETCLIENTAREAANIMATION,
+                0,
+                Some((&mut client_anim_enabled as *mut i32).cast()),
+                Default::default(),
+            )
+        };
+        ok.is_ok() && client_anim_enabled == 0
     }
 
     pub fn set_windows_startup(enabled: bool, profile: &str, start_minimized: bool) -> Result<()> {
@@ -895,6 +909,9 @@ mod win32_impl {
     pub fn is_windows_dark_mode() -> bool {
         false
     }
+    pub fn is_windows_reduced_motion() -> bool {
+        false
+    }
     pub fn set_windows_startup(_e: bool, _p: &str, _m: bool) -> Result<()> {
         Ok(())
     }
@@ -936,8 +953,8 @@ mod win32_impl {
 pub use win32_impl::{
     acquire_profile_mutex, attach_or_alloc_console, cancel_voice_recording,
     enable_drag_drop_by_title, flash_taskbar_by_title, idle_seconds, is_firewall_rule_present,
-    is_windows_dark_mode, open_external_url, open_local_file, open_native_emoji_picker,
-    register_windows_toast_identity, request_firewall_rule_uac, reveal_in_explorer,
-    set_windows_startup, shake_window_by_title, show_toast_notification,
+    is_windows_dark_mode, is_windows_reduced_motion, open_external_url, open_local_file,
+    open_native_emoji_picker, register_windows_toast_identity, request_firewall_rule_uac,
+    reveal_in_explorer, set_windows_startup, shake_window_by_title, show_toast_notification,
     start_system_event_listener, start_voice_recording, stop_and_save_voice_recording,
 };

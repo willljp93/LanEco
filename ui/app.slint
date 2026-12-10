@@ -15,6 +15,8 @@ import {
     Theme,
     FluentIcon,
     IconButton,
+    SectionHeader,
+    SurfaceCard,
     TooltipBar,
 } from "./theme.slint";
 export { PeerItem, ChatMessageItem, ChatTabItem, TransferItem, SettingsData }
@@ -149,6 +151,10 @@ export component MainWindow inherits Window {
         }
     }
 
+    public function set-reduced-motion(enabled: bool) {
+        Theme.reduced-motion = enabled;
+    }
+
     public function apply-theme-mode(mode-idx: int) {
         root.current-theme-mode = mode-idx;
         if (mode-idx == 1) {
@@ -205,8 +211,8 @@ export component MainWindow inherits Window {
 
     title: root.window-title-text;
     icon: @image-url("../assets/icon.png");
-    default-font-family: "Segoe UI Variable";
-    background: Theme.bg-base;
+    default-font-family: Theme.font-family-ui;
+    background: Theme.bg-canvas;
     preferred-width: 1180px;
     preferred-height: 760px;
     min-width: 600px;
@@ -434,7 +440,7 @@ export component MainWindow inherits Window {
     if !root.show-settings && root.context-peer-id != "": Rectangle {
         width: 100%;
         height: 100%;
-        background: #000000.transparentize(0.86);
+        background: Theme.menu-scrim;
 
         TouchArea {
             clicked => {
@@ -477,7 +483,7 @@ export component MainWindow inherits Window {
                     }
                 }
 
-                Rectangle { height: 1px; background: Theme.border-subtle; }
+                Rectangle { height: 1px; background: Theme.divider; }
 
                 Rectangle {
                     width: 100%;
@@ -494,7 +500,7 @@ export component MainWindow inherits Window {
                                 width: 15px;
                                 height: 15px;
                                 icon-name: "chat";
-                                icon-color: Theme.accent;
+                                icon-color: Theme.accent-ink;
                             }
                         }
                         Text {
@@ -567,7 +573,7 @@ export component MainWindow inherits Window {
                                 width: 15px;
                                 height: 15px;
                                 icon-name: "shield";
-                                icon-color: Theme.status-online;
+                                icon-color: Theme.success-fg;
                             }
                         }
                         Text {
@@ -627,7 +633,7 @@ export component MainWindow inherits Window {
     if !root.show-settings && root.context-transfer-id >= 0: Rectangle {
         width: 100%;
         height: 100%;
-        background: #000000.transparentize(0.86);
+        background: Theme.menu-scrim;
 
         TouchArea {
             clicked => {
@@ -669,7 +675,7 @@ export component MainWindow inherits Window {
                     }
                 }
 
-                Rectangle { height: 1px; background: Theme.border-subtle; }
+                Rectangle { height: 1px; background: Theme.divider; }
 
                 if root.context-transfer-path != "": Rectangle {
                     width: 100%;
@@ -686,7 +692,7 @@ export component MainWindow inherits Window {
                                 width: 15px;
                                 height: 15px;
                                 icon-name: root.context-transfer-is-folder ? "folder-open" : "file";
-                                icon-color: Theme.accent;
+                                icon-color: Theme.accent-ink;
                             }
                         }
                         Text {
@@ -814,7 +820,7 @@ export component MainWindow inherits Window {
     if !root.show-settings && root.show-msg-context: Rectangle {
         width: 100%;
         height: 100%;
-        background: #000000.transparentize(0.86);
+        background: Theme.menu-scrim;
 
         TouchArea {
             clicked => { root.show-msg-context = false; }
@@ -854,7 +860,7 @@ export component MainWindow inherits Window {
                     }
                 }
 
-                Rectangle { height: 1px; background: Theme.border-subtle; }
+                Rectangle { height: 1px; background: Theme.divider; }
 
                 if root.context-msg-url != "": Rectangle {
                     width: 100%;
@@ -867,7 +873,7 @@ export component MainWindow inherits Window {
                         spacing: 8px;
                         VerticalLayout {
                             alignment: center;
-                            FluentIcon { width: 15px; height: 15px; icon-name: "link"; icon-color: Theme.accent; }
+                            FluentIcon { width: 15px; height: 15px; icon-name: "link"; icon-color: Theme.accent-ink; }
                         }
                         Text { text: "Abrir enlace / archivo"; color: Theme.text-primary; font-size: 12px; vertical-alignment: center; }
                     }
@@ -915,7 +921,7 @@ export component MainWindow inherits Window {
                         spacing: 8px;
                         VerticalLayout {
                             alignment: center;
-                            FluentIcon { width: 15px; height: 15px; icon-name: "reply"; icon-color: Theme.accent; }
+                            FluentIcon { width: 15px; height: 15px; icon-name: "reply"; icon-color: Theme.accent-ink; }
                         }
                         Text { text: "Responder citando"; color: Theme.text-primary; font-size: 12px; vertical-alignment: center; }
                     }
@@ -1043,18 +1049,18 @@ export component MainWindow inherits Window {
     if !root.show-settings && root.show-forward-modal: Rectangle {
         width: 100%;
         height: 100%;
-        background: #000000.transparentize(0.65);
+        background: Theme.modal-scrim;
 
         TouchArea {
             clicked => { root.show-forward-modal = false; }
         }
 
         Rectangle {
-            width: Math.min(380px, root.width - 32px);
-            height: Math.min(430px, root.height - 48px);
+            width: Math.min(392px, root.width - 32px);
+            height: Math.min(440px, root.height - 48px);
             x: (root.width - self.width) / 2;
             y: (root.height - self.height) / 2;
-            border-radius: Theme.radius-lg;
+            border-radius: Theme.radius-xl;
             background: Theme.glass-base;
             backdrop-blur: Theme.blur-lg;
             border-width: 1px;
@@ -1063,22 +1069,22 @@ export component MainWindow inherits Window {
             drop-shadow-blur: 24px;
             drop-shadow-offset-y: 8px;
 
-            TouchArea {} // Absorbe clics dentro del modal
+            TouchArea {}
 
             VerticalLayout {
-                padding: 14px;
-                spacing: 10px;
+                padding: Theme.space-4;
+                spacing: Theme.space-3;
 
                 HorizontalLayout {
                     vertical-stretch: 0;
-                    spacing: 8px;
+                    spacing: Theme.space-2;
                     VerticalLayout {
                         alignment: center;
                         FluentIcon {
                             width: 16px;
                             height: 16px;
                             icon-name: "forward";
-                            icon-color: Theme.accent;
+                            icon-color: Theme.accent-ink;
                         }
                     }
                     Text {
@@ -1102,32 +1108,29 @@ export component MainWindow inherits Window {
                 Rectangle {
                     vertical-stretch: 0;
                     border-radius: Theme.radius-md;
-                    background: Theme.bg-surface;
+                    background: Theme.surface-med;
                     border-width: 1px;
                     border-color: Theme.border-subtle;
                     VerticalLayout {
-                        padding: 8px;
-                        spacing: 2px;
+                        padding: Theme.space-2 + 2px;
+                        spacing: 3px;
                         Text {
                             text: "De: " + root.forward-sender;
-                            color: Theme.accent;
-                            font-size: 11px;
+                            color: Theme.accent-ink;
+                            font-size: Theme.type-caption;
                             font-weight: 700;
                         }
                         Text {
                             text: root.forward-text != "" ? root.forward-text : root.forward-link-url;
                             color: Theme.text-secondary;
-                            font-size: 12px;
+                            font-size: Theme.type-secondary;
                             wrap: word-wrap;
                         }
                     }
                 }
 
-                Text {
-                    text: "Selecciona el canal o usuario destino:";
-                    color: Theme.text-muted;
-                    font-size: 11px;
-                    font-weight: 700;
+                SectionHeader {
+                    title: "SELECCIONA EL CANAL O USUARIO DESTINO";
                 }
 
                 fwd-scroll := ScrollView {
@@ -1135,41 +1138,42 @@ export component MainWindow inherits Window {
 
                     VerticalLayout {
                         width: fwd-scroll.visible-width;
-                        spacing: 4px;
+                        spacing: Theme.space-1;
                         alignment: start;
 
                         for ch in root.channels: Rectangle {
-                            height: 36px;
+                            height: 38px;
                             border-radius: Theme.radius-md;
-                            background: fwd-ch-touch.has-hover ? Theme.bg-hover : Theme.bg-surface;
+                            background: fwd-ch-touch.has-hover ? Theme.bg-hover : Theme.surface-med;
                             border-width: 1px;
-                            border-color: Theme.border-subtle;
+                            border-color: fwd-ch-touch.has-hover ? Theme.border-strong : Theme.border-subtle;
+                            animate background, border-color { duration: Theme.dur-fast; }
 
                             HorizontalLayout {
-                                padding-left: 10px;
-                                padding-right: 10px;
-                                spacing: 8px;
+                                padding-left: Theme.space-3;
+                                padding-right: Theme.space-3;
+                                spacing: Theme.space-2;
                                 VerticalLayout {
                                     alignment: center;
                                     FluentIcon {
                                         width: 15px;
                                         height: 15px;
                                         icon-name: ch == "#Main" ? "globe" : "hash";
-                                        icon-color: Theme.channel-accent;
+                                        icon-color: ch == "#Main" ? Theme.accent-ink : Theme.channel-accent;
                                     }
                                 }
                                 Text {
                                     text: ch;
                                     color: Theme.text-primary;
-                                    font-size: 13px;
+                                    font-size: Theme.type-body;
                                     font-weight: 600;
                                     horizontal-stretch: 1;
                                     vertical-alignment: center;
                                 }
                                 Text {
                                     text: "Enviar";
-                                    color: Theme.accent;
-                                    font-size: 11px;
+                                    color: Theme.accent-ink;
+                                    font-size: Theme.type-caption;
                                     font-weight: 700;
                                     vertical-alignment: center;
                                 }
@@ -1192,16 +1196,17 @@ export component MainWindow inherits Window {
                         }
 
                         for peer in root.peers: Rectangle {
-                            height: 36px;
+                            height: 38px;
                             border-radius: Theme.radius-md;
-                            background: fwd-p-touch.has-hover ? Theme.bg-hover : Theme.bg-surface;
+                            background: fwd-p-touch.has-hover ? Theme.bg-hover : Theme.surface-med;
                             border-width: 1px;
-                            border-color: Theme.border-subtle;
+                            border-color: fwd-p-touch.has-hover ? Theme.border-strong : Theme.border-subtle;
+                            animate background, border-color { duration: Theme.dur-fast; }
 
                             HorizontalLayout {
-                                padding-left: 10px;
-                                padding-right: 10px;
-                                spacing: 8px;
+                                padding-left: Theme.space-3;
+                                padding-right: Theme.space-3;
+                                spacing: Theme.space-2;
                                 VerticalLayout {
                                     alignment: center;
                                     FluentIcon {
@@ -1214,15 +1219,15 @@ export component MainWindow inherits Window {
                                 Text {
                                     text: "Privado · " + peer.nickname;
                                     color: Theme.text-primary;
-                                    font-size: 13px;
+                                    font-size: Theme.type-body;
                                     font-weight: 600;
                                     horizontal-stretch: 1;
                                     vertical-alignment: center;
                                 }
                                 Text {
                                     text: "Enviar";
-                                    color: Theme.accent;
-                                    font-size: 11px;
+                                    color: Theme.accent-ink;
+                                    font-size: Theme.type-caption;
                                     font-weight: 700;
                                     vertical-alignment: center;
                                 }
@@ -1249,18 +1254,19 @@ export component MainWindow inherits Window {
         }
     }
 
-    // Vista de Configuración completa sincronizada con el preview interactivo Fluent
+    // Vista de Configuración Fluent 2 + Expressive con tarjetas agrupadas SurfaceCard
     if root.show-settings: Rectangle {
-        background: Theme.bg-base;
+        background: Theme.bg-canvas;
         width: 100%;
         height: 100%;
 
         VerticalLayout {
-            padding: 18px;
-            spacing: 14px;
+            padding: Theme.space-5;
+            spacing: Theme.space-4;
 
+            // Cabecera de Configuración
             HorizontalLayout {
-                spacing: 12px;
+                spacing: Theme.space-3;
                 VerticalLayout {
                     alignment: center;
                     IconButton {
@@ -1271,19 +1277,21 @@ export component MainWindow inherits Window {
                 }
                 VerticalLayout {
                     horizontal-stretch: 1;
+                    min-width: 0px;
                     alignment: center;
                     spacing: 2px;
                     Text {
                         text: "Configuración de LanEco";
                         color: Theme.text-primary;
-                        font-size: 18px;
+                        font-size: Theme.type-title;
                         font-weight: 700;
                     }
                     Text {
                         text: "Perfil: " + root.active-profile + " · " + root.storage-info;
                         color: Theme.text-secondary;
-                        font-size: 12px;
+                        font-size: Theme.type-secondary;
                         overflow: elide;
+                        min-width: 0px;
                     }
                 }
                 VerticalLayout {
@@ -1315,108 +1323,136 @@ export component MainWindow inherits Window {
                 }
             }
 
-            // Pestañas y contenedor unificado estilo Fluent
-            VerticalLayout {
-                vertical-stretch: 1;
-                spacing: 0px;
+            // Barra de pestañas Expressive con icono y etiqueta
+            SurfaceCard {
+                vertical-stretch: 0;
+                card-bg: Theme.surface-low;
+                card-border: Theme.border-subtle;
+                card-radius: Theme.radius-lg;
 
-                HorizontalLayout {
-                    spacing: 4px;
-                    height: 36px;
+                tab-nav-scroll := ScrollView {
+                    height: 48px;
+                    width: 100%;
 
-                    for tab-item[tidx] in [
-                        "General",
-                        "Red P2P",
-                        "Notificaciones y Sonidos",
-                        "Privacidad y Seguridad",
-                        "Transferencias y Apariencia",
-                    ]: Rectangle {
-                        height: 36px;
-                        width: tab-lbl.preferred-width + 28px;
-                        border-top-left-radius: 6px;
-                        border-top-right-radius: 6px;
-                        background: root.settings-tab == tidx ? Theme.bg-surface : (tab-touch.has-hover ? Theme.bg-hover : transparent);
-                        border-width: root.settings-tab == tidx ? 1px : 0px;
-                        border-color: Theme.border-subtle;
+                    HorizontalLayout {
+                        height: 48px;
+                        padding: 5px;
+                        spacing: 5px;
+                        alignment: start;
 
-                        tab-lbl := Text {
-                            x: 14px;
-                            y: (parent.height - self.height) / 2;
-                            text: tab-item;
-                            color: root.settings-tab == tidx ? Theme.text-primary : Theme.text-secondary;
-                            font-size: 12px;
-                            font-weight: root.settings-tab == tidx ? 700 : 600;
-                        }
+                        for tab-item[tidx] in [
+                            { label: "General", icon: "user" },
+                            { label: "Red P2P", icon: "wifi" },
+                            { label: "Notificaciones y Sonidos", icon: "bell" },
+                            { label: "Privacidad y Seguridad", icon: "shield" },
+                            { label: "Transferencias y Apariencia", icon: "palette" },
+                        ]: Rectangle {
+                            height: 38px;
+                            width: tab-nav-row.preferred-width;
+                            border-radius: Theme.radius-md;
+                            background: root.settings-tab == tidx ? Theme.surface-high :
+                                (tab-touch.pressed ? Theme.surface-pressed :
+                                tab-touch.has-hover ? Theme.bg-hover : transparent);
+                            border-width: root.settings-tab == tidx ? 1px : 0px;
+                            border-color: Theme.border-strong;
 
-                        // Ocultar el borde inferior de la pestaña activa sobre la tarjeta
-                        if root.settings-tab == tidx: Rectangle {
-                            x: 1px;
-                            y: parent.height - 2px;
-                            width: parent.width - 2px;
-                            height: 3px;
-                            background: Theme.bg-surface;
-                        }
+                            animate background, border-color { duration: Theme.dur-fast; easing: ease-out; }
 
-                        tab-touch := TouchArea {
-                            mouse-cursor: pointer;
-                            clicked => { root.settings-tab = tidx; }
+                            tab-nav-row := HorizontalLayout {
+                                padding-left: Theme.space-3;
+                                padding-right: Theme.space-3;
+                                spacing: Theme.space-2;
+                                alignment: center;
+
+                                VerticalLayout {
+                                    alignment: center;
+                                    FluentIcon {
+                                        width: 15px;
+                                        height: 15px;
+                                        icon-name: tab-item.icon;
+                                        icon-color: root.settings-tab == tidx ? Theme.accent-ink : Theme.text-secondary;
+                                    }
+                                }
+
+                                Text {
+                                    text: tab-item.label;
+                                    color: root.settings-tab == tidx ? Theme.text-primary : Theme.text-secondary;
+                                    font-size: Theme.type-secondary;
+                                    font-weight: root.settings-tab == tidx ? 700 : 600;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            if root.settings-tab == tidx: Rectangle {
+                                x: (parent.width - self.width) / 2;
+                                y: parent.height - 3px;
+                                width: Math.max(24px, parent.width - 28px);
+                                height: 3px;
+                                border-radius: 1.5px;
+                                background: Theme.accent-ink;
+                            }
+
+                            tab-touch := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.settings-tab = tidx; }
+                            }
                         }
                     }
-
-                    Rectangle { horizontal-stretch: 1; }
                 }
+            }
 
-                Rectangle {
-                    vertical-stretch: 1;
-                    background: Theme.bg-surface;
-                    border-width: 1px;
-                    border-color: Theme.border-subtle;
-                    border-bottom-left-radius: Theme.radius-lg;
-                    border-bottom-right-radius: Theme.radius-lg;
-                    border-top-right-radius: Theme.radius-lg;
-                    clip: true;
+            // Contenido con tarjetas agrupadas
+            settings-scroll := ScrollView {
+                vertical-stretch: 1;
+                min-height: 0px;
 
-                    settings-scroll := ScrollView {
-                        width: 100%;
-                        height: 100%;
+                VerticalLayout {
+                    width: Math.max(240px, settings-scroll.visible-width - 4px);
+                    alignment: start;
+                    padding: 2px;
+                    padding-bottom: Theme.space-4;
+                    spacing: Theme.space-3;
 
-                        VerticalLayout {
-                            width: settings-scroll.visible-width;
-                            alignment: start;
-                            padding: 16px;
-                            spacing: 12px;
+                    // TAB 0: GENERAL
+                    if root.settings-tab == 0: VerticalLayout {
+                        spacing: Theme.space-3;
+                        alignment: start;
 
-                            // TAB 0: GENERAL
-                            if root.settings-tab == 0: VerticalLayout {
-                                spacing: 12px;
-                                alignment: start;
+                        SectionHeader { title: "IDENTIDAD Y PERFIL"; }
+                        SurfaceCard {
+                            VerticalLayout {
+                                padding: Theme.space-4;
+                                spacing: Theme.space-3;
 
                                 HorizontalLayout {
-                                    spacing: 10px;
+                                    spacing: Theme.space-3;
                                     Text {
                                         text: "Nickname:";
                                         color: Theme.text-primary;
-                                        font-size: 13px;
+                                        font-size: Theme.type-body;
+                                        font-weight: 600;
                                         width: root.width < 860px ? 155px : 210px;
                                         wrap: word-wrap;
                                         vertical-alignment: center;
                                     }
                                     LineEdit { text <=> root.settings.nickname; horizontal-stretch: 1; }
                                 }
+                                Rectangle { height: 1px; background: Theme.divider; }
                                 HorizontalLayout {
-                                    spacing: 10px;
+                                    spacing: Theme.space-3;
                                     Text {
                                         text: "Foto de perfil:";
                                         color: Theme.text-primary;
-                                        font-size: 13px;
+                                        font-size: Theme.type-body;
+                                        font-weight: 600;
                                         width: root.width < 860px ? 155px : 210px;
                                         wrap: word-wrap;
                                         vertical-alignment: center;
                                     }
                                     Rectangle {
-                                        width: 38px;
-                                        height: 38px;
-                                        border-radius: 19px;
+                                        width: 40px;
+                                        height: 40px;
+                                        border-radius: 20px;
                                         clip: true;
                                         background: Theme.accent;
                                         if root.has-avatar: Image {
@@ -1450,12 +1486,14 @@ export component MainWindow inherits Window {
                                     }
                                     Rectangle { horizontal-stretch: 1; }
                                 }
+                                Rectangle { height: 1px; background: Theme.divider; }
                                 HorizontalLayout {
-                                    spacing: 10px;
+                                    spacing: Theme.space-3;
                                     Text {
                                         text: "Idioma / Language:";
                                         color: Theme.text-primary;
-                                        font-size: 13px;
+                                        font-size: Theme.type-body;
+                                        font-weight: 600;
                                         width: root.width < 860px ? 155px : 210px;
                                         wrap: word-wrap;
                                         vertical-alignment: center;
@@ -1466,30 +1504,49 @@ export component MainWindow inherits Window {
                                         current-index <=> root.settings.language-index;
                                     }
                                 }
+                            }
+                        }
+
+                        SectionHeader { title: "INICIO E INTEGRACIÓN CON WINDOWS"; }
+                        SurfaceCard {
+                            VerticalLayout {
+                                padding: Theme.space-4;
+                                spacing: Theme.space-3;
+
                                 CheckBox { text: "Iniciar con Windows (HKCU)"; checked <=> root.settings.launch-startup; }
                                 CheckBox { text: "Iniciar minimizado en bandeja"; checked <=> root.settings.start-minimized; }
                                 CheckBox { text: "Cerrar a la bandeja (no salir con X)"; checked <=> root.settings.close-to-tray; }
                                 CheckBox { text: "Comprobar regla de Firewall al iniciar"; checked <=> root.settings.check-firewall; }
+                                Rectangle { height: 1px; background: Theme.divider; }
                                 HorizontalLayout {
-                                    spacing: 10px;
+                                    spacing: Theme.space-3;
                                     Text {
                                         text: "Atajo global (Hotkey):";
                                         color: Theme.text-primary;
-                                        font-size: 13px;
+                                        font-size: Theme.type-body;
+                                        font-weight: 600;
                                         width: root.width < 860px ? 155px : 210px;
                                         wrap: word-wrap;
                                         vertical-alignment: center;
                                     }
                                     LineEdit { text <=> root.settings.global-hotkey; horizontal-stretch: 1; }
                                 }
-                                Rectangle { height: 1px; background: Theme.border-subtle; }
+                            }
+                        }
+
+                        SectionHeader { title: "IDENTIFICADOR Y DIAGNÓSTICO"; }
+                        SurfaceCard {
+                            VerticalLayout {
+                                padding: Theme.space-4;
+                                spacing: Theme.space-3;
+
                                 HorizontalLayout {
-                                    spacing: 10px;
+                                    spacing: Theme.space-3;
                                     Text {
                                         text: "PeerId público: " + root.local-peer-full;
                                         color: Theme.text-muted;
                                         wrap: word-wrap;
-                                        font-size: 12px;
+                                        font-size: Theme.type-secondary;
                                         horizontal-stretch: 1;
                                         vertical-alignment: center;
                                     }
@@ -1498,14 +1555,14 @@ export component MainWindow inherits Window {
                                         Button { text: "Copiar PeerId"; clicked => { root.copy-peer-id-clicked(); } }
                                     }
                                 }
-                                Rectangle { height: 1px; background: Theme.border-subtle; }
+                                Rectangle { height: 1px; background: Theme.divider; }
                                 HorizontalLayout {
-                                    spacing: 10px;
+                                    spacing: Theme.space-3;
                                     Text {
                                         text: "Log de depuración (errores desarrollo): " + root.debug-log-path;
                                         color: Theme.text-muted;
                                         wrap: word-wrap;
-                                        font-size: 12px;
+                                        font-size: Theme.type-secondary;
                                         horizontal-stretch: 1;
                                         vertical-alignment: center;
                                     }
@@ -1519,18 +1576,27 @@ export component MainWindow inherits Window {
                                     }
                                 }
                             }
+                        }
+                    }
 
-                            // TAB 1: RED P2P
-                            if root.settings-tab == 1: VerticalLayout {
-                                spacing: 12px;
-                                alignment: start;
+                    // TAB 1: RED P2P
+                    if root.settings-tab == 1: VerticalLayout {
+                        spacing: Theme.space-3;
+                        alignment: start;
+
+                        SectionHeader { title: "PUERTOS Y PROTOCOLOS DE DESCUBRIMIENTO"; }
+                        SurfaceCard {
+                            VerticalLayout {
+                                padding: Theme.space-4;
+                                spacing: Theme.space-3;
 
                                 HorizontalLayout {
-                                    spacing: 10px;
+                                    spacing: Theme.space-3;
                                     Text {
                                         text: "Puerto QUIC/UDP:";
                                         color: Theme.text-primary;
-                                        font-size: 13px;
+                                        font-size: Theme.type-body;
+                                        font-weight: 600;
                                         width: root.width < 860px ? 155px : 210px;
                                         wrap: word-wrap;
                                         vertical-alignment: center;
@@ -1538,25 +1604,28 @@ export component MainWindow inherits Window {
                                     LineEdit { text <=> root.settings.quic-port; horizontal-stretch: 1; }
                                 }
                                 HorizontalLayout {
-                                    spacing: 10px;
+                                    spacing: Theme.space-3;
                                     Text {
                                         text: "Puerto descubrimiento UDP:";
                                         color: Theme.text-primary;
-                                        font-size: 13px;
+                                        font-size: Theme.type-body;
+                                        font-weight: 600;
                                         width: root.width < 860px ? 155px : 210px;
                                         wrap: word-wrap;
                                         vertical-alignment: center;
                                     }
                                     LineEdit { text <=> root.settings.discovery-port; horizontal-stretch: 1; }
                                 }
+                                Rectangle { height: 1px; background: Theme.divider; }
                                 CheckBox { text: "Habilitar mDNS (DNS-SD)"; checked <=> root.settings.enable-mdns; }
                                 CheckBox { text: "Habilitar UDP Multicast"; checked <=> root.settings.enable-multicast; }
                                 HorizontalLayout {
-                                    spacing: 10px;
+                                    spacing: Theme.space-3;
                                     Text {
                                         text: "Grupo Multicast:";
                                         color: Theme.text-primary;
-                                        font-size: 13px;
+                                        font-size: Theme.type-body;
+                                        font-weight: 600;
                                         width: root.width < 860px ? 155px : 210px;
                                         wrap: word-wrap;
                                         vertical-alignment: center;
@@ -1564,12 +1633,22 @@ export component MainWindow inherits Window {
                                     LineEdit { text <=> root.settings.multicast-group; horizontal-stretch: 1; }
                                 }
                                 CheckBox { text: "Broadcast fallback"; checked <=> root.settings.enable-broadcast; }
+                            }
+                        }
+
+                        SectionHeader { title: "INTERFAZ DE RED Y PARES"; }
+                        SurfaceCard {
+                            VerticalLayout {
+                                padding: Theme.space-4;
+                                spacing: Theme.space-3;
+
                                 HorizontalLayout {
-                                    spacing: 10px;
+                                    spacing: Theme.space-3;
                                     Text {
                                         text: "Interfaz preferida (NIC):";
                                         color: Theme.text-primary;
-                                        font-size: 13px;
+                                        font-size: Theme.type-body;
+                                        font-weight: 600;
                                         width: root.width < 860px ? 155px : 210px;
                                         wrap: word-wrap;
                                         vertical-alignment: center;
@@ -1584,14 +1663,16 @@ export component MainWindow inherits Window {
                                     text: "NICs detectadas: " + root.available-nics-text;
                                     color: Theme.text-muted;
                                     wrap: word-wrap;
-                                    font-size: 12px;
+                                    font-size: Theme.type-secondary;
                                 }
+                                Rectangle { height: 1px; background: Theme.divider; }
                                 HorizontalLayout {
-                                    spacing: 10px;
+                                    spacing: Theme.space-3;
                                     Text {
                                         text: "Pares estáticos (IP:Puerto):";
                                         color: Theme.text-primary;
-                                        font-size: 13px;
+                                        font-size: Theme.type-body;
+                                        font-weight: 600;
                                         width: root.width < 860px ? 155px : 210px;
                                         wrap: word-wrap;
                                         vertical-alignment: center;
@@ -1603,11 +1684,12 @@ export component MainWindow inherits Window {
                                     }
                                 }
                                 HorizontalLayout {
-                                    spacing: 10px;
+                                    spacing: Theme.space-3;
                                     Text {
                                         text: "Timeout de desconexión (seg):";
                                         color: Theme.text-primary;
-                                        font-size: 13px;
+                                        font-size: Theme.type-body;
+                                        font-weight: 600;
                                         width: root.width < 860px ? 155px : 210px;
                                         wrap: word-wrap;
                                         vertical-alignment: center;
@@ -1615,19 +1697,28 @@ export component MainWindow inherits Window {
                                     LineEdit { text <=> root.settings.peer-timeout-secs; horizontal-stretch: 1; }
                                 }
                             }
+                        }
+                    }
 
-                            // TAB 2: NOTIFICACIONES Y SONIDOS
-                            if root.settings-tab == 2: VerticalLayout {
-                                spacing: 11px;
-                                alignment: start;
+                    // TAB 2: NOTIFICACIONES Y SONIDOS
+                    if root.settings-tab == 2: VerticalLayout {
+                        spacing: Theme.space-3;
+                        alignment: start;
+
+                        SectionHeader { title: "ALERTAS NATIVAS DE WINDOWS"; }
+                        SurfaceCard {
+                            VerticalLayout {
+                                padding: Theme.space-4;
+                                spacing: Theme.space-3;
 
                                 CheckBox { text: "Notificaciones Toast de Windows 10/11 (identidad LanEco)"; checked <=> root.settings.enable-toast; }
                                 HorizontalLayout {
-                                    spacing: 10px;
+                                    spacing: Theme.space-3;
                                     Text {
                                         text: "Nombre de app en Windows:";
                                         color: Theme.text-primary;
-                                        font-size: 13px;
+                                        font-size: Theme.type-body;
+                                        font-weight: 600;
                                         width: root.width < 860px ? 155px : 210px;
                                         wrap: word-wrap;
                                         vertical-alignment: center;
@@ -1651,83 +1742,110 @@ export component MainWindow inherits Window {
                                 CheckBox { text: "Permitir popups de mensajes masivos"; checked <=> root.settings.allow-mass-popups; }
                                 CheckBox { text: "Silenciar todos los sonidos"; checked <=> root.settings.mute-all; }
                                 HorizontalLayout {
-                                    spacing: 10px;
+                                    spacing: Theme.space-3;
                                     Text {
                                         text: "Cooldown zumbido (seg):";
                                         color: Theme.text-primary;
-                                        font-size: 13px;
+                                        font-size: Theme.type-body;
+                                        font-weight: 600;
                                         width: root.width < 860px ? 155px : 210px;
                                         wrap: word-wrap;
                                         vertical-alignment: center;
                                     }
                                     LineEdit { text <=> root.settings.nudge-cooldown-secs; horizontal-stretch: 1; }
                                 }
-                                Rectangle { height: 1px; background: Theme.border-subtle; }
+                            }
+                        }
+
+                        SectionHeader { title: "SONIDOS POR EVENTO"; }
+                        SurfaceCard {
+                            VerticalLayout {
+                                padding: Theme.space-4;
+                                spacing: Theme.space-2 + 2px;
+
                                 HorizontalLayout {
-                                    spacing: 8px;
+                                    spacing: Theme.space-2;
                                     CheckBox { text: "Sonido msg público"; width: root.width < 860px ? 155px : 210px; checked <=> root.settings.snd-public-enabled; }
                                     LineEdit { text <=> root.settings.snd-public-wav; placeholder-text: "WAV embebido por defecto"; horizontal-stretch: 1; }
                                     Button { text: "WAV..."; clicked => { root.browse-sound-wav(0); } }
                                 }
                                 HorizontalLayout {
-                                    spacing: 8px;
+                                    spacing: Theme.space-2;
                                     CheckBox { text: "Sonido msg privado"; width: root.width < 860px ? 155px : 210px; checked <=> root.settings.snd-private-enabled; }
                                     LineEdit { text <=> root.settings.snd-private-wav; placeholder-text: "WAV embebido por defecto"; horizontal-stretch: 1; }
                                     Button { text: "WAV..."; clicked => { root.browse-sound-wav(1); } }
                                 }
                                 HorizontalLayout {
-                                    spacing: 8px;
+                                    spacing: Theme.space-2;
                                     CheckBox { text: "Sonido archivo"; width: root.width < 860px ? 155px : 210px; checked <=> root.settings.snd-file-enabled; }
                                     LineEdit { text <=> root.settings.snd-file-wav; placeholder-text: "WAV embebido por defecto"; horizontal-stretch: 1; }
                                     Button { text: "WAV..."; clicked => { root.browse-sound-wav(2); } }
                                 }
                                 HorizontalLayout {
-                                    spacing: 8px;
+                                    spacing: Theme.space-2;
                                     CheckBox { text: "Sonido conexión/desc."; width: root.width < 860px ? 155px : 210px; checked <=> root.settings.snd-presence-enabled; }
                                     LineEdit { text <=> root.settings.snd-presence-wav; placeholder-text: "WAV embebido por defecto"; horizontal-stretch: 1; }
                                     Button { text: "WAV..."; clicked => { root.browse-sound-wav(3); } }
                                 }
                                 HorizontalLayout {
-                                    spacing: 8px;
+                                    spacing: Theme.space-2;
                                     CheckBox { text: "Sonido zumbido"; width: root.width < 860px ? 155px : 210px; checked <=> root.settings.snd-nudge-enabled; }
                                     LineEdit { text <=> root.settings.snd-nudge-wav; placeholder-text: "WAV embebido por defecto"; horizontal-stretch: 1; }
                                     Button { text: "WAV..."; clicked => { root.browse-sound-wav(4); } }
                                 }
                                 HorizontalLayout {
-                                    spacing: 8px;
+                                    spacing: Theme.space-2;
                                     CheckBox { text: "Sonido aviso masivo"; width: root.width < 860px ? 155px : 210px; checked <=> root.settings.snd-mass-enabled; }
                                     LineEdit { text <=> root.settings.snd-mass-wav; placeholder-text: "WAV embebido por defecto"; horizontal-stretch: 1; }
                                     Button { text: "WAV..."; clicked => { root.browse-sound-wav(5); } }
                                 }
                             }
+                        }
+                    }
 
-                            // TAB 3: PRIVACIDAD Y SEGURIDAD
-                            if root.settings-tab == 3: VerticalLayout {
-                                spacing: 12px;
-                                alignment: start;
+                    // TAB 3: PRIVACIDAD Y SEGURIDAD
+                    if root.settings-tab == 3: VerticalLayout {
+                        spacing: Theme.space-3;
+                        alignment: start;
+
+                        SectionHeader { title: "HISTORIAL Y PRESENCIA"; }
+                        SurfaceCard {
+                            VerticalLayout {
+                                padding: Theme.space-4;
+                                spacing: Theme.space-3;
 
                                 CheckBox { text: "Guardar historial local (SQLite)"; checked <=> root.settings.save-history; }
                                 CheckBox { text: "Modo efímero / incógnito (sin persistencia)"; checked <=> root.settings.ephemeral-mode; }
                                 CheckBox { text: "Enviar indicador 'está escribiendo...'"; checked <=> root.settings.send-typing; }
+                                Rectangle { height: 1px; background: Theme.divider; }
                                 HorizontalLayout {
-                                    spacing: 10px;
+                                    spacing: Theme.space-3;
                                     Text {
                                         text: "Auto-Away (minutos, 0=off):";
                                         color: Theme.text-primary;
-                                        font-size: 13px;
+                                        font-size: Theme.type-body;
+                                        font-weight: 600;
                                         width: root.width < 860px ? 155px : 210px;
                                         wrap: word-wrap;
                                         vertical-alignment: center;
                                     }
                                     LineEdit { text <=> root.settings.auto-away-minutes; horizontal-stretch: 1; }
                                 }
-                                Rectangle { height: 1px; background: Theme.border-subtle; }
+                            }
+                        }
+
+                        SectionHeader { title: "CONFIANZA CRIPTOGRÁFICA (TOFU) Y BLOQUEOS"; }
+                        SurfaceCard {
+                            VerticalLayout {
+                                padding: Theme.space-4;
+                                spacing: Theme.space-3;
+
                                 HorizontalLayout {
-                                    spacing: 10px;
+                                    spacing: Theme.space-3;
                                     Text {
                                         text: "Contactos verificados (TOFU): " + root.trusted-peers-summary;
                                         color: Theme.text-primary;
-                                        font-size: 13px;
+                                        font-size: Theme.type-body;
                                         wrap: word-wrap;
                                         horizontal-stretch: 1;
                                         vertical-alignment: center;
@@ -1737,12 +1855,13 @@ export component MainWindow inherits Window {
                                         Button { text: "Limpiar verificados"; clicked => { root.clear-trusted-clicked(); } }
                                     }
                                 }
+                                Rectangle { height: 1px; background: Theme.divider; }
                                 HorizontalLayout {
-                                    spacing: 10px;
+                                    spacing: Theme.space-3;
                                     Text {
                                         text: "Pares bloqueados: " + root.blocked-peers-summary;
                                         color: Theme.text-primary;
-                                        font-size: 13px;
+                                        font-size: Theme.type-body;
                                         wrap: word-wrap;
                                         horizontal-stretch: 1;
                                         vertical-alignment: center;
@@ -1753,18 +1872,27 @@ export component MainWindow inherits Window {
                                     }
                                 }
                             }
+                        }
+                    }
 
-                            // TAB 4: TRANSFERENCIAS Y APARIENCIA
-                            if root.settings-tab == 4: VerticalLayout {
-                                spacing: 12px;
-                                alignment: start;
+                    // TAB 4: TRANSFERENCIAS Y APARIENCIA
+                    if root.settings-tab == 4: VerticalLayout {
+                        spacing: Theme.space-3;
+                        alignment: start;
+
+                        SectionHeader { title: "TRANSFERENCIAS Y ALMACENAMIENTO"; }
+                        SurfaceCard {
+                            VerticalLayout {
+                                padding: Theme.space-4;
+                                spacing: Theme.space-3;
 
                                 HorizontalLayout {
-                                    spacing: 10px;
+                                    spacing: Theme.space-3;
                                     Text {
                                         text: "Carpeta de descargas:";
                                         color: Theme.text-primary;
-                                        font-size: 13px;
+                                        font-size: Theme.type-body;
+                                        font-weight: 600;
                                         width: root.width < 860px ? 155px : 210px;
                                         wrap: word-wrap;
                                         vertical-alignment: center;
@@ -1773,11 +1901,12 @@ export component MainWindow inherits Window {
                                     Button { text: "Examinar..."; clicked => { root.browse-download-dir(); } }
                                 }
                                 HorizontalLayout {
-                                    spacing: 10px;
+                                    spacing: Theme.space-3;
                                     Text {
                                         text: "Política de aceptación:";
                                         color: Theme.text-primary;
-                                        font-size: 13px;
+                                        font-size: Theme.type-body;
+                                        font-weight: 600;
                                         width: root.width < 860px ? 155px : 210px;
                                         wrap: word-wrap;
                                         vertical-alignment: center;
@@ -1789,11 +1918,12 @@ export component MainWindow inherits Window {
                                     }
                                 }
                                 HorizontalLayout {
-                                    spacing: 10px;
+                                    spacing: Theme.space-3;
                                     Text {
                                         text: "Auto-aceptar <= (MB):";
                                         color: Theme.text-primary;
-                                        font-size: 13px;
+                                        font-size: Theme.type-body;
+                                        font-weight: 600;
                                         width: root.width < 860px ? 155px : 210px;
                                         wrap: word-wrap;
                                         vertical-alignment: center;
@@ -1801,11 +1931,12 @@ export component MainWindow inherits Window {
                                     LineEdit { text <=> root.settings.auto-accept-max-mb; horizontal-stretch: 1; }
                                 }
                                 HorizontalLayout {
-                                    spacing: 10px;
+                                    spacing: Theme.space-3;
                                     Text {
                                         text: "Límite velocidad (KB/s):";
                                         color: Theme.text-primary;
-                                        font-size: 13px;
+                                        font-size: Theme.type-body;
+                                        font-weight: 600;
                                         width: root.width < 860px ? 155px : 210px;
                                         wrap: word-wrap;
                                         vertical-alignment: center;
@@ -1817,11 +1948,12 @@ export component MainWindow inherits Window {
                                     }
                                 }
                                 HorizontalLayout {
-                                    spacing: 10px;
+                                    spacing: Theme.space-3;
                                     Text {
                                         text: "Si archivo ya existe:";
                                         color: Theme.text-primary;
-                                        font-size: 13px;
+                                        font-size: Theme.type-body;
+                                        font-weight: 600;
                                         width: root.width < 860px ? 155px : 210px;
                                         wrap: word-wrap;
                                         vertical-alignment: center;
@@ -1832,13 +1964,22 @@ export component MainWindow inherits Window {
                                         current-index <=> root.settings.conflict-policy-index;
                                     }
                                 }
-                                Rectangle { height: 1px; background: Theme.border-subtle; }
+                            }
+                        }
+
+                        SectionHeader { title: "TEMA Y PERSONALIZACIÓN VISUAL FLUENT 2"; }
+                        SurfaceCard {
+                            VerticalLayout {
+                                padding: Theme.space-4;
+                                spacing: Theme.space-3;
+
                                 HorizontalLayout {
-                                    spacing: 10px;
+                                    spacing: Theme.space-3;
                                     Text {
                                         text: "Tema de interfaz:";
                                         color: Theme.text-primary;
-                                        font-size: 13px;
+                                        font-size: Theme.type-body;
+                                        font-weight: 600;
                                         width: root.width < 860px ? 155px : 210px;
                                         wrap: word-wrap;
                                         vertical-alignment: center;
@@ -1850,11 +1991,12 @@ export component MainWindow inherits Window {
                                     }
                                 }
                                 HorizontalLayout {
-                                    spacing: 10px;
+                                    spacing: Theme.space-3;
                                     Text {
                                         text: "Color de acento:";
                                         color: Theme.text-primary;
-                                        font-size: 13px;
+                                        font-size: Theme.type-body;
+                                        font-weight: 600;
                                         width: root.width < 860px ? 155px : 210px;
                                         wrap: word-wrap;
                                         vertical-alignment: center;
@@ -1874,12 +2016,13 @@ export component MainWindow inherits Window {
                                                 { name: "Ámbar", c: #F59E0B },
                                                 { name: "Coral", c: #F43F5E },
                                             ]: Rectangle {
-                                                height: 28px;
+                                                height: 30px;
                                                 width: acc-lbl-w.preferred-width + 32px;
-                                                border-radius: 6px;
-                                                background: root.settings.accent-index == pidx ? Theme.bg-selected : Theme.bg-base;
+                                                border-radius: Theme.radius-sm;
+                                                background: root.settings.accent-index == pidx ? Theme.bg-selected : Theme.surface-low;
                                                 border-width: 1px;
-                                                border-color: root.settings.accent-index == pidx ? Theme.accent : Theme.border-subtle;
+                                                border-color: root.settings.accent-index == pidx ? Theme.accent-ink : Theme.border-subtle;
+                                                animate background, border-color { duration: Theme.dur-fast; }
 
                                                 Rectangle {
                                                     x: 9px;
@@ -1894,7 +2037,7 @@ export component MainWindow inherits Window {
                                                     y: (parent.height - self.height) / 2;
                                                     text: preset.name;
                                                     color: Theme.text-primary;
-                                                    font-size: 11px;
+                                                    font-size: Theme.type-caption;
                                                     font-weight: 600;
                                                 }
                                                 TouchArea {
@@ -1914,12 +2057,12 @@ export component MainWindow inherits Window {
                                                     { name: "Esmeralda", c: #10B981 },
                                                     { name: "Violeta", c: #8B5CF6 },
                                                 ]: Rectangle {
-                                                    height: 28px;
+                                                    height: 30px;
                                                     width: acc-lbl-n1.preferred-width + 32px;
-                                                    border-radius: 6px;
-                                                    background: root.settings.accent-index == pidx ? Theme.bg-selected : Theme.bg-base;
+                                                    border-radius: Theme.radius-sm;
+                                                    background: root.settings.accent-index == pidx ? Theme.bg-selected : Theme.surface-low;
                                                     border-width: 1px;
-                                                    border-color: root.settings.accent-index == pidx ? Theme.accent : Theme.border-subtle;
+                                                    border-color: root.settings.accent-index == pidx ? Theme.accent-ink : Theme.border-subtle;
 
                                                     Rectangle {
                                                         x: 9px;
@@ -1934,7 +2077,7 @@ export component MainWindow inherits Window {
                                                         y: (parent.height - self.height) / 2;
                                                         text: preset.name;
                                                         color: Theme.text-primary;
-                                                        font-size: 11px;
+                                                        font-size: Theme.type-caption;
                                                         font-weight: 600;
                                                     }
                                                     TouchArea {
@@ -1950,12 +2093,12 @@ export component MainWindow inherits Window {
                                                     { name: "Ámbar", c: #F59E0B },
                                                     { name: "Coral", c: #F43F5E },
                                                 ]: Rectangle {
-                                                    height: 28px;
+                                                    height: 30px;
                                                     width: acc-lbl-n2.preferred-width + 32px;
-                                                    border-radius: 6px;
-                                                    background: root.settings.accent-index == (pidx + 3) ? Theme.bg-selected : Theme.bg-base;
+                                                    border-radius: Theme.radius-sm;
+                                                    background: root.settings.accent-index == (pidx + 3) ? Theme.bg-selected : Theme.surface-low;
                                                     border-width: 1px;
-                                                    border-color: root.settings.accent-index == (pidx + 3) ? Theme.accent : Theme.border-subtle;
+                                                    border-color: root.settings.accent-index == (pidx + 3) ? Theme.accent-ink : Theme.border-subtle;
 
                                                     Rectangle {
                                                         x: 9px;
@@ -1970,7 +2113,7 @@ export component MainWindow inherits Window {
                                                         y: (parent.height - self.height) / 2;
                                                         text: preset.name;
                                                         color: Theme.text-primary;
-                                                        font-size: 11px;
+                                                        font-size: Theme.type-caption;
                                                         font-weight: 600;
                                                     }
                                                     TouchArea {
@@ -1983,11 +2126,12 @@ export component MainWindow inherits Window {
                                     }
                                 }
                                 HorizontalLayout {
-                                    spacing: 10px;
+                                    spacing: Theme.space-3;
                                     Text {
                                         text: "Estilo de mensajes:";
                                         color: Theme.text-primary;
-                                        font-size: 13px;
+                                        font-size: Theme.type-body;
+                                        font-weight: 600;
                                         width: root.width < 860px ? 155px : 210px;
                                         wrap: word-wrap;
                                         vertical-alignment: center;
@@ -1999,11 +2143,12 @@ export component MainWindow inherits Window {
                                     }
                                 }
                                 HorizontalLayout {
-                                    spacing: 10px;
+                                    spacing: Theme.space-3;
                                     Text {
                                         text: "Densidad vertical:";
                                         color: Theme.text-primary;
-                                        font-size: 13px;
+                                        font-size: Theme.type-body;
+                                        font-weight: 600;
                                         width: root.width < 860px ? 155px : 210px;
                                         wrap: word-wrap;
                                         vertical-alignment: center;
@@ -2015,11 +2160,12 @@ export component MainWindow inherits Window {
                                     }
                                 }
                                 HorizontalLayout {
-                                    spacing: 10px;
+                                    spacing: Theme.space-3;
                                     Text {
                                         text: "Redondeo de burbujas:";
                                         color: Theme.text-primary;
-                                        font-size: 13px;
+                                        font-size: Theme.type-body;
+                                        font-weight: 600;
                                         width: root.width < 860px ? 155px : 210px;
                                         wrap: word-wrap;
                                         vertical-alignment: center;
@@ -2031,17 +2177,19 @@ export component MainWindow inherits Window {
                                     }
                                 }
                                 HorizontalLayout {
-                                    spacing: 10px;
+                                    spacing: Theme.space-3;
                                     Text {
                                         text: "Tamaño de fuente (px):";
                                         color: Theme.text-primary;
-                                        font-size: 13px;
+                                        font-size: Theme.type-body;
+                                        font-weight: 600;
                                         width: root.width < 860px ? 155px : 210px;
                                         wrap: word-wrap;
                                         vertical-alignment: center;
                                     }
                                     LineEdit { text <=> root.settings.font-size; horizontal-stretch: 1; }
                                 }
+                                Rectangle { height: 1px; background: Theme.divider; }
                                 CheckBox { text: "Mostrar avatares junto a los mensajes"; checked <=> root.settings.show-avatars-in-chat; }
                                 CheckBox { text: "Mostrar marcas de tiempo en chat"; checked <=> root.settings.show-timestamps; }
                                 CheckBox { text: "Formato corto de hora (HH:MM sin segundos)"; checked <=> root.settings.short-timestamps; }
@@ -2054,7 +2202,7 @@ export component MainWindow inherits Window {
         }
     }
 
-    // Tooltip flotante anclado arriba o abajo del botón (sin tapar la interfaz, con efecto cristal)
+    // Tooltip flotante Acrylic anclado arriba o abajo del botón (nunca cubre el control)
     if TooltipBar.active-text != "": Rectangle {
         property <bool> prefer-above:
             TooltipBar.anchor-y > root.height * 0.52 ||
@@ -2085,13 +2233,13 @@ export component MainWindow inherits Window {
                     width: 13px;
                     height: 13px;
                     icon-name: "info";
-                    icon-color: Theme.accent;
+                    icon-color: Theme.accent-ink;
                 }
             }
             Text {
                 text: TooltipBar.active-text;
                 color: Theme.text-primary;
-                font-size: 12px;
+                font-size: Theme.type-secondary;
                 font-weight: 600;
                 overflow: elide;
                 vertical-alignment: center;
@@ -2099,38 +2247,38 @@ export component MainWindow inherits Window {
         }
     }
 
-    // Notificación flotante dentro de la app con efecto cristal
+    // Notificación flotante Acrylic dentro de la aplicación
     if root.toast-text != "": Rectangle {
         x: Math.max(12px, root.width - toast-row.preferred-width - 16px);
-        y: 58px;
+        y: 62px;
         width: Math.min(root.width - 24px, toast-row.preferred-width);
-        height: 34px;
+        height: 36px;
         border-radius: Theme.radius-md;
         background: Theme.glass-tooltip-bg;
         backdrop-blur: Theme.blur-md;
         border-width: 1px;
-        border-color: Theme.status-online;
+        border-color: Theme.success-fg;
         drop-shadow-color: Theme.glass-shadow;
         drop-shadow-blur: 16px;
         drop-shadow-offset-y: 4px;
 
         toast-row := HorizontalLayout {
-            padding-left: 12px;
-            padding-right: 12px;
-            spacing: 8px;
+            padding-left: Theme.space-3;
+            padding-right: Theme.space-3;
+            spacing: Theme.space-2;
             VerticalLayout {
                 alignment: center;
                 FluentIcon {
                     width: 15px;
                     height: 15px;
                     icon-name: "check";
-                    icon-color: Theme.status-online;
+                    icon-color: Theme.success-fg;
                 }
             }
             Text {
                 text: root.toast-text;
                 color: Theme.text-primary;
-                font-size: 12px;
+                font-size: Theme.type-secondary;
                 font-weight: 600;
                 overflow: elide;
                 vertical-alignment: center;

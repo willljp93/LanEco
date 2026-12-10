@@ -1,5 +1,5 @@
 import { ScrollView, Button } from "std-widgets.slint";
-import { PeerItem, TransferItem, Theme, FluentIcon, IconButton } from "./theme.slint";
+import { PeerItem, TransferItem, Theme, FluentIcon, IconButton, SurfaceCard } from "./theme.slint";
 
 export component TransferPanel inherits Rectangle {
     in property <bool> is-open: true;
@@ -28,12 +28,10 @@ export component TransferPanel inherits Rectangle {
     callback reveal-transfer-path(string);
     callback transfer-context-requested(int, string, string, bool, bool);
 
-    in property <length> panel-width: 296px;
+    in property <length> panel-width: 300px;
 
     clip: true;
     background: Theme.bg-sidebar;
-    border-width: root.is-open ? 1px : 0px;
-    border-color: Theme.border-subtle;
 
     states [
         open when root.is-open : {
@@ -47,25 +45,35 @@ export component TransferPanel inherits Rectangle {
     ]
 
     animate width, opacity {
-        duration: 160ms;
+        duration: Theme.dur-panel;
         easing: ease-out;
+    }
+
+    // Separador izquierdo hairline
+    if root.is-open: Rectangle {
+        x: 0px;
+        y: 0px;
+        width: 1px;
+        height: parent.height;
+        background: Theme.divider;
     }
 
     if root.width > 40px: VerticalLayout {
         width: root.panel-width;
         height: 100%;
-        padding: 12px;
-        spacing: 12px;
+        padding: Theme.space-3;
+        padding-left: Theme.space-3 + 1px;
+        spacing: Theme.space-3;
 
-        // Cabecera con pestañas segmentadas Fluent
+        // Cabecera con interruptor segmentado Fluent 2
         HorizontalLayout {
-            spacing: 8px;
+            spacing: Theme.space-2;
 
             Rectangle {
                 horizontal-stretch: 1;
-                height: 34px;
+                height: Theme.ctrl-md + 2px;
                 border-radius: Theme.radius-md;
-                background: Theme.bg-base;
+                background: Theme.surface-low;
                 border-width: 1px;
                 border-color: Theme.border-subtle;
 
@@ -76,11 +84,14 @@ export component TransferPanel inherits Rectangle {
                     Rectangle {
                         horizontal-stretch: 1;
                         border-radius: Theme.radius-sm;
-                        background: root.active-tab == 0 ? Theme.bg-surface : transparent;
+                        background: root.active-tab == 0 ? Theme.surface-high : transparent;
+                        border-width: root.active-tab == 0 ? 1px : 0px;
+                        border-color: Theme.border-subtle;
+                        animate background { duration: Theme.dur-fast; }
                         Text {
                             text: "Detalles";
                             color: root.active-tab == 0 ? Theme.text-primary : Theme.text-secondary;
-                            font-size: 12px;
+                            font-size: Theme.type-secondary;
                             font-weight: root.active-tab == 0 ? 600 : 500;
                             horizontal-alignment: center;
                             vertical-alignment: center;
@@ -95,7 +106,10 @@ export component TransferPanel inherits Rectangle {
                         horizontal-stretch: 1;
                         min-width: 0px;
                         border-radius: Theme.radius-sm;
-                        background: root.active-tab == 1 ? Theme.bg-surface : transparent;
+                        background: root.active-tab == 1 ? Theme.surface-high : transparent;
+                        border-width: root.active-tab == 1 ? 1px : 0px;
+                        border-color: Theme.border-subtle;
+                        animate background { duration: Theme.dur-fast; }
                         HorizontalLayout {
                             padding-left: 6px;
                             padding-right: 6px;
@@ -104,7 +118,7 @@ export component TransferPanel inherits Rectangle {
                             Text {
                                 text: "Transferencias";
                                 color: root.active-tab == 1 ? Theme.text-primary : Theme.text-secondary;
-                                font-size: 12px;
+                                font-size: Theme.type-secondary;
                                 font-weight: root.active-tab == 1 ? 600 : 500;
                                 overflow: elide;
                                 min-width: 0px;
@@ -121,8 +135,8 @@ export component TransferPanel inherits Rectangle {
                                         padding-right: 5px;
                                         Text {
                                             text: "" + root.transfers.length;
-                                            color: root.active-tab == 1 ? Theme.accent-fg : Theme.accent;
-                                            font-size: 10px;
+                                            color: root.active-tab == 1 ? Theme.accent-fg : Theme.accent-ink;
+                                            font-size: Theme.type-micro;
                                             font-weight: 700;
                                             vertical-alignment: center;
                                         }
@@ -155,37 +169,46 @@ export component TransferPanel inherits Rectangle {
                 width: Math.max(120px, detail-scroll.visible-width - 4px);
                 padding-left: 2px;
                 padding-right: 2px;
-                spacing: 12px;
+                spacing: Theme.space-3;
                 alignment: start;
 
-                if root.selected-peer-id == "": Rectangle {
-                    border-radius: Theme.radius-lg;
-                    background: Theme.bg-surface;
-                    border-width: 1px;
-                    border-color: Theme.border-subtle;
+                if root.selected-peer-id == "": SurfaceCard {
+                    card-bg: Theme.surface-med;
+                    card-border: Theme.border-subtle;
+                    card-radius: Theme.radius-lg;
                     VerticalLayout {
-                        padding: 16px;
-                        spacing: 8px;
+                        padding: Theme.space-4;
+                        spacing: Theme.space-2;
                         HorizontalLayout {
                             alignment: center;
-                            FluentIcon {
-                                width: 28px;
-                                height: 28px;
-                                icon-name: "user";
-                                icon-color: Theme.text-muted;
+                            Rectangle {
+                                width: 44px;
+                                height: 44px;
+                                border-radius: 22px;
+                                background: Theme.surface-low;
+                                border-width: 1px;
+                                border-color: Theme.border-subtle;
+                                FluentIcon {
+                                    x: (parent.width - self.width) / 2;
+                                    y: (parent.height - self.height) / 2;
+                                    width: 22px;
+                                    height: 22px;
+                                    icon-name: "user";
+                                    icon-color: Theme.text-muted;
+                                }
                             }
                         }
                         Text {
                             text: "Selecciona un usuario";
                             color: Theme.text-primary;
-                            font-size: 13px;
-                            font-weight: 600;
+                            font-size: Theme.type-body;
+                            font-weight: 700;
                             horizontal-alignment: center;
                         }
                         Text {
                             text: "Haz clic en cualquier contacto de la red para ver su IP, PeerId, estado de confianza TOFU y acciones rápidas.";
                             color: Theme.text-secondary;
-                            font-size: 12px;
+                            font-size: Theme.type-secondary;
                             wrap: word-wrap;
                             horizontal-alignment: center;
                         }
@@ -194,29 +217,28 @@ export component TransferPanel inherits Rectangle {
 
                 for peer in root.peers: VerticalLayout {
                     if peer.peer-id == root.selected-peer-id: VerticalLayout {
-                        spacing: 12px;
+                        spacing: Theme.space-3;
 
                         // Tarjeta de perfil del par
-                        Rectangle {
-                            border-radius: Theme.radius-lg;
-                            background: Theme.bg-surface;
-                            border-width: 1px;
-                            border-color: Theme.border-subtle;
+                        SurfaceCard {
+                            card-bg: Theme.surface-med;
+                            card-border: Theme.border-subtle;
+                            card-radius: Theme.radius-lg;
 
                             VerticalLayout {
-                                padding: 14px;
-                                spacing: 12px;
+                                padding: Theme.space-3 + 2px;
+                                spacing: Theme.space-3;
 
                                 HorizontalLayout {
-                                    spacing: 12px;
+                                    spacing: Theme.space-3;
                                     Rectangle {
-                                        width: 44px;
-                                        height: 44px;
+                                        width: 46px;
+                                        height: 46px;
 
                                         Rectangle {
-                                            width: 44px;
-                                            height: 44px;
-                                            border-radius: 22px;
+                                            width: 46px;
+                                            height: 46px;
+                                            border-radius: 23px;
                                             clip: true;
                                             background: Theme.bg-selected;
                                             border-width: 1px;
@@ -235,18 +257,18 @@ export component TransferPanel inherits Rectangle {
                                                 width: 22px;
                                                 height: 22px;
                                                 icon-name: "user";
-                                                icon-color: Theme.accent;
+                                                icon-color: Theme.accent-ink;
                                             }
                                         }
 
                                         Rectangle {
-                                            x: 31px;
-                                            y: 31px;
+                                            x: 33px;
+                                            y: 33px;
                                             width: 12px;
                                             height: 12px;
                                             border-radius: 6px;
                                             border-width: 2px;
-                                            border-color: Theme.bg-surface;
+                                            border-color: Theme.surface-med;
                                             background:
                                                 peer.status == "Disponible" ? Theme.status-online :
                                                 peer.status == "Ausente" ? Theme.status-away :
@@ -262,65 +284,65 @@ export component TransferPanel inherits Rectangle {
                                         Text {
                                             text: peer.nickname;
                                             color: Theme.text-primary;
-                                            font-size: 15px;
+                                            font-size: Theme.type-card + 1px;
                                             font-weight: 700;
                                             overflow: elide;
                                         }
                                         Text {
                                             text: peer.status + (peer.status-message != "" ? " · " + peer.status-message : "");
                                             color: Theme.text-secondary;
-                                            font-size: 12px;
+                                            font-size: Theme.type-secondary;
                                             wrap: word-wrap;
                                         }
                                     }
                                 }
 
-                                // Metadata técnica ordenada
+                                // Metadata técnica ordenada en superficie secundaria
                                 Rectangle {
                                     border-radius: Theme.radius-md;
-                                    background: Theme.bg-base;
+                                    background: Theme.surface-low;
                                     border-width: 1px;
                                     border-color: Theme.border-subtle;
 
                                     VerticalLayout {
-                                        padding: 10px;
+                                        padding: Theme.space-2 + 2px;
                                         spacing: 6px;
                                         Text {
                                             text: "Peer ID (Huella)";
                                             color: Theme.text-muted;
-                                            font-size: 11px;
+                                            font-size: Theme.type-caption;
                                             font-weight: 600;
                                         }
                                         Text {
                                             text: peer.peer-id;
                                             color: Theme.text-primary;
-                                            font-size: 12px;
+                                            font-size: Theme.type-secondary;
                                             wrap: word-wrap;
                                         }
-                                        Rectangle { height: 1px; background: Theme.border-subtle; }
+                                        Rectangle { height: 1px; background: Theme.divider; }
                                         Text {
                                             text: "Dirección Red / QUIC";
                                             color: Theme.text-muted;
-                                            font-size: 11px;
+                                            font-size: Theme.type-caption;
                                             font-weight: 600;
                                         }
                                         Text {
                                             text: peer.addr;
                                             color: Theme.text-primary;
-                                            font-size: 12px;
+                                            font-size: Theme.type-secondary;
                                             wrap: word-wrap;
                                         }
-                                        Rectangle { height: 1px; background: Theme.border-subtle; }
+                                        Rectangle { height: 1px; background: Theme.divider; }
                                         Text {
                                             text: "Confianza";
                                             color: Theme.text-muted;
-                                            font-size: 11px;
+                                            font-size: Theme.type-caption;
                                             font-weight: 600;
                                         }
                                         Text {
                                             text: peer.trust;
-                                            color: peer.trust == "Verificado (TOFU)" ? Theme.status-online : Theme.text-primary;
-                                            font-size: 12px;
+                                            color: peer.trust == "Verificado (TOFU)" ? Theme.success-fg : Theme.text-primary;
+                                            font-size: Theme.type-secondary;
                                             font-weight: 600;
                                         }
                                     }
@@ -354,15 +376,14 @@ export component TransferPanel inherits Rectangle {
                 }
 
                 // Tarjeta de Identidad del Nodo Local
-                Rectangle {
-                    border-radius: Theme.radius-lg;
-                    background: Theme.bg-surface;
-                    border-width: 1px;
-                    border-color: Theme.border-subtle;
+                SurfaceCard {
+                    card-bg: Theme.surface-med;
+                    card-border: Theme.border-subtle;
+                    card-radius: Theme.radius-lg;
 
                     VerticalLayout {
-                        padding: 12px;
-                        spacing: 8px;
+                        padding: Theme.space-3;
+                        spacing: Theme.space-2;
 
                         HorizontalLayout {
                             spacing: 6px;
@@ -372,13 +393,13 @@ export component TransferPanel inherits Rectangle {
                                     width: 15px;
                                     height: 15px;
                                     icon-name: "shield";
-                                    icon-color: Theme.accent;
+                                    icon-color: Theme.accent-ink;
                                 }
                             }
                             Text {
                                 text: "Tu nodo local (" + root.nickname + ")";
                                 color: Theme.text-primary;
-                                font-size: 12px;
+                                font-size: Theme.type-secondary;
                                 font-weight: 700;
                                 horizontal-stretch: 1;
                                 overflow: elide;
@@ -397,13 +418,13 @@ export component TransferPanel inherits Rectangle {
                         Text {
                             text: "Perfil: " + root.active-profile + " · Puerto QUIC: " + root.quic-port;
                             color: Theme.text-secondary;
-                            font-size: 12px;
+                            font-size: Theme.type-secondary;
                             wrap: word-wrap;
                         }
                         Text {
                             text: "PeerId: " + root.local-peer-short;
                             color: Theme.text-muted;
-                            font-size: 11px;
+                            font-size: Theme.type-caption;
                             wrap: word-wrap;
                         }
                     }
@@ -416,7 +437,7 @@ export component TransferPanel inherits Rectangle {
             vertical-stretch: 1;
             min-height: 0px;
             min-width: 0px;
-            spacing: 8px;
+            spacing: Theme.space-2;
 
             if root.transfers.length > 0: HorizontalLayout {
                 vertical-stretch: 0;
@@ -425,7 +446,7 @@ export component TransferPanel inherits Rectangle {
                 Text {
                     text: "Recibidos y enviados";
                     color: Theme.text-muted;
-                    font-size: 11px;
+                    font-size: Theme.type-caption;
                     font-weight: 600;
                     overflow: elide;
                     min-width: 0px;
@@ -436,7 +457,7 @@ export component TransferPanel inherits Rectangle {
                     Rectangle {
                         height: 16px;
                         border-radius: 8px;
-                        background: Theme.bg-surface;
+                        background: Theme.surface-med;
                         border-width: 1px;
                         border-color: Theme.border-subtle;
                         HorizontalLayout {
@@ -445,7 +466,7 @@ export component TransferPanel inherits Rectangle {
                             Text {
                                 text: "" + root.transfers.length;
                                 color: Theme.text-primary;
-                                font-size: 10px;
+                                font-size: Theme.type-micro;
                                 font-weight: 700;
                                 vertical-alignment: center;
                             }
@@ -467,40 +488,49 @@ export component TransferPanel inherits Rectangle {
                     width: Math.max(120px, transfer-scroll.visible-width - 4px);
                     padding-left: 2px;
                     padding-right: 2px;
-                    spacing: 8px;
+                    spacing: Theme.space-2;
                     alignment: start;
 
-                    if root.transfers.length == 0: Rectangle {
+                    if root.transfers.length == 0: SurfaceCard {
                         width: 100%;
                         clip: true;
-                        border-radius: Theme.radius-lg;
-                        background: Theme.bg-surface;
-                        border-width: 1px;
-                        border-color: Theme.border-subtle;
+                        card-bg: Theme.surface-med;
+                        card-border: Theme.border-subtle;
+                        card-radius: Theme.radius-lg;
 
                         VerticalLayout {
-                            padding: 18px;
-                            spacing: 8px;
+                            padding: Theme.space-4 + 2px;
+                            spacing: Theme.space-2;
                             HorizontalLayout {
                                 alignment: center;
-                                FluentIcon {
-                                    width: 28px;
-                                    height: 28px;
-                                    icon-name: "transfer";
-                                    icon-color: Theme.text-muted;
+                                Rectangle {
+                                    width: 44px;
+                                    height: 44px;
+                                    border-radius: 22px;
+                                    background: Theme.surface-low;
+                                    border-width: 1px;
+                                    border-color: Theme.border-subtle;
+                                    FluentIcon {
+                                        x: (parent.width - self.width) / 2;
+                                        y: (parent.height - self.height) / 2;
+                                        width: 22px;
+                                        height: 22px;
+                                        icon-name: "transfer";
+                                        icon-color: Theme.text-muted;
+                                    }
                                 }
                             }
                             Text {
                                 text: "Sin transferencias";
                                 color: Theme.text-primary;
-                                font-size: 13px;
-                                font-weight: 600;
+                                font-size: Theme.type-body;
+                                font-weight: 700;
                                 horizontal-alignment: center;
                             }
                             Text {
                                 text: "Arrastra archivos sobre la ventana o usa el botón de clip en el chat para enviar archivos, imágenes, audio o carpetas.";
                                 color: Theme.text-secondary;
-                                font-size: 12px;
+                                font-size: Theme.type-secondary;
                                 wrap: word-wrap;
                                 horizontal-alignment: center;
                             }
@@ -511,12 +541,12 @@ export component TransferPanel inherits Rectangle {
                         width: 100%;
                         clip: true;
                         border-radius: Theme.radius-lg;
-                        background: card-touch.has-hover && tr.saved-path != "" ? Theme.bg-hover : Theme.bg-surface;
+                        background: card-touch.has-hover && tr.saved-path != "" ? Theme.surface-high : Theme.surface-med;
                         border-width: 1px;
-                        border-color: tr.pending-decision ? Theme.accent :
+                        border-color: tr.pending-decision ? Theme.accent-ink :
                             card-touch.has-hover && tr.saved-path != "" ? Theme.border-strong : Theme.border-subtle;
 
-                        animate background, border-color { duration: 100ms; }
+                        animate background, border-color { duration: Theme.dur-fast; easing: ease-out; }
 
                         card-touch := TouchArea {
                             mouse-cursor: tr.saved-path != "" ? pointer : default;
@@ -539,19 +569,19 @@ export component TransferPanel inherits Rectangle {
                         }
 
                         VerticalLayout {
-                            padding: 10px;
-                            spacing: 8px;
+                            padding: Theme.space-2 + 2px;
+                            spacing: Theme.space-2;
                             min-width: 0px;
 
                             HorizontalLayout {
-                                spacing: 8px;
+                                spacing: Theme.space-2;
                                 min-width: 0px;
 
                                 VerticalLayout {
                                     alignment: center;
                                     Rectangle {
-                                        width: 30px;
-                                        height: 30px;
+                                        width: 32px;
+                                        height: 32px;
                                         border-radius: Theme.radius-md;
                                         background: tr.is-folder ? Theme.channel-tint : Theme.info-bg;
                                         FluentIcon {
@@ -560,7 +590,7 @@ export component TransferPanel inherits Rectangle {
                                             width: 16px;
                                             height: 16px;
                                             icon-name: tr.is-folder ? "folder" : "file";
-                                            icon-color: tr.is-folder ? Theme.channel-accent : Theme.accent;
+                                            icon-color: tr.is-folder ? Theme.channel-accent : Theme.accent-ink;
                                         }
                                     }
                                 }
@@ -573,7 +603,7 @@ export component TransferPanel inherits Rectangle {
                                     Text {
                                         text: tr.title;
                                         color: Theme.text-primary;
-                                        font-size: 13px;
+                                        font-size: Theme.type-body;
                                         font-weight: 600;
                                         overflow: elide;
                                         min-width: 0px;
@@ -581,7 +611,7 @@ export component TransferPanel inherits Rectangle {
                                     Text {
                                         text: tr.status-text;
                                         color: Theme.text-secondary;
-                                        font-size: 11px;
+                                        font-size: Theme.type-caption;
                                         overflow: elide;
                                         min-width: 0px;
                                     }
@@ -589,8 +619,8 @@ export component TransferPanel inherits Rectangle {
 
                                 Text {
                                     text: tr.progress-percent + "%";
-                                    color: Theme.text-primary;
-                                    font-size: 12px;
+                                    color: tr.progress-percent >= 100 ? Theme.success-fg : Theme.text-primary;
+                                    font-size: Theme.type-secondary;
                                     font-weight: 700;
                                     vertical-alignment: center;
                                 }
@@ -613,7 +643,7 @@ export component TransferPanel inherits Rectangle {
                                 width: 100%;
                                 height: 5px;
                                 border-radius: 2.5px;
-                                background: Theme.bg-base;
+                                background: Theme.surface-low;
                                 clip: true;
 
                                 Rectangle {
@@ -624,7 +654,7 @@ export component TransferPanel inherits Rectangle {
                                     border-radius: 2.5px;
                                     background: tr.is-paused ? Theme.status-away :
                                         tr.progress-percent >= 100 ? Theme.status-online : Theme.accent;
-                                    animate width { duration: 140ms; }
+                                    animate width { duration: Theme.dur-med; easing: ease-out; }
                                 }
                             }
 
@@ -660,12 +690,13 @@ export component TransferPanel inherits Rectangle {
                                     min-width: 0px;
                                     height: 26px;
                                     border-radius: Theme.radius-sm;
-                                    background: open-btn-t.has-hover ? Theme.bg-selected : Theme.bg-base;
+                                    background: open-btn-t.has-hover ? Theme.bg-selected : Theme.surface-low;
                                     border-width: 1px;
-                                    border-color: open-btn-t.has-hover ? Theme.accent : Theme.border-subtle;
+                                    border-color: open-btn-t.has-hover ? Theme.accent-ink : Theme.border-subtle;
+                                    animate background, border-color { duration: Theme.dur-fast; }
                                     HorizontalLayout {
-                                        padding-left: 8px;
-                                        padding-right: 8px;
+                                        padding-left: Theme.space-2;
+                                        padding-right: Theme.space-2;
                                         spacing: 5px;
                                         alignment: center;
                                         VerticalLayout {
@@ -674,13 +705,13 @@ export component TransferPanel inherits Rectangle {
                                                 width: 13px;
                                                 height: 13px;
                                                 icon-name: tr.is-folder ? "folder-open" : "file";
-                                                icon-color: Theme.accent;
+                                                icon-color: Theme.accent-ink;
                                             }
                                         }
                                         Text {
                                             text: tr.is-folder ? "Abrir carpeta" : "Abrir";
                                             color: Theme.text-primary;
-                                            font-size: 11px;
+                                            font-size: Theme.type-caption;
                                             font-weight: 600;
                                             overflow: elide;
                                             min-width: 0px;
@@ -698,12 +729,13 @@ export component TransferPanel inherits Rectangle {
                                     min-width: 0px;
                                     height: 26px;
                                     border-radius: Theme.radius-sm;
-                                    background: rev-btn-t.has-hover ? Theme.bg-selected : Theme.bg-base;
+                                    background: rev-btn-t.has-hover ? Theme.bg-selected : Theme.surface-low;
                                     border-width: 1px;
-                                    border-color: rev-btn-t.has-hover ? Theme.accent : Theme.border-subtle;
+                                    border-color: rev-btn-t.has-hover ? Theme.channel-accent : Theme.border-subtle;
+                                    animate background, border-color { duration: Theme.dur-fast; }
                                     HorizontalLayout {
-                                        padding-left: 8px;
-                                        padding-right: 8px;
+                                        padding-left: Theme.space-2;
+                                        padding-right: Theme.space-2;
                                         spacing: 5px;
                                         alignment: center;
                                         VerticalLayout {
@@ -718,7 +750,7 @@ export component TransferPanel inherits Rectangle {
                                         Text {
                                             text: "Ubicación";
                                             color: Theme.text-primary;
-                                            font-size: 11px;
+                                            font-size: Theme.type-caption;
                                             font-weight: 600;
                                             overflow: elide;
                                             min-width: 0px;

@@ -141,11 +141,13 @@ export global Theme {
     in-out property <int> accent-index: 0; // 0=Azul, 1=Esmeralda, 2=Violeta, 3=Ámbar, 4=Coral
     in-out property <bool> system-is-dark: false;
     in-out property <bool> glass-enabled: true;
+    in-out property <bool> reduced-motion: false;
 
     out property <bool> is-dark:
         Palette.color-scheme == ColorScheme.dark ||
         (Palette.color-scheme == ColorScheme.unknown && root.system-is-dark);
 
+    // Acentos Fluent 2 + Expressive calibrados para contraste óptimo en Claro y Oscuro
     out property <color> custom-accent:
         root.accent-index == 1 ? #10B981 :
         root.accent-index == 2 ? #8B5CF6 :
@@ -153,62 +155,98 @@ export global Theme {
         root.accent-index == 4 ? #F43F5E :
         #0078D4;
 
-    // Derivado directamente de Palette para sincronizar 100% con Fluent (Sistema/Claro/Oscuro)
-    out property <brush> bg-base: Palette.background;
-    out property <brush> bg-sidebar: Palette.alternate-background;
-    out property <brush> bg-surface: Palette.control-background;
-    out property <brush> bg-surface-alt: Palette.alternate-background;
-    out property <brush> bg-hover: root.is-dark ? #FFFFFF.transparentize(0.91) : #000000.transparentize(0.94);
-    out property <brush> bg-selected: root.custom-accent.transparentize(0.82);
-    out property <brush> bg-input: Palette.control-background;
-    out property <brush> border-subtle: Palette.border;
-    out property <brush> border-strong: Palette.border;
+    out property <color> accent-ink:
+        root.accent-index == 1 ? (root.is-dark ? #34D399 : #059669) :
+        root.accent-index == 2 ? (root.is-dark ? #A78BFA : #7C3AED) :
+        root.accent-index == 3 ? (root.is-dark ? #FBBF24 : #D97706) :
+        root.accent-index == 4 ? (root.is-dark ? #FB7185 : #E11D48) :
+        (root.is-dark ? #60CDFF : #0067C0);
 
-    out property <brush> text-primary: Palette.foreground;
-    out property <brush> text-secondary: Palette.control-foreground;
-    out property <color> text-muted: root.is-dark ? #9CA3AF : #6B7280;
+    out property <color> accent:
+        root.accent-index == 1 ? (root.is-dark ? #10B981 : #059669) :
+        root.accent-index == 2 ? (root.is-dark ? #8B5CF6 : #7C3AED) :
+        root.accent-index == 3 ? (root.is-dark ? #D97706 : #B45309) :
+        root.accent-index == 4 ? (root.is-dark ? #E11D48 : #BE123C) :
+        (root.is-dark ? #0078D4 : #0067C0);
 
-    out property <brush> accent: root.accent-index == 0 ? Palette.accent-background : root.custom-accent;
-    out property <brush> accent-fg: root.accent-index == 0 ? Palette.accent-foreground : #FFFFFF;
-    out property <brush> own-bubble-bg: root.custom-accent.transparentize(0.84);
-    out property <brush> own-bubble-border: root.custom-accent.transparentize(0.55);
+    out property <color> accent-fg: #FFFFFF;
 
-    // Paleta cristal / desenfoque (Acrylic / Frosted Glass)
+    // Jerarquía de superficies Fluent 2 (Canvas, Chrome/Sidebar, Container Low/Med/High, Hover, Pressed, Selected)
+    out property <color> bg-canvas: root.is-dark ? #18191D : #F3F4F6;
+    out property <color> bg-base: root.bg-canvas;
+    out property <color> bg-sidebar: root.is-dark ? #121316 : #EAECEF;
+    out property <color> surface-low: root.is-dark ? #1C1D22 : #F8F9FB;
+    out property <color> bg-surface: root.is-dark ? #22242A : #FFFFFF;
+    out property <color> surface-med: root.bg-surface;
+    out property <color> bg-surface-alt: root.is-dark ? #2A2C33 : #F1F3F6;
+    out property <color> surface-high: root.is-dark ? #30333B : #FFFFFF;
+    out property <color> surface-elevated: root.is-dark ? #2B2D35 : #FFFFFF;
+    out property <color> bg-input: root.is-dark ? #191A1F : #FFFFFF;
+
+    out property <color> bg-hover: root.is-dark ? #FFFFFF.transparentize(0.93) : #000000.transparentize(0.95);
+    out property <color> surface-pressed: root.is-dark ? #FFFFFF.transparentize(0.89) : #000000.transparentize(0.92);
+    out property <color> bg-selected: root.accent-ink.transparentize(root.is-dark ? 0.82 : 0.87);
+
+    // Divisores, bordes y anillo de foco
+    out property <color> divider: root.is-dark ? #FFFFFF.transparentize(0.92) : #000000.transparentize(0.91);
+    out property <color> border-subtle: root.is-dark ? #FFFFFF.transparentize(0.90) : #000000.transparentize(0.90);
+    out property <color> border-strong: root.is-dark ? #FFFFFF.transparentize(0.79) : #000000.transparentize(0.80);
+    out property <color> focus-ring: root.accent-ink;
+
+    // Tipografía semántica y contraste AA/AAA
+    out property <color> text-primary: root.is-dark ? #F3F4F6 : #111827;
+    out property <color> text-secondary: root.is-dark ? #B5BAC5 : #4B5563;
+    out property <color> text-muted: root.is-dark ? #868D9B : #6B7280;
+    out property <color> text-disabled: root.is-dark ? #555B66 : #9CA3AF;
+
+    out property <color> own-bubble-bg: root.accent-ink.transparentize(root.is-dark ? 0.83 : 0.88);
+    out property <color> own-bubble-border: root.accent-ink.transparentize(root.is-dark ? 0.54 : 0.62);
+
+    // Materiales Acrylic / Mica para capas flotantes y popovers
     out property <color> glass-base: root.glass-enabled
-        ? (root.is-dark ? #1E1E24.transparentize(0.24) : #FFFFFF.transparentize(0.20))
-        : (root.is-dark ? #202026 : #FFFFFF);
+        ? (root.is-dark ? #1E2026.transparentize(0.20) : #FFFFFF.transparentize(0.16))
+        : (root.is-dark ? #22242A : #FFFFFF);
     out property <color> glass-surface: root.glass-enabled
-        ? (root.is-dark ? #2A2A32.transparentize(0.26) : #F8FAFC.transparentize(0.20))
-        : (root.is-dark ? #2C2C32 : #F6F6F8);
+        ? (root.is-dark ? #262932.transparentize(0.22) : #F9FAFB.transparentize(0.16))
+        : (root.is-dark ? #2A2C34 : #FFFFFF);
     out property <color> glass-tooltip-bg: root.glass-enabled
-        ? (root.is-dark ? #1A1A20.transparentize(0.18) : #FFFFFF.transparentize(0.14))
-        : (root.is-dark ? #1E1E24 : #FFFFFF);
+        ? (root.is-dark ? #181A20.transparentize(0.14) : #FFFFFF.transparentize(0.10))
+        : (root.is-dark ? #1E2026 : #FFFFFF);
     out property <color> glass-border: root.glass-enabled
         ? (root.is-dark ? #FFFFFF.transparentize(0.84) : #000000.transparentize(0.86))
-        : (root.is-dark ? #3E3E46 : #D4D4DC);
+        : (root.is-dark ? #3E414C : #D4D7DF);
     out property <color> glass-shadow: root.is-dark
-        ? #000000.transparentize(0.45)
-        : #000000.transparentize(0.82);
-    out property <length> blur-sm: root.glass-enabled ? 12px : 0px;
-    out property <length> blur-md: root.glass-enabled ? 18px : 0px;
-    out property <length> blur-lg: root.glass-enabled ? 24px : 0px;
+        ? #000000.transparentize(0.42)
+        : #000000.transparentize(0.84);
+    out property <color> modal-scrim: root.is-dark ? #000000.transparentize(0.52) : #000000.transparentize(0.72);
+    out property <color> menu-scrim: root.is-dark ? #000000.transparentize(0.86) : #000000.transparentize(0.92);
+    out property <color> avatar-scrim: #000000.transparentize(0.45);
+    out property <length> blur-sm: root.glass-enabled ? 14px : 0px;
+    out property <length> blur-md: root.glass-enabled ? 20px : 0px;
+    out property <length> blur-lg: root.glass-enabled ? 28px : 0px;
 
-    // Estados semánticos
+    // Estados de presencia y semánticos (Info / Éxito / Advertencia / Error)
     out property <color> status-online: #22C55E;
     out property <color> status-away: #F59E0B;
     out property <color> status-dnd: #EF4444;
     out property <color> status-offline: #71717A;
-    out property <brush> warning-bg: #F59E0B.transparentize(0.84);
-    out property <color> warning-border: #F59E0B;
-    out property <brush> danger-bg: #EF4444.transparentize(0.84);
-    out property <color> danger-fg: #EF4444;
-    out property <brush> info-bg: root.custom-accent.transparentize(0.84);
-    out property <color> channel-accent: #10B981;
-    out property <brush> channel-tint: #10B981.transparentize(0.85);
-    out property <color> private-accent: #A855F7;
-    out property <brush> private-tint: #A855F7.transparentize(0.85);
 
-    // Paletas WhatsApp y Telegram sincronizadas explícitamente con modo Claro / Oscuro
+    out property <color> success-bg: #22C55E.transparentize(root.is-dark ? 0.84 : 0.87);
+    out property <color> success-fg: root.is-dark ? #4ADE80 : #15803D;
+    out property <color> warning-bg: #F59E0B.transparentize(root.is-dark ? 0.83 : 0.86);
+    out property <color> warning-border: root.is-dark ? #FBBF24 : #D97706;
+    out property <color> warning-fg: root.is-dark ? #FBBF24 : #B45309;
+    out property <color> danger-bg: #EF4444.transparentize(root.is-dark ? 0.82 : 0.87);
+    out property <color> danger-fg: root.is-dark ? #F87171 : #DC2626;
+    out property <color> info-bg: root.accent-ink.transparentize(root.is-dark ? 0.83 : 0.88);
+    out property <color> info-fg: root.accent-ink;
+
+    out property <color> channel-accent: root.is-dark ? #34D399 : #059669;
+    out property <color> channel-tint: #10B981.transparentize(root.is-dark ? 0.84 : 0.88);
+    out property <color> private-accent: root.is-dark ? #C084FC : #9333EA;
+    out property <color> private-tint: #A855F7.transparentize(root.is-dark ? 0.84 : 0.88);
+
+    // Paletas WhatsApp y Telegram sincronizadas con Claro / Oscuro
     out property <color> wa-chat-bg: root.is-dark ? #0B141A : #EFEAE2;
     out property <color> wa-own-bg: root.is-dark ? #005C4B : #D9FDD3;
     out property <color> wa-own-border: root.is-dark ? #027A66 : #B8E7B0;
@@ -218,6 +256,9 @@ export global Theme {
     out property <color> wa-text: root.is-dark ? #E9EDEF : #111B21;
     out property <color> wa-muted: root.is-dark ? #8696A0 : #667781;
     out property <color> wa-accent: #00A884;
+    out property <color> wa-peer-sender: root.is-dark ? #34B7F1 : #0284C7;
+    out property <color> wa-reply-own: #06CF9C;
+    out property <color> wa-reply-peer: #E91E63;
     out property <color> wa-check: root.is-dark ? #53BDEB : #0284C7;
 
     out property <color> tg-chat-bg: root.is-dark ? #0E1621 : #E7EBF0;
@@ -229,11 +270,43 @@ export global Theme {
     out property <color> tg-text: root.is-dark ? #F5F5F5 : #111827;
     out property <color> tg-muted: root.is-dark ? #7F91A4 : #708499;
     out property <color> tg-accent: #3390EC;
+    out property <color> tg-peer-sender: root.is-dark ? #64B5F6 : #2563EB;
 
-    // Espaciados y radios estándar Fluent
-    out property <length> radius-sm: 4px;
-    out property <length> radius-md: 6px;
-    out property <length> radius-lg: 8px;
+    // Escala tipográfica unificada
+    out property <string> font-family-ui: "Segoe UI Variable";
+    out property <length> type-title: 20px;
+    out property <length> type-section: 11px;
+    out property <length> type-card: 14px;
+    out property <length> type-body: 13px;
+    out property <length> type-secondary: 12px;
+    out property <length> type-caption: 11px;
+    out property <length> type-micro: 10px;
+
+    // Escala de espaciado (base 4px)
+    out property <length> space-1: 4px;
+    out property <length> space-2: 8px;
+    out property <length> space-3: 12px;
+    out property <length> space-4: 16px;
+    out property <length> space-5: 20px;
+    out property <length> space-6: 24px;
+    out property <length> space-8: 32px;
+
+    // Escala de radios diferenciados
+    out property <length> radius-xs: 4px;
+    out property <length> radius-sm: 6px;
+    out property <length> radius-md: 10px;
+    out property <length> radius-lg: 14px;
+    out property <length> radius-xl: 18px;
+
+    // Alturas de control consistentes
+    out property <length> ctrl-sm: 28px;
+    out property <length> ctrl-md: 34px;
+    out property <length> ctrl-lg: 40px;
+
+    // Duraciones de animación (respetan Reduce Motion de Windows)
+    out property <duration> dur-fast: root.reduced-motion ? 0ms : 120ms;
+    out property <duration> dur-med: root.reduced-motion ? 0ms : 180ms;
+    out property <duration> dur-panel: root.reduced-motion ? 0ms : 220ms;
 }
 
 export component FluentIcon inherits Path {
@@ -259,6 +332,7 @@ export component FluentIcon inherits Path {
         root.icon-name == "megaphone" ? "M18 11v2h4v-2h-4zm-2 6.61c.96.71 2.21 1.65 3.2 2.39.4-.53.8-1.07 1.2-1.6-.99-.74-2.24-1.68-3.2-2.4-.4.54-.8 1.08-1.2 1.61zM20.4 5.6c-.4-.53-.8-1.07-1.2-1.6-.99.74-2.24 1.68-3.2 2.4.4.53.8 1.07 1.2 1.6.96-.72 2.21-1.65 3.2-2.4zM4 9c-1.1 0-2 .9-2 2v2c0 1.1.9 2 2 2h1v4h2v-4h1l5 3V6L8 9H4zm11.5 3c0-1.33-.58-2.53-1.5-3.35v6.69c.92-.81 1.5-2.01 1.5-3.34z" :
         root.icon-name == "panel" ? "M19 3H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zm-5 16H5V5h9v14zm5 0h-3V5h3v14z" :
         root.icon-name == "shield" ? "M12 1L3 5v6c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V5l-9-4zm-1 14l-3.5-3.5 1.41-1.41L11 12.17l4.59-4.58L17 9l-6 6z" :
+        root.icon-name == "shield-alert" ? "M12 1L3 5v6c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V5l-9-4zm1 14h-2v-2h2v2zm0-4h-2V7h2v4z" :
         root.icon-name == "block" ? "M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zM4 12c0-4.42 3.58-8 8-8 1.85 0 3.55.63 4.9 1.69L5.69 16.9C4.63 15.55 4 13.85 4 12zm8 8c-1.85 0-3.55-.63-4.9-1.69L18.31 7.1C19.37 8.45 20 10.15 20 12c0 4.42-3.58 8-8 8z" :
         root.icon-name == "chat" ? "M20 2H4c-1.1 0-2 .9-2 2v18l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm0 14H5.17L4 17.17V4h16v12z" :
         root.icon-name == "close" ? "M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z" :
@@ -282,11 +356,16 @@ export component FluentIcon inherits Path {
         root.icon-name == "leave" ? "M10.09 15.59L11.5 17l5-5-5-5-1.41 1.41L12.67 11H3v2h9.67l-2.58 2.59zM19 3H5c-1.11 0-2 .9-2 2v4h2V5h14v14H5v-4H3v4c0 1.1.89 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2z" :
         root.icon-name == "mic" ? "M12 14c1.66 0 3-1.34 3-3V5c0-1.66-1.34-3-3-3S9 3.34 9 5v6c0 1.66 1.34 3 3 3zm5.3-3c0 3-2.54 5.1-5.3 5.1S6.7 14 6.7 11H5c0 3.41 2.72 6.23 6 6.72V21h2v-3.28c3.28-.48 6-3.3 6-6.72h-1.7z" :
         root.icon-name == "play" ? "M8 5v14l11-7z" :
+        root.icon-name == "pause" ? "M6 19h4V5H6v14zm8-14v14h4V5h-4z" :
         root.icon-name == "stop" ? "M6 6h12v12H6z" :
         root.icon-name == "chevron-down" ? "M7.41 8.59L12 13.17l4.59-4.58L18 10l-6 6-6-6 1.41-1.41z" :
         root.icon-name == "folder-open" ? "M20 6h-8l-2-2H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2zm0 12H4V8h16v10z" :
         root.icon-name == "check-double" ? "M18 7l-1.41-1.41-6.34 6.34 1.41 1.41L18 7zm4.24-1.41L11.66 16.17 7.48 12l-1.41 1.41L11.66 19l12-12-1.42-1.41zM.41 13.41L6 19l1.41-1.41L1.83 12 .41 13.41z" :
         root.icon-name == "audio" ? "M12 3v10.55c-.59-.34-1.27-.55-2-.55-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4V7h4V3h-6z" :
+        root.icon-name == "wifi" ? "M1 9l2 2c4.97-4.97 13.03-4.97 18 0l2-2C16.93 2.93 7.08 2.93 1 9zm8 8l3 3 3-3c-1.65-1.66-4.34-1.66-6 0zm-4-4l2 2c2.76-2.76 7.24-2.76 10 0l2-2C15.14 9.14 8.87 9.14 5 13z" :
+        root.icon-name == "palette" ? "M12 3c-4.97 0-9 4.03-9 9 0 4.97 4.03 9 9 9 .83 0 1.5-.67 1.5-1.5 0-.39-.15-.74-.39-1.01-.23-.26-.38-.61-.38-.99 0-.83.67-1.5 1.5-1.5H16c2.76 0 5-2.24 5-5 0-4.42-4.03-8-9-8zm-5.5 9c-.83 0-1.5-.67-1.5-1.5S5.67 9 6.5 9 8 9.67 8 10.5 7.33 12 6.5 12zm3-4C8.67 8 8 7.33 8 6.5S8.67 5 9.5 5s1.5.67 1.5 1.5S10.33 8 9.5 8zm5 0c-.83 0-1.5-.67-1.5-1.5S13.67 5 14.5 5s1.5.67 1.5 1.5S15.33 8 14.5 8zm3 4c-.83 0-1.5-.67-1.5-1.5S16.67 9 17.5 9s1.5.67 1.5 1.5-.67 1.5-1.5 1.5z" :
+        root.icon-name == "sliders" ? "M3 17v2h6v-2H3zM3 5v2h10V5H3zm10 16v-2h8v-2h-8v-2h-2v6h2zM7 9v2H3v2h4v2h2V9H7zm14 4v-2H11v2h10zm-6-4h2V7h4V5h-4V3h-2v6z" :
+        root.icon-name == "sparkles" ? "M19 9l1.25-2.75L23 5l-2.75-1.25L19 1l-1.25 2.75L15 5l2.75 1.25L19 9zm-7.5.5L9 4 6.5 9.5 1 12l5.5 2.5L9 20l2.5-5.5L17 12l-5.5-2.5zM19 15l-1.25 2.75L15 19l2.75 1.25L19 23l1.25-2.75L23 19l-2.75-1.25L19 15z" :
         "M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-6h2v6zm0-8h-2V7h2v2z";
 }
 
@@ -301,31 +380,43 @@ export component IconButton inherits Rectangle {
     in property <length> icon-size: 18px;
     callback clicked();
 
-    width: 34px;
-    height: 34px;
+    width: Theme.ctrl-md;
+    height: Theme.ctrl-md;
     border-radius: Theme.radius-md;
     background: !root.enabled ? transparent :
         root.primary ? Theme.accent :
-        touch.pressed ? (root.danger ? Theme.danger-bg : Theme.bg-selected) :
+        touch.pressed ? (root.danger ? Theme.danger-bg : Theme.surface-pressed) :
         touch.has-hover ? (root.danger ? Theme.danger-bg : Theme.bg-hover) :
         root.active ? Theme.bg-selected : transparent;
-    border-width: (root.active && !root.primary) || (touch.has-hover && root.enabled && !root.primary) ? 1px : 0px;
-    border-color: touch.has-hover && root.danger ? Theme.danger-fg :
-        touch.has-hover ? Theme.accent : Theme.border-strong;
-    opacity: root.enabled ? 1.0 : 0.4;
+    border-width: (key-focus.has-focus && root.enabled) || (root.active && !root.primary) || (touch.has-hover && root.enabled && !root.primary) ? 1px : 0px;
+    border-color: key-focus.has-focus ? Theme.focus-ring :
+        touch.has-hover && root.danger ? Theme.danger-fg :
+        touch.has-hover || root.active ? Theme.border-strong : Theme.border-subtle;
+    opacity: root.enabled ? 1.0 : 0.42;
 
-    animate background, border-color { duration: 120ms; easing: ease-out; }
+    animate background, border-color, opacity { duration: Theme.dur-fast; easing: ease-out; }
+
+    key-focus := FocusScope {
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") {
+                root.clicked();
+                return EventResult.accept;
+            }
+            return EventResult.reject;
+        }
+    }
 
     FluentIcon {
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
-        width: root.icon-size + (touch.has-hover && root.enabled ? 1.5px : 0px);
-        height: root.icon-size + (touch.has-hover && root.enabled ? 1.5px : 0px);
+        width: root.icon-size + (touch.has-hover && root.enabled ? 1px : 0px);
+        height: root.icon-size + (touch.has-hover && root.enabled ? 1px : 0px);
         icon-name: root.icon-name;
         icon-color: root.primary ? Theme.accent-fg :
             (touch.has-hover && root.danger) ? Theme.danger-fg :
-            (root.active || (touch.has-hover && root.enabled)) ? Theme.accent : Theme.text-primary;
-        animate width, height { duration: 120ms; easing: ease-out; }
+            (root.active || (touch.has-hover && root.enabled)) ? Theme.accent-ink : Theme.text-primary;
+        animate width, height { duration: Theme.dur-fast; easing: ease-out; }
     }
 
     if root.badge-text != "": Rectangle {
@@ -338,7 +429,7 @@ export component IconButton inherits Rectangle {
         Text {
             text: root.badge-text;
             color: Theme.accent-fg;
-            font-size: 9px;
+            font-size: Theme.type-micro - 1px;
             font-weight: 700;
             horizontal-alignment: center;
             vertical-alignment: center;
@@ -365,4 +456,33 @@ export component IconButton inherits Rectangle {
             }
         }
     }
+}
+
+export component SectionHeader inherits HorizontalLayout {
+    in property <string> title: "";
+    min-width: 0px;
+    padding-left: Theme.space-1;
+    padding-right: Theme.space-1;
+    Text {
+        text: root.title;
+        color: Theme.text-muted;
+        font-size: Theme.type-section;
+        font-weight: 700;
+        letter-spacing: 0.7px;
+        overflow: elide;
+        horizontal-stretch: 1;
+        min-width: 0px;
+        vertical-alignment: center;
+    }
+}
+
+export component SurfaceCard inherits Rectangle {
+    in property <brush> card-bg: Theme.surface-med;
+    in property <brush> card-border: Theme.border-subtle;
+    in property <length> card-radius: Theme.radius-lg;
+
+    border-radius: root.card-radius;
+    background: root.card-bg;
+    border-width: 1px;
+    border-color: root.card-border;
 }

@@ -8,18 +8,20 @@ export component UserListItem inherits Rectangle {
     callback double-clicked();
     callback context-requested(string, string);
 
-    height: 52px;
+    height: 54px;
     min-width: 0px;
     clip: true;
     border-radius: Theme.radius-md;
-    background: root.is-dm-active ? Theme.own-bubble-bg :
+    background: root.is-dm-active ? Theme.private-tint :
         root.is-selected ? Theme.bg-selected :
+        row-touch.pressed ? Theme.surface-pressed :
         row-touch.has-hover ? Theme.bg-hover : transparent;
     border-width: (root.is-selected || root.is-dm-active || row-touch.has-hover) ? 1px : 0px;
-    border-color: root.is-dm-active ? Theme.accent :
+    border-color: root.is-dm-active ? Theme.private-accent :
+        root.is-selected ? Theme.accent-ink :
         row-touch.has-hover ? Theme.border-strong : Theme.border-subtle;
 
-    animate background, border-color { duration: 110ms; }
+    animate background, border-color { duration: Theme.dur-fast; easing: ease-out; }
 
     row-touch := TouchArea {
         mouse-cursor: pointer;
@@ -32,29 +34,39 @@ export component UserListItem inherits Rectangle {
         }
     }
 
+    // Indicador lateral Expressive cuando la conversación 1:1 está activa o seleccionada
+    if root.is-dm-active || root.is-selected: Rectangle {
+        x: 2px;
+        y: (parent.height - self.height) / 2;
+        width: 3px;
+        height: 22px;
+        border-radius: 1.5px;
+        background: root.is-dm-active ? Theme.private-accent : Theme.accent-ink;
+    }
+
     HorizontalLayout {
         min-width: 0px;
-        padding-left: 8px;
-        padding-right: 6px;
+        padding-left: Theme.space-2 + 2px;
+        padding-right: Theme.space-2 - 2px;
         padding-top: 6px;
         padding-bottom: 6px;
-        spacing: 8px;
+        spacing: Theme.space-2;
 
-        // Avatar circular + punto de estado
+        // Avatar circular + punto de presencia con aro del fondo
         VerticalLayout {
             alignment: center;
             Rectangle {
-                width: 34px;
-                height: 34px;
+                width: 36px;
+                height: 36px;
 
                 Rectangle {
-                    width: 34px;
-                    height: 34px;
-                    border-radius: 17px;
+                    width: 36px;
+                    height: 36px;
+                    border-radius: 18px;
                     clip: true;
-                    background: root.is-dm-active ? Theme.accent : Theme.bg-surface;
+                    background: root.is-dm-active ? Theme.private-accent : Theme.surface-med;
                     border-width: 1px;
-                    border-color: Theme.border-strong;
+                    border-color: root.is-dm-active ? Theme.private-accent : Theme.border-strong;
 
                     if root.peer.has-avatar: Image {
                         source: root.peer.avatar;
@@ -73,10 +85,9 @@ export component UserListItem inherits Rectangle {
                     }
                 }
 
-                // Indicador visual de estado (Verde/Amarillo/Rojo/Gris)
                 Rectangle {
-                    x: 23px;
-                    y: 23px;
+                    x: 25px;
+                    y: 25px;
                     width: 11px;
                     height: 11px;
                     border-radius: 5.5px;
@@ -91,7 +102,7 @@ export component UserListItem inherits Rectangle {
             }
         }
 
-        // Nombre + subestado
+        // Nombre, insignia TOFU y subestado
         VerticalLayout {
             horizontal-stretch: 1;
             min-width: 0px;
@@ -100,12 +111,12 @@ export component UserListItem inherits Rectangle {
 
             HorizontalLayout {
                 min-width: 0px;
-                spacing: 4px;
+                spacing: Theme.space-1;
                 Text {
                     text: root.peer.nickname;
                     color: Theme.text-primary;
-                    font-size: 13px;
-                    font-weight: 600;
+                    font-size: Theme.type-body;
+                    font-weight: (root.is-selected || root.is-dm-active) ? 700 : 600;
                     overflow: elide;
                     horizontal-stretch: 1;
                     min-width: 0px;
@@ -117,33 +128,34 @@ export component UserListItem inherits Rectangle {
                         width: 13px;
                         height: 13px;
                         icon-name: "shield";
-                        icon-color: Theme.status-online;
+                        icon-color: Theme.success-fg;
                     }
                 }
             }
 
             Text {
                 text: root.peer.status-message != "" ? root.peer.status-message : root.peer.status;
-                color: Theme.text-secondary;
-                font-size: 11px;
+                color: root.is-dm-active ? Theme.private-accent : Theme.text-secondary;
+                font-size: Theme.type-caption;
                 overflow: elide;
                 min-width: 0px;
             }
         }
 
-        // Botón contextual al pasar el cursor o seleccionar
+        // Botón contextual discreto revelado al hacer hover o seleccionar
         VerticalLayout {
             alignment: center;
             menu-btn := Rectangle {
-                width: 26px;
-                height: 26px;
+                width: Theme.ctrl-sm;
+                height: Theme.ctrl-sm;
                 border-radius: Theme.radius-sm;
-                opacity: (row-touch.has-hover || root.is-selected || menu-touch.has-hover) ? 1.0 : 0.35;
-                background: menu-touch.has-hover ? Theme.bg-surface : transparent;
+                opacity: (row-touch.has-hover || root.is-selected || root.is-dm-active || menu-touch.has-hover) ? 1.0 : 0.32;
+                background: menu-touch.pressed ? Theme.surface-pressed :
+                    menu-touch.has-hover ? Theme.surface-med : transparent;
                 border-width: menu-touch.has-hover ? 1px : 0px;
-                border-color: Theme.accent;
+                border-color: Theme.border-strong;
 
-                animate background, opacity { duration: 100ms; }
+                animate background, opacity, border-color { duration: Theme.dur-fast; easing: ease-out; }
 
                 FluentIcon {
                     x: (parent.width - self.width) / 2;
@@ -151,7 +163,7 @@ export component UserListItem inherits Rectangle {
                     width: 15px;
                     height: 15px;
                     icon-name: "dots";
-                    icon-color: menu-touch.has-hover ? Theme.accent : Theme.text-secondary;
+                    icon-color: menu-touch.has-hover ? Theme.accent-ink : Theme.text-secondary;
                 }
 
                 menu-touch := TouchArea {
