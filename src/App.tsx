@@ -2,12 +2,17 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Ban,
+  BarChart2,
   Bell,
   Camera,
   Check,
   CheckCheck,
   ChevronDown,
+  Clipboard,
+  Clock,
+  Code2,
   Copy,
+  Download,
   FileText,
   Folder,
   FolderOpen,
@@ -29,10 +34,16 @@ import {
   PanelRight,
   Paperclip,
   Pencil,
+  Phone,
+  PhoneCall,
+  PhoneOff,
+  Pin,
   Play,
   Plus,
+  Radio,
   RefreshCw,
   Reply,
+  Search,
   Send,
   Settings,
   ShieldAlert,
@@ -42,9 +53,12 @@ import {
   Sun,
   Moon,
   Trash2,
+  Upload,
   User,
   Volume2,
+  VolumeX,
   Wifi,
+  WifiOff,
   X,
   ArrowLeftRight,
 } from 'lucide-react';
@@ -59,6 +73,14 @@ interface PeerItem {
   status: PresenceStatus;
   statusMessage: string;
   avatarUrl?: string;
+}
+
+interface PollData {
+  id: string;
+  question: string;
+  options: string[];
+  votes: Record<string, number[]>;
+  allowMultiple: boolean;
 }
 
 interface ChatMessageItem {
@@ -85,6 +107,20 @@ interface ChatMessageItem {
   isSystem: boolean;
   isOwn: boolean;
   isEdited?: boolean;
+  isPinned?: boolean;
+  deliveryStatus?: 0 | 1 | 2; // 0 = en cola offline, 1 = enviado, 2 = entregado (ACK)
+  reactions?: Record<string, string[]>;
+  poll?: PollData;
+}
+
+interface DropzoneItem {
+  itemId: string;
+  ownerId: string;
+  ownerNick: string;
+  title: string;
+  sizeText: string;
+  shaHint: string;
+  isOwn: boolean;
 }
 
 interface TransferItem {
@@ -118,6 +154,7 @@ interface SettingsState {
   closeToTray: boolean;
   checkFirewall: boolean;
   globalHotkey: string;
+  pttHotkey: string;
   quicPort: string;
   discoveryPort: string;
   enableMdns: boolean;
@@ -129,6 +166,11 @@ interface SettingsState {
   peerTimeoutSecs: string;
   enableToast: boolean;
   respectDnd: boolean;
+  dndScheduleEnabled: boolean;
+  dndStartHour: string;
+  dndEndHour: string;
+  dndAutoFullscreen: boolean;
+  dndAllowTrustedUrgent: boolean;
   allowMassPopups: boolean;
   muteAll: boolean;
   nudgeCooldownSecs: string;
@@ -156,6 +198,9 @@ interface SettingsState {
   autoAcceptMaxMb: string;
   bwLimitKbps: string;
   conflictPolicyIndex: number;
+  enableSharedDropzone: boolean;
+  enableSharedClipboard: boolean;
+  dropzoneMaxMb: string;
   themeIndex: number; // 0 = Sistema, 1 = Claro, 2 = Oscuro
   fontSize: string;
   showTimestamps: boolean;
@@ -219,9 +264,11 @@ const INITIAL_MESSAGES: ChatMessageItem[] = [
     senderId: '9f4a21c8e301',
     sender: 'William',
     timestamp: '17:51:04',
-    text: 'Hola! Ya quedó listo el canal general P2P sin servidores centrales.',
+    text: 'Hola! Ya quedó listo el canal general P2P **sin servidores centrales**. Usa `Ctrl+K` para buscar en todo el historial.',
     isSystem: false,
     isOwn: false,
+    isPinned: true,
+    reactions: { '👍': ['Nodo2', 'Sofía_Diseño'], '🚀': ['Carlos_Dev'] },
   },
   {
     msgId: 2,
@@ -230,10 +277,32 @@ const INITIAL_MESSAGES: ChatMessageItem[] = [
     timestamp: '17:52:55',
     replySender: 'William',
     replyText: 'Hola! Ya quedó listo el canal general P2P sin servidores centrales.',
-    text: 'Perfecto, recibiendo mensajes y transferencias por QUIC sin cortes.',
+    text: 'Perfecto, recibiendo mensajes y transferencias por QUIC sin cortes:\n```rust\nlet tx = endpoint.connect(addr, "laneco.local").await?;\n```\nRevisa [la guía local](https://laneco.local/docs).',
     linkUrl: 'https://laneco.local/docs',
     isSystem: false,
     isOwn: true,
+    deliveryStatus: 2,
+  },
+  {
+    msgId: 5,
+    channel: '#Main',
+    senderId: '3c8b77d019ab',
+    sender: 'Sofía_Diseño',
+    timestamp: '17:53:10',
+    text: '',
+    isSystem: false,
+    isOwn: false,
+    poll: {
+      id: 'poll-demo-1',
+      question: '¿Probamos llamada P2P con Push-to-Talk después de compilar?',
+      options: ['Sí, ahora mismo', 'En 15 minutos', 'Solo chat de texto'],
+      votes: {
+        William: [0],
+        Sofía_Diseño: [0],
+        Carlos_Dev: [1],
+      },
+      allowMultiple: false,
+    },
   },
   {
     msgId: 0,
@@ -262,8 +331,32 @@ const INITIAL_MESSAGES: ChatMessageItem[] = [
     text: 'Ahora las burbujas, el área de escritura y las pestañas de configuración se adaptan al tamaño de la ventana.',
     isSystem: false,
     isOwn: true,
+    deliveryStatus: 2,
   },
 ];
+
+const INITIAL_DROPZONE: DropzoneItem[] = [
+  {
+    itemId: 'dz-1',
+    ownerId: '9f4a21c8e301',
+    ownerNick: 'William',
+    title: 'Manual_Despliegue_LAN_v2.pdf',
+    sizeText: '3.8 MB',
+    shaHint: 'b8a1f4...91e0',
+    isOwn: false,
+  },
+  {
+    itemId: 'dz-2',
+    ownerId: 'local',
+    ownerNick: 'Nodo2',
+    title: 'Plantilla_Config_ZeroTier.json',
+    sizeText: '18 KB',
+    shaHint: '4c29d0...7a11',
+    isOwn: true,
+  },
+];
+
+const QUICK_REACTIONS = ['👍', '❤️', '😂', '🎉', '🔥', '👀'];
 
 const INITIAL_TRANSFERS: TransferItem[] = [
   {
@@ -423,6 +516,7 @@ export default function App() {
       closeToTray: true,
       checkFirewall: true,
       globalHotkey: 'Ctrl+Alt+L',
+      pttHotkey: 'F9',
       quicPort: '45556',
       discoveryPort: '45554',
       enableMdns: true,
@@ -434,6 +528,11 @@ export default function App() {
       peerTimeoutSecs: '45',
       enableToast: true,
       respectDnd: true,
+      dndScheduleEnabled: false,
+      dndStartHour: '22:00',
+      dndEndHour: '08:00',
+      dndAutoFullscreen: true,
+      dndAllowTrustedUrgent: true,
       allowMassPopups: true,
       muteAll: false,
       nudgeCooldownSecs: '15',
@@ -461,6 +560,9 @@ export default function App() {
       autoAcceptMaxMb: '25',
       bwLimitKbps: '',
       conflictPolicyIndex: 0,
+      enableSharedDropzone: true,
+      enableSharedClipboard: true,
+      dropzoneMaxMb: '250',
       themeIndex: 2, // Oscuro por defecto para coincidir con Windows Dark
       fontSize: '14',
       showTimestamps: true,
@@ -506,9 +608,37 @@ export default function App() {
 
   const [messages, setMessages] = useState<ChatMessageItem[]>(INITIAL_MESSAGES);
   const [transfers, setTransfers] = useState<TransferItem[]>(INITIAL_TRANSFERS);
+  const [dropzoneItems, setDropzoneItems] = useState<DropzoneItem[]>(INITIAL_DROPZONE);
+  const [sharedClipboard, setSharedClipboard] = useState<{ text: string; sender: string } | null>({
+    text: 'quic://192.168.1.42:45555 · Token reunión LAN #Main',
+    sender: 'William',
+  });
   const [userHidDetails, setUserHidDetails] = useState(false);
   const [detailsForcedOpen, setDetailsForcedOpen] = useState(false);
-  const [detailsTab, setDetailsTab] = useState<0 | 1>(0);
+  const [detailsTab, setDetailsTab] = useState<0 | 1 | 2>(0);
+
+  const [showGlobalSearch, setShowGlobalSearch] = useState(false);
+  const [globalSearchQuery, setGlobalSearchQuery] = useState('');
+  const [showInChatSearch, setShowInChatSearch] = useState(false);
+  const [inChatSearchQuery, setInChatSearchQuery] = useState('');
+  const [showPollComposer, setShowPollComposer] = useState(false);
+  const [pollQuestionDraft, setPollQuestionDraft] = useState('');
+  const [pollOpt1Draft, setPollOpt1Draft] = useState('');
+  const [pollOpt2Draft, setPollOpt2Draft] = useState('');
+  const [pollOpt3Draft, setPollOpt3Draft] = useState('');
+  const [pollAllowMultiDraft, setPollAllowMultiDraft] = useState(false);
+
+  const [dndManualOverride, setDndManualOverride] = useState(false);
+  const [offlinePeerIds, setOfflinePeerIds] = useState<string[]>([]);
+  const [voiceCallState, setVoiceCallState] = useState<0 | 1 | 2 | 3>(0); // 0=Idle, 1=RingingOut, 2=RingingIn, 3=Active
+  const [voiceCallPeerId, setVoiceCallPeerId] = useState('');
+  const [voiceCallPeerNick, setVoiceCallPeerNick] = useState('');
+  const [voiceCallSeconds, setVoiceCallSeconds] = useState(0);
+  const [voiceCallMuted, setVoiceCallMuted] = useState(false);
+  const [voiceCallPttMode, setVoiceCallPttMode] = useState(false);
+  const [voiceCallPttHeld, setVoiceCallPttHeld] = useState(false);
+  const [voicePeerSpeaking, setVoicePeerSpeaking] = useState(false);
+  const [copiedCodeKey, setCopiedCodeKey] = useState('');
 
   const [showFirewallBanner, setShowFirewallBanner] = useState(false);
   const [massBanner, setMassBanner] = useState('');
@@ -703,11 +833,64 @@ export default function App() {
   );
 
   const visibleMessages = useMemo(() => {
-    if (privateTargetId) {
-      return messages.filter((m) => m.privatePeerId === privateTargetId);
-    }
-    return messages.filter((m) => !m.privatePeerId && m.channel === activeChannel);
+    const scoped = privateTargetId
+      ? messages.filter((m) => m.privatePeerId === privateTargetId)
+      : messages.filter((m) => !m.privatePeerId && m.channel === activeChannel);
+    const q = inChatSearchQuery.trim().toLowerCase();
+    if (!q) return scoped;
+    return scoped.filter(
+      (m) =>
+        m.text.toLowerCase().includes(q) ||
+        m.sender.toLowerCase().includes(q) ||
+        (m.fileTitle || '').toLowerCase().includes(q) ||
+        (m.folderTitle || '').toLowerCase().includes(q) ||
+        (m.poll?.question || '').toLowerCase().includes(q),
+    );
+  }, [messages, activeChannel, privateTargetId, inChatSearchQuery]);
+
+  const pinnedInScope = useMemo(() => {
+    const scoped = privateTargetId
+      ? messages.filter((m) => m.privatePeerId === privateTargetId)
+      : messages.filter((m) => !m.privatePeerId && m.channel === activeChannel);
+    return scoped.filter((m) => m.isPinned);
   }, [messages, activeChannel, privateTargetId]);
+
+  const queuedOutboxCount = useMemo(
+    () => messages.filter((m) => m.isOwn && m.deliveryStatus === 0).length,
+    [messages],
+  );
+
+  const globalSearchResults = useMemo(() => {
+    const q = globalSearchQuery.trim().toLowerCase();
+    const list = messages.filter((m) => !m.isSystem);
+    if (!q) return list.slice(-14).reverse();
+    return list
+      .filter(
+        (m) =>
+          m.text.toLowerCase().includes(q) ||
+          m.sender.toLowerCase().includes(q) ||
+          (m.fileTitle || '').toLowerCase().includes(q) ||
+          (m.folderTitle || '').toLowerCase().includes(q) ||
+          (m.poll?.question || '').toLowerCase().includes(q),
+      )
+      .slice(-24)
+      .reverse();
+  }, [messages, globalSearchQuery]);
+
+  const isDndActive = useMemo(() => {
+    if (statusIndex === 2 || dndManualOverride) return true;
+    if (!settings.dndScheduleEnabled) return false;
+    const parseMins = (hhmm: string, fallback: number) => {
+      const m = /^(\d{1,2}):(\d{2})$/.exec(hhmm.trim());
+      if (!m) return fallback;
+      return Number(m[1]) * 60 + Number(m[2]);
+    };
+    const now = new Date();
+    const cur = now.getHours() * 60 + now.getMinutes();
+    const start = parseMins(settings.dndStartHour, 22 * 60);
+    const end = parseMins(settings.dndEndHour, 8 * 60);
+    return start <= end ? cur >= start && cur < end : cur >= start || cur < end;
+  }, [statusIndex, dndManualOverride, settings.dndScheduleEnabled, settings.dndStartHour, settings.dndEndHour]);
 
   const selectedPeer = useMemo(
     () => peers.find((p) => p.peerId === selectedPeerId) ?? null,
@@ -718,6 +901,68 @@ export default function App() {
     setShowScrollToBottom(false);
     chatBottomRef.current?.scrollIntoView({ behavior: reducedMotion ? 'auto' : 'smooth' });
   }, [visibleMessages.length, activeChannel, privateTargetId, reducedMotion]);
+
+  // Atajos de teclado globales (Ctrl+K, Ctrl+F, Escape, Push-to-Talk)
+  useEffect(() => {
+    const pttKey = (settings.pttHotkey || 'F9').trim().toUpperCase();
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setShowGlobalSearch((v) => !v);
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        setShowInChatSearch((v) => !v);
+        return;
+      }
+      if (e.key === 'Escape') {
+        setShowGlobalSearch(false);
+        setContextMessage(null);
+        setContextPeer(null);
+        setContextTransfer(null);
+        setForwardMsg(null);
+        return;
+      }
+      if (voiceCallState === 3 && voiceCallPttMode && e.key.toUpperCase() === pttKey) {
+        setVoiceCallPttHeld(true);
+      }
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (voiceCallState === 3 && voiceCallPttMode && e.key.toUpperCase() === pttKey) {
+        setVoiceCallPttHeld(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+    };
+  }, [settings.pttHotkey, voiceCallState, voiceCallPttMode]);
+
+  // Temporizador y simulación realista de llamada P2P
+  useEffect(() => {
+    if (voiceCallState === 0) {
+      setVoiceCallSeconds(0);
+      setVoicePeerSpeaking(false);
+      return;
+    }
+    if (voiceCallState === 1) {
+      const t = window.setTimeout(() => {
+        setVoiceCallState(3);
+        showNotice(`Llamada P2P conectada con ${voiceCallPeerNick}.`);
+      }, 1500);
+      return () => window.clearTimeout(t);
+    }
+    if (voiceCallState === 3) {
+      const interval = window.setInterval(() => {
+        setVoiceCallSeconds((s) => s + 1);
+        setVoicePeerSpeaking((prev) => (Math.random() > 0.55 ? !prev : prev));
+      }, 1000);
+      return () => window.clearInterval(interval);
+    }
+  }, [voiceCallState, voiceCallPeerNick]);
 
   useEffect(() => {
     return () => {
@@ -826,14 +1071,23 @@ export default function App() {
       fileTitle?: string;
       fileMeta?: string;
       savedPath?: string;
+      deliveryStatus?: 0 | 1 | 2;
+      poll?: PollData;
     },
   ) => {
+    const own = opts?.isOwn ?? !opts?.isSystem;
+    const msgId = opts?.isSystem ? 0 : Date.now() + Math.floor(Math.random() * 1000);
+    const targetPeer = opts?.privatePeerId ?? (privateTargetId || undefined);
+    const initialStatus: 0 | 1 | 2 | undefined = own
+      ? opts?.deliveryStatus ?? (targetPeer && offlinePeerIds.includes(targetPeer) ? 0 : 1)
+      : undefined;
+
     setMessages((prev) => [
       ...prev,
       {
-        msgId: opts?.isSystem ? 0 : Date.now() + Math.floor(Math.random() * 1000),
+        msgId,
         channel: opts?.channel ?? activeChannel,
-        privatePeerId: opts?.privatePeerId ?? (privateTargetId || undefined),
+        privatePeerId: targetPeer,
         senderId: opts?.senderId,
         sender: opts?.sender ?? (opts?.isSystem ? 'Sistema' : settings.nickname),
         timestamp: activeSettings.showTimestamps ? nowTime() : '',
@@ -851,9 +1105,19 @@ export default function App() {
         fileMeta: opts?.fileMeta,
         savedPath: opts?.savedPath,
         isSystem: Boolean(opts?.isSystem),
-        isOwn: opts?.isOwn ?? !opts?.isSystem,
+        isOwn: own,
+        deliveryStatus: initialStatus,
+        poll: opts?.poll,
       },
     ]);
+
+    if (own && initialStatus === 1 && msgId > 0) {
+      window.setTimeout(() => {
+        setMessages((prev) =>
+          prev.map((m) => (m.msgId === msgId && m.deliveryStatus === 1 ? { ...m, deliveryStatus: 2 } : m)),
+        );
+      }, 360);
+    }
   };
 
   const persistStatus = (nextIdx: number, nextMsg: string, announce = false) => {
@@ -950,7 +1214,7 @@ export default function App() {
       }
       if (cmd === '/help') {
         pushMessage(
-          'Comandos disponibles:\n/me <acción> · /msg <par> <texto> · /join <#canal> [clave] · /leave [#canal]\n/nick <nombre> · /topic <tema> · /mass <aviso> · /nudge · /whois <par> · /clear',
+          'Comandos disponibles:\n/me <acción> · /msg <par> <texto> · /join <#canal> [clave] · /leave [#canal]\n/poll Pregunta | Opción 1 | Opción 2 · /call <par> · /dnd [on|off] · /search <texto>\n/clip · /nick <nombre> · /mass <aviso> · /nudge · /clear',
           { isSystem: true },
         );
         return;
@@ -982,6 +1246,43 @@ export default function App() {
         pushMessage(`Aviso masivo enviado: ${rest}`, { isSystem: true });
         return;
       }
+      if (cmd === '/dnd') {
+        const arg = rest.trim().toLowerCase();
+        const next = arg === 'on' ? true : arg === 'off' ? false : !dndManualOverride;
+        setDndManualOverride(next);
+        showNotice(next ? 'Modo No Molestar activado.' : 'Modo No Molestar desactivado.');
+        return;
+      }
+      if (cmd === '/search') {
+        setGlobalSearchQuery(rest);
+        setShowGlobalSearch(true);
+        return;
+      }
+      if (cmd === '/clip') {
+        handleShareClipboard();
+        return;
+      }
+      if (cmd === '/call') {
+        const target =
+          peers.find((p) => p.nickname.toLowerCase() === rest.trim().toLowerCase()) ||
+          peers.find((p) => p.peerId === (privateTargetId || selectedPeerId)) ||
+          peers[0];
+        if (target) {
+          startVoiceCall(target.peerId, target.nickname);
+        } else {
+          showNotice('No hay ningún contacto disponible para llamar.');
+        }
+        return;
+      }
+      if (cmd === '/poll' && rest) {
+        const parts = rest.split('|').map((s) => s.trim()).filter(Boolean);
+        if (parts.length >= 3) {
+          handleCreatePoll(parts[0], parts[1], parts[2], parts[3] || '', false);
+        } else {
+          showNotice('Uso: /poll Pregunta | Opción 1 | Opción 2 [| Opción 3]');
+        }
+        return;
+      }
     }
 
     pushMessage(trimmed, {
@@ -991,10 +1292,346 @@ export default function App() {
     });
     setReplyTo(null);
 
+    if (privateTargetId && offlinePeerIds.includes(privateTargetId)) {
+      showNotice('Contacto desconectado: mensaje guardado en cola de envío diferido.');
+      return;
+    }
+
     if (!privateTargetId && peers.length > 0 && settings.sendTyping) {
       setTypingHint(`${peers[0].nickname} está escribiendo...`);
       window.setTimeout(() => setTypingHint(''), 1400);
     }
+  };
+
+  const handleToggleReaction = (msgId: number, emoji: string) => {
+    setMessages((prev) =>
+      prev.map((m) => {
+        if (m.msgId !== msgId) return m;
+        const current = m.reactions ? { ...m.reactions } : {};
+        const users = current[emoji] ? [...current[emoji]] : [];
+        const idx = users.indexOf(settings.nickname);
+        if (idx >= 0) {
+          users.splice(idx, 1);
+        } else {
+          users.push(settings.nickname);
+        }
+        if (users.length === 0) {
+          delete current[emoji];
+        } else {
+          current[emoji] = users;
+        }
+        return { ...m, reactions: current };
+      }),
+    );
+  };
+
+  const handleTogglePin = (msgId: number) => {
+    setMessages((prev) =>
+      prev.map((m) => (m.msgId === msgId ? { ...m, isPinned: !m.isPinned } : m)),
+    );
+  };
+
+  const handleCreatePoll = (
+    question: string,
+    opt1: string,
+    opt2: string,
+    opt3: string,
+    allowMultiple: boolean,
+  ) => {
+    const options = [opt1, opt2, opt3].map((o) => o.trim()).filter(Boolean);
+    if (!question.trim() || options.length < 2) return;
+    pushMessage('', {
+      isOwn: true,
+      poll: {
+        id: `poll-${Date.now()}`,
+        question: question.trim(),
+        options,
+        votes: {},
+        allowMultiple,
+      },
+    });
+  };
+
+  const handleVotePoll = (msgId: number, optionIdx: number) => {
+    setMessages((prev) =>
+      prev.map((m) => {
+        if (m.msgId !== msgId || !m.poll) return m;
+        const votes = { ...m.poll.votes };
+        const mine = votes[settings.nickname] ? [...votes[settings.nickname]] : [];
+        if (m.poll.allowMultiple) {
+          const pos = mine.indexOf(optionIdx);
+          if (pos >= 0) mine.splice(pos, 1);
+          else mine.push(optionIdx);
+          votes[settings.nickname] = mine;
+        } else {
+          votes[settings.nickname] = mine.includes(optionIdx) ? [] : [optionIdx];
+        }
+        return { ...m, poll: { ...m.poll, votes } };
+      }),
+    );
+  };
+
+  const startVoiceCall = (peerId: string, peerNick: string) => {
+    if (voiceCallState !== 0) {
+      showNotice('Ya hay una llamada de voz activa o en curso.');
+      return;
+    }
+    setVoiceCallPeerId(peerId);
+    setVoiceCallPeerNick(peerNick);
+    setVoiceCallMuted(false);
+    setVoiceCallPttHeld(false);
+    setVoiceCallSeconds(0);
+    setVoiceCallState(1);
+    showNotice(`Iniciando llamada de voz P2P cifrada con ${peerNick}...`);
+  };
+
+  const hangupVoiceCall = () => {
+    setVoiceCallState(0);
+    setVoiceCallPeerId('');
+    setVoiceCallPeerNick('');
+    setVoiceCallSeconds(0);
+    setVoiceCallPttHeld(false);
+    setVoicePeerSpeaking(false);
+    showNotice('Llamada P2P finalizada.');
+  };
+
+  const toggleSimulatedPeerOffline = (peerId: string) => {
+    const isCurrentlyOffline = offlinePeerIds.includes(peerId);
+    if (isCurrentlyOffline) {
+      setOfflinePeerIds((prev) => prev.filter((id) => id !== peerId));
+      let flushed = 0;
+      setMessages((prev) =>
+        prev.map((m) => {
+          if (m.isOwn && m.privatePeerId === peerId && m.deliveryStatus === 0) {
+            flushed += 1;
+            return { ...m, deliveryStatus: 2 };
+          }
+          return m;
+        }),
+      );
+      showNotice(
+        flushed > 0
+          ? `Par reconectado: ${flushed} mensaje(s) pendiente(s) entregados automáticamente.`
+          : 'Par marcado nuevamente como conectado.',
+      );
+    } else {
+      setOfflinePeerIds((prev) => [...prev, peerId]);
+      showNotice('Par simulado como desconectado: los nuevos DM quedarán en cola offline.');
+    }
+  };
+
+  const handleShareClipboard = async () => {
+    if (!settings.enableSharedClipboard) {
+      showNotice('Activa el portapapeles compartido en Configuración.');
+      return;
+    }
+    let clip = '';
+    try {
+      clip = (await navigator.clipboard?.readText()) || '';
+    } catch {
+      clip = '';
+    }
+    const content = clip.trim() || `Enlace rápido LAN desde ${settings.nickname}: quic://192.168.1.15:${settings.quicPort}`;
+    setSharedClipboard({ text: content, sender: `${settings.nickname} (tú)` });
+    setDetailsTab(2);
+    if (windowSize.width < 960) setDetailsForcedOpen(true);
+    else setUserHidDetails(false);
+    showNotice('Portapapeles compartido con pares verificados TOFU.');
+  };
+
+  const handleAddDropzoneItem = () => {
+    if (!settings.enableSharedDropzone) {
+      showNotice('El buzón compartido está desactivado en Configuración.');
+      return;
+    }
+    const samples = [
+      { title: 'Resumen_Arquitectura_P2P.pdf', sizeText: '4.1 MB' },
+      { title: 'Captura_Diagnostico_QUIC.png', sizeText: '920 KB' },
+      { title: 'Paquete_Assets_v3.zip', sizeText: '18.4 MB' },
+    ];
+    const pick = samples[dropzoneItems.length % samples.length];
+    const id = `dz-${Date.now()}`;
+    setDropzoneItems((prev) => [
+      {
+        itemId: id,
+        ownerId: 'local',
+        ownerNick: settings.nickname,
+        title: pick.title,
+        sizeText: pick.sizeText,
+        shaHint: Math.random().toString(16).slice(2, 8),
+        isOwn: true,
+      },
+      ...prev,
+    ]);
+    showNotice(`"${pick.title}" publicado en el buzón compartido de la LAN.`);
+  };
+
+  const handleCopyCodeBlock = (key: string, code: string) => {
+    navigator.clipboard?.writeText(code).catch(() => {});
+    setCopiedCodeKey(key);
+    showNotice('Bloque de código copiado.');
+    window.setTimeout(() => {
+      setCopiedCodeKey((curr) => (curr === key ? '' : curr));
+    }, 1500);
+  };
+
+  const renderInlineMarkdown = (line: string): React.ReactNode[] => {
+    const tokenRe = /(\*\*[^*]+\*\*|\*[^*]+\*|`[^`]+`|\[[^\]]+\]\(https?:\/\/[^)]+\)|https?:\/\/[^\s]+)/g;
+    const nodes: React.ReactNode[] = [];
+    let lastIndex = 0;
+    let match: RegExpExecArray | null;
+    let k = 0;
+    while ((match = tokenRe.exec(line)) !== null) {
+      if (match.index > lastIndex) {
+        nodes.push(line.slice(lastIndex, match.index));
+      }
+      const tok = match[0];
+      if (tok.startsWith('**') && tok.endsWith('**')) {
+        nodes.push(<strong key={`md-${k++}`}>{tok.slice(2, -2)}</strong>);
+      } else if (tok.startsWith('*') && tok.endsWith('*')) {
+        nodes.push(<em key={`md-${k++}`}>{tok.slice(1, -1)}</em>);
+      } else if (tok.startsWith('`') && tok.endsWith('`')) {
+        nodes.push(
+          <code
+            key={`md-${k++}`}
+            className="px-1.5 py-0.5 rounded font-mono text-[0.88em]"
+            style={{
+              background: isDark ? 'rgba(0,0,0,0.34)' : 'rgba(0,0,0,0.07)',
+              border: `1px solid ${palette.borderSubtle}`,
+            }}
+          >
+            {tok.slice(1, -1)}
+          </code>,
+        );
+      } else if (tok.startsWith('[')) {
+        const lm = /^\[([^\]]+)\]\((https?:\/\/[^)]+)\)$/.exec(tok);
+        if (lm) {
+          nodes.push(
+            <span
+              key={`md-${k++}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                showNotice(`Enlace: ${lm[2]}`);
+              }}
+              className="underline font-semibold cursor-pointer"
+              style={{ color: palette.accent }}
+            >
+              {lm[1]}
+            </span>,
+          );
+        } else {
+          nodes.push(tok);
+        }
+      } else {
+        nodes.push(
+          <span
+            key={`md-${k++}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              showNotice(`Enlace: ${tok}`);
+            }}
+            className="underline cursor-pointer"
+            style={{ color: palette.accent }}
+          >
+            {tok}
+          </span>,
+        );
+      }
+      lastIndex = tokenRe.lastIndex;
+    }
+    if (lastIndex < line.length) {
+      nodes.push(line.slice(lastIndex));
+    }
+    return nodes;
+  };
+
+  const renderMarkdownContent = (msgKey: string, text: string) => {
+    const parts: Array<{ type: 'text' | 'code'; lang?: string; content: string }> = [];
+    const fenceRe = /```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g;
+    let last = 0;
+    let m: RegExpExecArray | null;
+    while ((m = fenceRe.exec(text)) !== null) {
+      if (m.index > last) {
+        parts.push({ type: 'text', content: text.slice(last, m.index).replace(/\n+$/, '') });
+      }
+      parts.push({
+        type: 'code',
+        lang: m[1] || 'código',
+        content: m[2].replace(/\n$/, ''),
+      });
+      last = fenceRe.lastIndex;
+    }
+    if (last < text.length) {
+      parts.push({ type: 'text', content: text.slice(last).replace(/^\n+/, '') });
+    }
+
+    return (
+      <div className="flex flex-col gap-1.5">
+        {parts.map((part, pIdx) => {
+          if (part.type === 'code') {
+            const cKey = `${msgKey}-${pIdx}`;
+            const copied = copiedCodeKey === cKey;
+            return (
+              <div
+                key={cKey}
+                className="rounded-lg overflow-hidden border"
+                style={{
+                  background: isDark ? '#111216' : '#F8FAFC',
+                  borderColor: palette.borderSubtle,
+                }}
+              >
+                <div
+                  className="px-2.5 py-1 flex items-center justify-between gap-2 text-[10px] font-semibold"
+                  style={{
+                    background: isDark ? 'rgba(255,255,255,0.04)' : 'rgba(0,0,0,0.04)',
+                    borderBottom: `1px solid ${palette.borderSubtle}`,
+                    color: palette.textMuted,
+                  }}
+                >
+                  <span className="inline-flex items-center gap-1 uppercase tracking-wider">
+                    <Code2 className="w-3 h-3" style={{ color: palette.accent }} />
+                    {part.lang}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleCopyCodeBlock(cKey, part.content);
+                    }}
+                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded cursor-pointer hover:opacity-80"
+                    style={{ color: copied ? '#22C55E' : palette.accent }}
+                  >
+                    {copied ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                    <span>{copied ? 'Copiado' : 'Copiar'}</span>
+                  </button>
+                </div>
+                <pre
+                  className="p-2.5 text-xs font-mono overflow-x-auto leading-relaxed"
+                  style={{ color: palette.textPrimary }}
+                >
+                  <code>{part.content}</code>
+                </pre>
+              </div>
+            );
+          }
+          if (!part.content) return null;
+          return (
+            <div
+              key={`${msgKey}-t-${pIdx}`}
+              className="whitespace-pre-wrap break-words leading-snug"
+              style={{ fontSize: `${fontPx}px`, color: palette.textPrimary }}
+            >
+              {part.content.split('\n').map((line, lIdx, arr) => (
+                <React.Fragment key={`${msgKey}-l-${pIdx}-${lIdx}`}>
+                  {renderInlineMarkdown(line)}
+                  {lIdx < arr.length - 1 && <br />}
+                </React.Fragment>
+              ))}
+            </div>
+          );
+        })}
+      </div>
+    );
   };
 
   const handleCopyMessage = (msg: ChatMessageItem) => {
@@ -1800,13 +2437,22 @@ export default function App() {
 
               {/* Usuarios en Red */}
               <div className="flex-1 min-h-0 flex flex-col gap-1.5 min-w-0">
-                <div className="flex items-center justify-between px-1">
+                <div className="flex items-center justify-between px-1 gap-1">
                   <span
-                    className="text-[11px] font-bold tracking-wider truncate"
+                    className="text-[11px] font-bold tracking-wider truncate flex-1"
                     style={{ color: palette.textMuted }}
                   >
                     USUARIOS EN RED ({peers.length})
                   </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowGlobalSearch(true)}
+                    {...tipProps('Búsqueda global en historial y archivos (Ctrl+K)')}
+                    className="w-6 h-6 rounded flex items-center justify-center cursor-pointer transition-all duration-150 hover:scale-110 shrink-0"
+                    style={{ color: palette.textPrimary }}
+                  >
+                    <Search className="w-3.5 h-3.5" />
+                  </button>
                   <button
                     type="button"
                     onClick={() => showNotice('Descubrimiento mDNS / Multicast ejecutado.')}
@@ -2056,6 +2702,38 @@ export default function App() {
               })()}
 
               <div className="flex items-center gap-1 shrink-0">
+                {(privateTargetId || selectedPeerId) && voiceCallState === 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const pid = privateTargetId || selectedPeerId;
+                      const p = peers.find((x) => x.peerId === pid);
+                      if (p) startVoiceCall(p.peerId, p.nickname);
+                    }}
+                    {...tipProps('Iniciar llamada de voz P2P / Push-to-Talk')}
+                    className="w-8.5 h-8.5 rounded-md flex items-center justify-center cursor-pointer transition-all duration-150 hover:scale-105"
+                    style={{ color: '#22C55E' }}
+                  >
+                    <Phone className="w-4 h-4" />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowInChatSearch((v) => {
+                      if (v && inChatSearchQuery) setInChatSearchQuery('');
+                      return !v;
+                    });
+                  }}
+                  {...tipProps('Buscar en este chat (Ctrl+F)')}
+                  className="w-8.5 h-8.5 rounded-md flex items-center justify-center cursor-pointer transition-all duration-150 hover:scale-105"
+                  style={{
+                    background: showInChatSearch ? palette.bgSelected : 'transparent',
+                    color: showInChatSearch ? palette.accent : palette.textPrimary,
+                  }}
+                >
+                  <Search className="w-4 h-4" />
+                </button>
                 {!privateTargetId && activeChannel !== '#Main' && (
                   <button
                     type="button"
@@ -2079,11 +2757,18 @@ export default function App() {
                 <button
                   type="button"
                   onClick={triggerNudge}
-                  {...tipProps('Enviar zumbido de atención')}
+                  {...tipProps(
+                    isDndActive
+                      ? 'No Molestar inteligente activo · Clic para zumbido'
+                      : 'Enviar zumbido de atención',
+                  )}
                   className="w-8.5 h-8.5 rounded-md flex items-center justify-center cursor-pointer transition-all duration-150 hover:scale-105"
-                  style={{ color: palette.textPrimary }}
+                  style={{
+                    background: isDndActive ? palette.warningBg : 'transparent',
+                    color: isDndActive ? '#F59E0B' : palette.textPrimary,
+                  }}
                 >
-                  <Bell className="w-4 h-4" />
+                  {isDndActive ? <Moon className="w-4 h-4" /> : <Bell className="w-4 h-4" />}
                 </button>
                 <button
                   type="button"
@@ -2230,6 +2915,315 @@ export default function App() {
             </nav>
 
             {/* Banners Contextuales */}
+            {voiceCallState !== 0 && (
+              <div
+                className="px-4 py-2 flex flex-wrap items-center gap-2 text-xs"
+                style={{
+                  background: voiceCallState === 3 ? 'rgba(34, 197, 94, 0.14)' : palette.infoBg,
+                  borderBottom: `1px solid ${voiceCallState === 3 ? '#22C55E' : palette.accent}`,
+                }}
+              >
+                <PhoneCall
+                  className={`w-4 h-4 shrink-0 ${voicePeerSpeaking ? 'animate-pulse' : ''}`}
+                  style={{ color: voiceCallState === 3 ? '#22C55E' : palette.accent }}
+                />
+                <div className="min-w-0 flex-1 flex items-center gap-2">
+                  <span className="font-bold truncate" style={{ color: palette.textPrimary }}>
+                    {voiceCallPeerNick}
+                  </span>
+                  <span className="tabular-nums font-mono text-[11px]" style={{ color: palette.textSecondary }}>
+                    {voiceCallState === 1
+                      ? 'Llamando por QUIC...'
+                      : voiceCallState === 2
+                        ? 'Llamada entrante'
+                        : `En llamada · ${formatMmSs(voiceCallSeconds)}`}
+                  </span>
+                  {voiceCallState === 3 && voicePeerSpeaking && (
+                    <span className="text-[10px] font-semibold text-emerald-500">Hablando...</span>
+                  )}
+                </div>
+                {voiceCallState === 3 && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => setVoiceCallMuted((m) => !m)}
+                      className="h-7 px-2.5 rounded text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
+                      style={{
+                        background: voiceCallMuted ? palette.dangerBg : palette.bgControl,
+                        color: voiceCallMuted ? palette.dangerFg : palette.textPrimary,
+                        border: `1px solid ${palette.borderSubtle}`,
+                      }}
+                    >
+                      {voiceCallMuted ? <VolumeX className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5" />}
+                      <span>{voiceCallMuted ? 'Silenciado' : 'Micrófono'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setVoiceCallPttMode((m) => !m);
+                        setVoiceCallPttHeld(false);
+                      }}
+                      className="h-7 px-2.5 rounded text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
+                      style={{
+                        background: voiceCallPttMode ? palette.bgSelected : palette.bgControl,
+                        color: voiceCallPttMode ? palette.accent : palette.textPrimary,
+                        border: `1px solid ${voiceCallPttMode ? palette.accent : palette.borderSubtle}`,
+                      }}
+                    >
+                      <Radio className="w-3.5 h-3.5" />
+                      <span>{voiceCallPttMode ? 'PTT Activo' : 'Voz continua'}</span>
+                    </button>
+                    {voiceCallPttMode && (
+                      <button
+                        type="button"
+                        onMouseDown={() => setVoiceCallPttHeld(true)}
+                        onMouseUp={() => setVoiceCallPttHeld(false)}
+                        onMouseLeave={() => setVoiceCallPttHeld(false)}
+                        className="h-7 px-2.5 rounded text-[11px] font-bold cursor-pointer"
+                        style={{
+                          background: voiceCallPttHeld ? '#22C55E' : palette.accentSolid,
+                          color: '#FFFFFF',
+                        }}
+                      >
+                        {voiceCallPttHeld ? 'Transmitiendo...' : `Mantener (${settings.pttHotkey})`}
+                      </button>
+                    )}
+                  </>
+                )}
+                <button
+                  type="button"
+                  onClick={hangupVoiceCall}
+                  className="h-7 px-2.5 rounded text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                  style={{ background: '#DC2626', color: '#FFFFFF' }}
+                >
+                  <PhoneOff className="w-3.5 h-3.5" />
+                  <span>Colgar</span>
+                </button>
+              </div>
+            )}
+
+            {showInChatSearch && (
+              <div
+                className="px-4 py-2 flex items-center gap-2 text-xs"
+                style={{
+                  background: palette.surfaceLow,
+                  borderBottom: `1px solid ${palette.borderSubtle}`,
+                }}
+              >
+                <Search className="w-3.5 h-3.5 shrink-0" style={{ color: palette.accent }} />
+                <input
+                  type="text"
+                  autoFocus
+                  value={inChatSearchQuery}
+                  onChange={(e) => setInChatSearchQuery(e.target.value)}
+                  placeholder="Filtrar mensajes en esta conversación..."
+                  className="flex-1 h-7.5 px-2.5 rounded text-xs outline-none"
+                  style={{
+                    background: palette.bgInput,
+                    color: palette.textPrimary,
+                    border: `1px solid ${palette.borderSubtle}`,
+                  }}
+                />
+                {inChatSearchQuery && (
+                  <span className="text-[11px] tabular-nums shrink-0" style={{ color: palette.textMuted }}>
+                    {visibleMessages.length} coincidencia(s)
+                  </span>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setGlobalSearchQuery(inChatSearchQuery);
+                    setShowGlobalSearch(true);
+                  }}
+                  className="h-7.5 px-2.5 rounded text-[11px] font-semibold cursor-pointer shrink-0"
+                  style={{
+                    background: palette.bgControl,
+                    color: palette.accent,
+                    border: `1px solid ${palette.borderSubtle}`,
+                  }}
+                >
+                  Global (Ctrl+K)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowInChatSearch(false);
+                    setInChatSearchQuery('');
+                  }}
+                  className="p-1 cursor-pointer"
+                  style={{ color: palette.textPrimary }}
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+
+            {pinnedInScope.length > 0 && (
+              <div
+                className="px-4 py-1.5 flex items-center gap-2 text-xs"
+                style={{
+                  background: palette.infoBg,
+                  borderBottom: `1px solid ${palette.borderSubtle}`,
+                }}
+              >
+                <Pin className="w-3.5 h-3.5 shrink-0" style={{ color: palette.accent }} />
+                <span className="font-bold shrink-0" style={{ color: palette.accent }}>
+                  {pinnedInScope.length > 1 ? `Fijado (${pinnedInScope.length}):` : 'Fijado:'}
+                </span>
+                <span className="flex-1 truncate" style={{ color: palette.textPrimary }}>
+                  {pinnedInScope[pinnedInScope.length - 1].text ||
+                    pinnedInScope[pinnedInScope.length - 1].fileTitle ||
+                    'Mensaje fijado'}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => handleTogglePin(pinnedInScope[pinnedInScope.length - 1].msgId)}
+                  {...tipProps('Desfijar mensaje destacado')}
+                  className="p-1 cursor-pointer"
+                  style={{ color: palette.textMuted }}
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+
+            {queuedOutboxCount > 0 && (
+              <div
+                className="px-4 py-1.5 flex items-center gap-2 text-xs"
+                style={{
+                  background: palette.warningBg,
+                  borderBottom: `1px solid ${palette.borderSubtle}`,
+                }}
+              >
+                <Clock className="w-3.5 h-3.5 shrink-0 text-amber-500" />
+                <span className="flex-1 font-medium" style={{ color: palette.textPrimary }}>
+                  {queuedOutboxCount} mensaje(s) privado(s) en cola offline — se entregarán automáticamente al reconectar.
+                </span>
+                {privateTargetId && offlinePeerIds.includes(privateTargetId) && (
+                  <button
+                    type="button"
+                    onClick={() => toggleSimulatedPeerOffline(privateTargetId)}
+                    className="h-6.5 px-2.5 rounded text-[11px] font-semibold cursor-pointer"
+                    style={{ background: palette.accentSolid, color: palette.accentFg }}
+                  >
+                    Reconectar y entregar
+                  </button>
+                )}
+              </div>
+            )}
+
+            {showPollComposer && (
+              <div
+                className="px-4 py-2.5 flex flex-col gap-2"
+                style={{
+                  background: palette.bgSurface,
+                  borderBottom: `1px solid ${palette.borderSubtle}`,
+                }}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-xs font-bold" style={{ color: palette.textPrimary }}>
+                    <BarChart2 className="w-4 h-4" style={{ color: palette.accent }} />
+                    <span>Nueva encuesta en el chat</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowPollComposer(false)}
+                    className="p-1 cursor-pointer"
+                    style={{ color: palette.textPrimary }}
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+                <input
+                  type="text"
+                  value={pollQuestionDraft}
+                  onChange={(e) => setPollQuestionDraft(e.target.value)}
+                  placeholder="Pregunta de la encuesta..."
+                  className="h-8 px-2.5 rounded text-xs outline-none"
+                  style={{
+                    background: palette.bgInput,
+                    color: palette.textPrimary,
+                    border: `1px solid ${palette.borderSubtle}`,
+                  }}
+                />
+                <div className="grid grid-cols-3 gap-2">
+                  <input
+                    type="text"
+                    value={pollOpt1Draft}
+                    onChange={(e) => setPollOpt1Draft(e.target.value)}
+                    placeholder="Opción 1"
+                    className="h-8 px-2.5 rounded text-xs outline-none"
+                    style={{
+                      background: palette.bgInput,
+                      color: palette.textPrimary,
+                      border: `1px solid ${palette.borderSubtle}`,
+                    }}
+                  />
+                  <input
+                    type="text"
+                    value={pollOpt2Draft}
+                    onChange={(e) => setPollOpt2Draft(e.target.value)}
+                    placeholder="Opción 2"
+                    className="h-8 px-2.5 rounded text-xs outline-none"
+                    style={{
+                      background: palette.bgInput,
+                      color: palette.textPrimary,
+                      border: `1px solid ${palette.borderSubtle}`,
+                    }}
+                  />
+                  <input
+                    type="text"
+                    value={pollOpt3Draft}
+                    onChange={(e) => setPollOpt3Draft(e.target.value)}
+                    placeholder="Opción 3 (opc.)"
+                    className="h-8 px-2.5 rounded text-xs outline-none"
+                    style={{
+                      background: palette.bgInput,
+                      color: palette.textPrimary,
+                      border: `1px solid ${palette.borderSubtle}`,
+                    }}
+                  />
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setPollAllowMultiDraft((v) => !v)}
+                    className="h-7 px-2.5 rounded text-[11px] font-semibold cursor-pointer"
+                    style={{
+                      background: pollAllowMultiDraft ? palette.bgSelected : palette.bgControl,
+                      color: pollAllowMultiDraft ? palette.accent : palette.textSecondary,
+                      border: `1px solid ${pollAllowMultiDraft ? palette.accent : palette.borderSubtle}`,
+                    }}
+                  >
+                    {pollAllowMultiDraft ? '✓ Selección múltiple' : 'Opción única'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!pollQuestionDraft.trim() || !pollOpt1Draft.trim() || !pollOpt2Draft.trim()}
+                    onClick={() => {
+                      handleCreatePoll(
+                        pollQuestionDraft,
+                        pollOpt1Draft,
+                        pollOpt2Draft,
+                        pollOpt3Draft,
+                        pollAllowMultiDraft,
+                      );
+                      setPollQuestionDraft('');
+                      setPollOpt1Draft('');
+                      setPollOpt2Draft('');
+                      setPollOpt3Draft('');
+                      setPollAllowMultiDraft(false);
+                      setShowPollComposer(false);
+                    }}
+                    className="h-7.5 px-3 rounded text-xs font-semibold cursor-pointer disabled:opacity-45"
+                    style={{ background: palette.accentSolid, color: palette.accentFg }}
+                  >
+                    Publicar encuesta
+                  </button>
+                </div>
+              </div>
+            )}
+
             {showFirewallBanner && (
               <div
                 className="px-4 py-2 flex items-center gap-2.5 text-xs"
@@ -2715,6 +3709,33 @@ export default function App() {
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation();
+                            handleToggleReaction(msg.msgId, '👍');
+                          }}
+                          {...tipProps('Reaccionar rápido 👍')}
+                          className="w-6 h-5.5 rounded flex items-center justify-center cursor-pointer transition-all hover:scale-110 text-xs"
+                        >
+                          👍
+                        </button>
+                      )}
+                      {msg.msgId > 0 && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleTogglePin(msg.msgId);
+                          }}
+                          {...tipProps(msg.isPinned ? 'Desfijar mensaje' : 'Fijar mensaje')}
+                          className="w-6 h-5.5 rounded flex items-center justify-center cursor-pointer transition-all hover:scale-110"
+                          style={{ color: msg.isPinned ? palette.accent : palette.textSecondary }}
+                        >
+                          <Pin className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                      {msg.msgId > 0 && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
                             setReplyTo({
                               id: msg.msgId,
                               sender: msg.sender,
@@ -2723,6 +3744,7 @@ export default function App() {
                                 msg.folderTitle ||
                                 msg.fileTitle ||
                                 msg.audioTitle ||
+                                msg.poll?.question ||
                                 msg.linkUrl ||
                                 'Imagen',
                             });
@@ -2790,6 +3812,109 @@ export default function App() {
                       </button>
                     </div>
                   );
+
+                  const pollBlock = msg.poll ? (() => {
+                    const totalVotes = Object.values(msg.poll.votes).reduce((acc, arr) => acc + arr.length, 0);
+                    const myVotes = msg.poll.votes[settings.nickname] || [];
+                    return (
+                      <div
+                        className="mt-1.5 p-2.5 rounded-lg border flex flex-col gap-2 min-w-[240px]"
+                        style={{
+                          background: isDark ? 'rgba(0,0,0,0.22)' : 'rgba(0,0,0,0.03)',
+                          borderColor: palette.borderSubtle,
+                        }}
+                      >
+                        <div className="flex items-center gap-1.5 text-xs font-bold" style={{ color: palette.textPrimary }}>
+                          <BarChart2 className="w-3.5 h-3.5 shrink-0" style={{ color: palette.accent }} />
+                          <span>{msg.poll.question}</span>
+                        </div>
+                        <div className="flex flex-col gap-1.5">
+                          {msg.poll.options.map((opt, optIdx) => {
+                            const count = Object.values(msg.poll!.votes).filter((v) => v.includes(optIdx)).length;
+                            const pct = totalVotes > 0 ? Math.round((count / totalVotes) * 100) : 0;
+                            const voted = myVotes.includes(optIdx);
+                            return (
+                              <button
+                                key={`${msg.poll!.id}-${optIdx}`}
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleVotePoll(msg.msgId, optIdx);
+                                }}
+                                className="relative overflow-hidden px-2.5 py-1.5 rounded-md border text-left text-xs cursor-pointer transition"
+                                style={{
+                                  borderColor: voted ? palette.accent : palette.borderSubtle,
+                                  background: palette.bgBase,
+                                }}
+                              >
+                                <span
+                                  className="absolute inset-y-0 left-0 transition-all"
+                                  style={{
+                                    width: `${pct}%`,
+                                    background: voted ? `${palette.accent}33` : `${palette.accent}1A`,
+                                  }}
+                                />
+                                <span className="relative flex items-center justify-between gap-2">
+                                  <span className={voted ? 'font-bold' : 'font-medium'} style={{ color: palette.textPrimary }}>
+                                    {voted ? '✓ ' : ''}{opt}
+                                  </span>
+                                  <span className="text-[11px] tabular-nums font-semibold" style={{ color: palette.textSecondary }}>
+                                    {count} ({pct}%)
+                                  </span>
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                        <div className="text-[10px] tabular-nums" style={{ color: palette.textMuted }}>
+                          {totalVotes} voto(s) · {msg.poll.allowMultiple ? 'Múltiple' : 'Opción única'}
+                        </div>
+                      </div>
+                    );
+                  })() : null;
+
+                  const reactionsBlock = msg.reactions && Object.keys(msg.reactions).length > 0 ? (
+                    <div className="mt-1.5 flex flex-wrap items-center gap-1">
+                      {Object.entries(msg.reactions).map(([em, users]) => {
+                        const mine = users.includes(settings.nickname);
+                        return (
+                          <button
+                            key={em}
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleToggleReaction(msg.msgId, em);
+                            }}
+                            title={users.join(', ')}
+                            className="h-6 px-2 rounded-full text-[11px] inline-flex items-center gap-1 cursor-pointer transition"
+                            style={{
+                              background: mine ? palette.bgSelected : palette.bgControl,
+                              border: `1px solid ${mine ? palette.accent : palette.borderSubtle}`,
+                              color: palette.textPrimary,
+                            }}
+                          >
+                            <span>{em}</span>
+                            <span className="tabular-nums font-bold">{users.length}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ) : null;
+
+                  const deliveryBadge = msg.isOwn ? (
+                    msg.deliveryStatus === 0 ? (
+                      <span className="inline-flex items-center gap-0.5 text-[10px]" style={{ color: '#F59E0B' }} title="En cola offline">
+                        <Clock className="w-3 h-3" />
+                      </span>
+                    ) : msg.deliveryStatus === 1 ? (
+                      <Check className="w-3.5 h-3.5" style={{ color: palette.textMuted }} />
+                    ) : (
+                      <CheckCheck
+                        className="w-3.5 h-3.5"
+                        style={{ color: isWa ? palette.waTick : isTg ? palette.tgTick : palette.accent }}
+                      />
+                    )
+                  ) : null;
 
                   if (layoutStyle === 3) {
                     return (
@@ -2891,13 +4016,11 @@ export default function App() {
                           </div>
                           {quoteBlock}
                           {mediaBlocks}
-                          {msg.text && (
-                            <div
-                              className="whitespace-pre-wrap break-words leading-snug"
-                              style={{ fontSize: `${fontPx}px`, color: palette.textPrimary }}
-                            >
-                              {msg.text}
-                            </div>
+                          {msg.text && renderMarkdownContent(`${msg.msgId}-${idx}-card`, msg.text)}
+                          {pollBlock}
+                          {reactionsBlock}
+                          {msg.isOwn && (
+                            <div className="mt-1 flex justify-end">{deliveryBadge}</div>
                           )}
                         </div>
                       </div>
@@ -3008,19 +4131,10 @@ export default function App() {
                         {quoteBlock}
                         {mediaBlocks}
 
-                        {msg.text && (
-                          <div
-                            className="whitespace-pre-wrap break-words leading-snug"
-                            style={{
-                              fontSize: `${fontPx}px`,
-                              color: palette.textPrimary,
-                            }}
-                          >
-                            {msg.text}
-                          </div>
-                        )}
+                        {msg.text && renderMarkdownContent(`${msg.msgId}-${idx}-bubble`, msg.text)}
+                        {pollBlock}
 
-                        {msg.linkUrl && !msg.imageUrl && (
+                        {msg.linkUrl && !msg.imageUrl && !msg.text.includes(msg.linkUrl) && (
                           <div className="mt-1.5 inline-flex">
                             <span
                               onClick={(e) => {
@@ -3040,17 +4154,22 @@ export default function App() {
                           </div>
                         )}
 
-                        {isMessenger && msg.timestamp && (
-                          <div className="mt-1 flex items-center justify-end gap-1">
-                            <span className="text-[10px] tabular-nums" style={{ color: palette.textMuted }}>
-                              {msg.timestamp}
-                            </span>
-                            {msg.isOwn && (
-                              <CheckCheck
-                                className="w-3.5 h-3.5"
-                                style={{ color: isWa ? palette.waTick : palette.tgTick }}
-                              />
+                        {reactionsBlock}
+
+                        {(isMessenger || msg.isOwn || msg.isPinned) && (
+                          <div className="mt-1 flex items-center justify-end gap-1.5">
+                            {msg.isPinned && (
+                              <span className="text-[10px] inline-flex items-center gap-0.5" style={{ color: palette.accent }}>
+                                <Pin className="w-2.5 h-2.5" />
+                                Fijado
+                              </span>
                             )}
+                            {isMessenger && msg.timestamp && (
+                              <span className="text-[10px] tabular-nums" style={{ color: palette.textMuted }}>
+                                {msg.timestamp}
+                              </span>
+                            )}
+                            {deliveryBadge}
                           </div>
                         )}
                       </div>
@@ -3454,6 +4573,22 @@ export default function App() {
                     >
                       <Paperclip className="w-4.5 h-4.5" />
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowAttachMenu(false);
+                        setShowEmojiPicker(false);
+                        setShowPollComposer((v) => !v);
+                      }}
+                      {...tipProps('Crear encuesta en este chat (/poll)')}
+                      className="w-8.5 h-8.5 rounded-full flex items-center justify-center cursor-pointer shrink-0 transition-all duration-150 hover:scale-105"
+                      style={{
+                        background: showPollComposer ? palette.bgSelected : 'transparent',
+                        color: showPollComposer ? palette.accent : palette.textPrimary,
+                      }}
+                    >
+                      <BarChart2 className="w-4.5 h-4.5" />
+                    </button>
 
                     <textarea
                       ref={composerRef}
@@ -3587,7 +4722,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => setDetailsTab(0)}
-                    className={`flex-1 min-w-0 px-2 rounded-lg text-xs cursor-pointer whitespace-nowrap truncate ${
+                    className={`flex-1 min-w-0 px-1.5 rounded-lg text-xs cursor-pointer whitespace-nowrap truncate ${
                       detailsTab === 0 ? 'font-semibold shadow-xs' : 'font-medium'
                     }`}
                     style={{
@@ -3600,7 +4735,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => setDetailsTab(1)}
-                    className={`flex-[1.35] min-w-0 px-2 rounded-lg text-xs cursor-pointer whitespace-nowrap flex items-center justify-center gap-1.5 ${
+                    className={`flex-[1.15] min-w-0 px-1.5 rounded-lg text-xs cursor-pointer whitespace-nowrap flex items-center justify-center gap-1 ${
                       detailsTab === 1 ? 'font-semibold shadow-xs' : 'font-medium'
                     }`}
                     style={{
@@ -3608,17 +4743,42 @@ export default function App() {
                       color: detailsTab === 1 ? palette.textPrimary : palette.textSecondary,
                     }}
                   >
-                    <span className="truncate">Transferencias</span>
-                    <span
-                      className="min-w-[18px] h-4 px-1.5 rounded-full text-[10px] font-bold inline-flex items-center justify-center leading-none shrink-0 tabular-nums"
-                      style={{
-                        background:
-                          detailsTab === 1 ? palette.accentSolid : palette.bgControl,
-                        color: detailsTab === 1 ? palette.accentFg : palette.textSecondary,
-                      }}
-                    >
-                      {transfers.length}
-                    </span>
+                    <span className="truncate">Envíos</span>
+                    {transfers.length > 0 && (
+                      <span
+                        className="min-w-[16px] h-4 px-1 rounded-full text-[10px] font-bold inline-flex items-center justify-center leading-none shrink-0 tabular-nums"
+                        style={{
+                          background: detailsTab === 1 ? palette.accentSolid : palette.bgControl,
+                          color: detailsTab === 1 ? palette.accentFg : palette.textSecondary,
+                        }}
+                      >
+                        {transfers.length}
+                      </span>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDetailsTab(2)}
+                    className={`flex-[1.1] min-w-0 px-1.5 rounded-lg text-xs cursor-pointer whitespace-nowrap flex items-center justify-center gap-1 ${
+                      detailsTab === 2 ? 'font-semibold shadow-xs' : 'font-medium'
+                    }`}
+                    style={{
+                      background: detailsTab === 2 ? palette.surfaceHigh : 'transparent',
+                      color: detailsTab === 2 ? palette.textPrimary : palette.textSecondary,
+                    }}
+                  >
+                    <span className="truncate">Buzón</span>
+                    {dropzoneItems.length > 0 && (
+                      <span
+                        className="min-w-[16px] h-4 px-1 rounded-full text-[10px] font-bold inline-flex items-center justify-center leading-none shrink-0 tabular-nums"
+                        style={{
+                          background: detailsTab === 2 ? palette.accentSolid : palette.bgControl,
+                          color: detailsTab === 2 ? palette.accentFg : palette.textSecondary,
+                        }}
+                      >
+                        {dropzoneItems.length}
+                      </span>
+                    )}
                   </button>
                 </div>
                 <button
@@ -3793,6 +4953,40 @@ export default function App() {
                             }}
                           >
                             Bloquear
+                          </button>
+                        </div>
+                        <div className="flex gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => startVoiceCall(selectedPeer.peerId, selectedPeer.nickname)}
+                            className="flex-1 h-8 rounded text-xs font-semibold flex items-center justify-center gap-1 cursor-pointer"
+                            style={{
+                              background: palette.bgControl,
+                              color: '#22C55E',
+                              border: `1px solid ${palette.borderSubtle}`,
+                            }}
+                          >
+                            <Phone className="w-3.5 h-3.5" />
+                            <span>Llamar P2P</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => toggleSimulatedPeerOffline(selectedPeer.peerId)}
+                            className="flex-1 h-8 rounded text-xs font-medium flex items-center justify-center gap-1 cursor-pointer"
+                            style={{
+                              background: offlinePeerIds.includes(selectedPeer.peerId)
+                                ? palette.warningBg
+                                : palette.bgControl,
+                              color: offlinePeerIds.includes(selectedPeer.peerId)
+                                ? '#F59E0B'
+                                : palette.textPrimary,
+                              border: `1px solid ${palette.borderSubtle}`,
+                            }}
+                          >
+                            <WifiOff className="w-3.5 h-3.5" />
+                            <span>
+                              {offlinePeerIds.includes(selectedPeer.peerId) ? 'Reconectar' : 'Simular offline'}
+                            </span>
                           </button>
                         </div>
                       </div>
@@ -4113,6 +5307,162 @@ export default function App() {
                   )}
                 </div>
               )}
+
+              {detailsTab === 2 && (
+                <div className="flex-1 min-h-0 overflow-y-auto flex flex-col gap-3">
+                  {/* Portapapeles compartido LAN (TOFU) */}
+                  <div
+                    className="p-3 rounded-lg flex flex-col gap-2"
+                    style={{
+                      background: palette.bgSurface,
+                      border: `1px solid ${palette.borderSubtle}`,
+                    }}
+                  >
+                    <div className="flex items-center gap-1.5">
+                      <Clipboard className="w-4 h-4 shrink-0" style={{ color: palette.channelAccent }} />
+                      <span className="text-xs font-bold flex-1 truncate" style={{ color: palette.textPrimary }}>
+                        Portapapeles LAN (TOFU)
+                      </span>
+                    </div>
+                    <div className="text-[11px]" style={{ color: palette.textSecondary }}>
+                      {settings.enableSharedClipboard
+                        ? 'Comparte texto del portapapeles únicamente con pares verificados.'
+                        : 'Portapapeles compartido desactivado en Configuración.'}
+                    </div>
+                    <button
+                      type="button"
+                      disabled={!settings.enableSharedClipboard}
+                      onClick={handleShareClipboard}
+                      className="h-8 px-3 rounded text-xs font-semibold cursor-pointer disabled:opacity-45"
+                      style={{ background: palette.accentSolid, color: palette.accentFg }}
+                    >
+                      Enviar mi portapapeles
+                    </button>
+                    {sharedClipboard && (
+                      <div
+                        className="p-2 rounded-md flex flex-col gap-1.5"
+                        style={{
+                          background: palette.bgBase,
+                          border: `1px solid ${palette.borderSubtle}`,
+                        }}
+                      >
+                        <div className="text-[10px] font-bold" style={{ color: palette.accent }}>
+                          Recibido de {sharedClipboard.sender}
+                        </div>
+                        <div className="text-xs break-words" style={{ color: palette.textPrimary }}>
+                          {sharedClipboard.text}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            navigator.clipboard?.writeText(sharedClipboard.text).catch(() => {});
+                            showNotice('Portapapeles recibido copiado.');
+                          }}
+                          className="h-7 px-2.5 rounded text-[11px] font-semibold cursor-pointer"
+                          style={{
+                            background: palette.bgControl,
+                            color: palette.textPrimary,
+                            border: `1px solid ${palette.borderSubtle}`,
+                          }}
+                        >
+                          Copiar recibido
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Buzón compartido LAN */}
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-bold" style={{ color: palette.textMuted }}>
+                      Buzón compartido ({dropzoneItems.length})
+                    </span>
+                    <button
+                      type="button"
+                      disabled={!settings.enableSharedDropzone}
+                      onClick={handleAddDropzoneItem}
+                      className="h-7 px-2.5 rounded text-[11px] font-semibold flex items-center gap-1 cursor-pointer disabled:opacity-45"
+                      style={{
+                        background: palette.bgControl,
+                        color: palette.accent,
+                        border: `1px solid ${palette.borderSubtle}`,
+                      }}
+                    >
+                      <Upload className="w-3 h-3" />
+                      <span>+ Compartir archivo</span>
+                    </button>
+                  </div>
+
+                  {dropzoneItems.length === 0 ? (
+                    <div
+                      className="p-4 rounded-lg text-center text-xs"
+                      style={{
+                        background: palette.bgSurface,
+                        color: palette.textSecondary,
+                        border: `1px solid ${palette.borderSubtle}`,
+                      }}
+                    >
+                      No hay archivos publicados en el buzón LAN todavía.
+                    </div>
+                  ) : (
+                    dropzoneItems.map((dz) => (
+                      <div
+                        key={dz.itemId}
+                        className="p-2.5 rounded-lg flex flex-col gap-1.5"
+                        style={{
+                          background: palette.bgSurface,
+                          border: `1px solid ${palette.borderSubtle}`,
+                        }}
+                      >
+                        <div className="flex items-start gap-2">
+                          <FileText className="w-4 h-4 shrink-0 mt-0.5" style={{ color: palette.accent }} />
+                          <div className="min-w-0 flex-1">
+                            <div className="text-xs font-bold truncate" style={{ color: palette.textPrimary }}>
+                              {dz.title}
+                            </div>
+                            <div className="text-[11px]" style={{ color: palette.textSecondary }}>
+                              {dz.ownerNick} · {dz.sizeText} · BLAKE3 {dz.shaHint}
+                            </div>
+                          </div>
+                        </div>
+                        <div className="flex gap-1.5">
+                          {!dz.isOwn ? (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                simulateSendFile(dz.title, dz.sizeText);
+                                setDetailsTab(1);
+                                showNotice(`Descargando "${dz.title}" desde ${dz.ownerNick}...`);
+                              }}
+                              className="flex-1 h-7 rounded text-[11px] font-semibold flex items-center justify-center gap-1 cursor-pointer"
+                              style={{ background: palette.accentSolid, color: palette.accentFg }}
+                            >
+                              <Download className="w-3 h-3" />
+                              <span>Descargar</span>
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setDropzoneItems((prev) => prev.filter((x) => x.itemId !== dz.itemId));
+                                showNotice('Archivo retirado del buzón compartido.');
+                              }}
+                              className="flex-1 h-7 rounded text-[11px] font-medium flex items-center justify-center gap-1 cursor-pointer"
+                              style={{
+                                background: palette.bgControl,
+                                color: palette.dangerFg,
+                                border: `1px solid ${palette.borderSubtle}`,
+                              }}
+                            >
+                              <Trash2 className="w-3 h-3" />
+                              <span>Retirar</span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
+              )}
             </aside>
           )}
 
@@ -4319,6 +5669,37 @@ export default function App() {
                 </div>
                 <div className="h-[1px]" style={{ background: palette.borderSubtle }} />
                 {contextMessage.msg.msgId > 0 && (
+                  <div className="flex items-center justify-between px-1 py-1 gap-0.5">
+                    {QUICK_REACTIONS.map((em) => (
+                      <button
+                        key={em}
+                        type="button"
+                        onClick={() => {
+                          handleToggleReaction(contextMessage.msg.msgId, em);
+                          setContextMessage(null);
+                        }}
+                        className="w-7 h-7 rounded flex items-center justify-center text-sm cursor-pointer hover:bg-black/5 dark:hover:bg-white/10"
+                      >
+                        {em}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {contextMessage.msg.msgId > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handleTogglePin(contextMessage.msg.msgId);
+                      setContextMessage(null);
+                    }}
+                    className="h-8 px-2 rounded flex items-center gap-2 text-xs cursor-pointer hover:opacity-90"
+                    style={{ color: palette.textPrimary }}
+                  >
+                    <Pin className="w-3.5 h-3.5" style={{ color: palette.accent }} />
+                    <span>{contextMessage.msg.isPinned ? 'Desfijar mensaje' : 'Fijar mensaje'}</span>
+                  </button>
+                )}
+                {contextMessage.msg.msgId > 0 && (
                   <button
                     type="button"
                     onClick={() => {
@@ -4331,6 +5712,7 @@ export default function App() {
                           m.folderTitle ||
                           m.fileTitle ||
                           m.audioTitle ||
+                          m.poll?.question ||
                           m.linkUrl ||
                           'Imagen',
                       });
@@ -4780,6 +6162,25 @@ export default function App() {
                       }}
                     />
                   </SettingRow>
+                  <SettingRow
+                    label="Tecla Push-to-Talk (PTT):"
+                    labelWidth={labelWidth}
+                    textColor={palette.textPrimary}
+                  >
+                    <input
+                      type="text"
+                      value={draftSettings.pttHotkey}
+                      onChange={(e) =>
+                        setDraftSettings((s) => ({ ...s, pttHotkey: e.target.value }))
+                      }
+                      className="flex-1 h-8.5 px-2.5 rounded-lg text-xs outline-none"
+                      style={{
+                        background: palette.bgInput,
+                        color: palette.textPrimary,
+                        border: `1px solid ${palette.borderSubtle}`,
+                      }}
+                    />
+                  </SettingRow>
                   </div>
 
                   <div className="text-[11px] font-bold tracking-[0.06em] px-1" style={{ color: palette.textMuted }}>
@@ -5066,6 +6467,59 @@ export default function App() {
                     palette={palette}
                   />
                   <FluentCheckbox
+                    checked={draftSettings.dndScheduleEnabled}
+                    onChange={(v) => setDraftSettings((s) => ({ ...s, dndScheduleEnabled: v }))}
+                    label="Activar No Molestar por horario programado"
+                    palette={palette}
+                  />
+                  {draftSettings.dndScheduleEnabled && (
+                    <SettingRow
+                      label="Horario DND (Inicio - Fin):"
+                      labelWidth={labelWidth}
+                      textColor={palette.textPrimary}
+                    >
+                      <input
+                        type="text"
+                        value={draftSettings.dndStartHour}
+                        onChange={(e) =>
+                          setDraftSettings((s) => ({ ...s, dndStartHour: e.target.value }))
+                        }
+                        className="w-24 h-8.5 px-2.5 rounded-lg text-xs outline-none tabular-nums"
+                        style={{
+                          background: palette.bgInput,
+                          color: palette.textPrimary,
+                          border: `1px solid ${palette.borderSubtle}`,
+                        }}
+                      />
+                      <span className="text-xs" style={{ color: palette.textMuted }}>a</span>
+                      <input
+                        type="text"
+                        value={draftSettings.dndEndHour}
+                        onChange={(e) =>
+                          setDraftSettings((s) => ({ ...s, dndEndHour: e.target.value }))
+                        }
+                        className="w-24 h-8.5 px-2.5 rounded-lg text-xs outline-none tabular-nums"
+                        style={{
+                          background: palette.bgInput,
+                          color: palette.textPrimary,
+                          border: `1px solid ${palette.borderSubtle}`,
+                        }}
+                      />
+                    </SettingRow>
+                  )}
+                  <FluentCheckbox
+                    checked={draftSettings.dndAutoFullscreen}
+                    onChange={(v) => setDraftSettings((s) => ({ ...s, dndAutoFullscreen: v }))}
+                    label="Activar DND automáticamente en pantalla completa"
+                    palette={palette}
+                  />
+                  <FluentCheckbox
+                    checked={draftSettings.dndAllowTrustedUrgent}
+                    onChange={(v) => setDraftSettings((s) => ({ ...s, dndAllowTrustedUrgent: v }))}
+                    label="Permitir zumbidos/llamadas urgentes de pares verificados TOFU"
+                    palette={palette}
+                  />
+                  <FluentCheckbox
                     checked={draftSettings.allowMassPopups}
                     onChange={(v) => setDraftSettings((s) => ({ ...s, allowMassPopups: v }))}
                     label="Permitir popups de mensajes masivos"
@@ -5334,6 +6788,37 @@ export default function App() {
                       <option value={2}>Auto-aceptar menores al límite MB</option>
                     </select>
                   </SettingRow>
+                  <FluentCheckbox
+                    checked={draftSettings.enableSharedDropzone}
+                    onChange={(v) => setDraftSettings((s) => ({ ...s, enableSharedDropzone: v }))}
+                    label="Habilitar Buzón compartido en LAN (Dropzone)"
+                    palette={palette}
+                  />
+                  <FluentCheckbox
+                    checked={draftSettings.enableSharedClipboard}
+                    onChange={(v) => setDraftSettings((s) => ({ ...s, enableSharedClipboard: v }))}
+                    label="Permitir Portapapeles compartido (solo pares TOFU)"
+                    palette={palette}
+                  />
+                  <SettingRow
+                    label="Límite buzón compartido (MB):"
+                    labelWidth={labelWidth}
+                    textColor={palette.textPrimary}
+                  >
+                    <input
+                      type="text"
+                      value={draftSettings.dropzoneMaxMb}
+                      onChange={(e) =>
+                        setDraftSettings((s) => ({ ...s, dropzoneMaxMb: e.target.value }))
+                      }
+                      className="flex-1 h-8.5 px-2.5 rounded-lg text-xs outline-none tabular-nums"
+                      style={{
+                        background: palette.bgInput,
+                        color: palette.textPrimary,
+                        border: `1px solid ${palette.borderSubtle}`,
+                      }}
+                    />
+                  </SettingRow>
                   </div>
 
                   <div className="text-[11px] font-bold tracking-[0.06em] px-1" style={{ color: palette.textMuted }}>
@@ -5502,6 +6987,99 @@ export default function App() {
                   />
                   </div>
                 </>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showGlobalSearch && (
+        <div
+          className="fixed inset-0 z-50 flex items-start justify-center pt-16 p-4"
+          style={{ background: 'rgba(0,0,0,0.48)' }}
+          onClick={() => setShowGlobalSearch(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-xl rounded-xl p-4 flex flex-col gap-3 shadow-2xl"
+            style={{
+              background: activeSettings.glassEffect ? palette.glassBase : palette.bgSurface,
+              backdropFilter: activeSettings.glassEffect ? 'blur(20px)' : 'none',
+              WebkitBackdropFilter: activeSettings.glassEffect ? 'blur(20px)' : 'none',
+              border: `1px solid ${activeSettings.glassEffect ? palette.glassBorder : palette.borderStrong}`,
+              maxHeight: '75vh',
+            }}
+          >
+            <div className="flex items-center gap-2">
+              <Search className="w-4 h-4 shrink-0" style={{ color: palette.accent }} />
+              <input
+                type="text"
+                autoFocus
+                value={globalSearchQuery}
+                onChange={(e) => setGlobalSearchQuery(e.target.value)}
+                placeholder="Buscar mensajes, canales, archivos o encuestas en todo LanEco..."
+                className="flex-1 h-9 px-3 rounded-lg text-xs outline-none"
+                style={{
+                  background: palette.bgInput,
+                  color: palette.textPrimary,
+                  border: `1px solid ${palette.borderSubtle}`,
+                }}
+              />
+              <button
+                type="button"
+                onClick={() => setShowGlobalSearch(false)}
+                className="w-8 h-8 rounded-lg flex items-center justify-center cursor-pointer"
+                style={{ color: palette.textPrimary }}
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="text-[11px] font-semibold" style={{ color: palette.textMuted }}>
+              {globalSearchResults.length} resultado(s)
+            </div>
+            <div className="flex-1 min-h-[140px] overflow-y-auto flex flex-col gap-1.5">
+              {globalSearchResults.length === 0 ? (
+                <div className="py-8 text-center text-xs" style={{ color: palette.textSecondary }}>
+                  No se encontraron mensajes con "{globalSearchQuery}".
+                </div>
+              ) : (
+                globalSearchResults.map((res, rIdx) => {
+                  const scope = res.privatePeerId
+                    ? `Privado · ${peers.find((p) => p.peerId === res.privatePeerId)?.nickname || res.sender}`
+                    : res.channel;
+                  return (
+                    <button
+                      key={`gs-${res.msgId}-${rIdx}`}
+                      type="button"
+                      onClick={() => {
+                        if (res.privatePeerId) {
+                          const p = peers.find((x) => x.peerId === res.privatePeerId);
+                          openPrivateChat(res.privatePeerId, p?.nickname || res.sender);
+                        } else {
+                          selectChatTab(res.channel, res.channel === '#Main' ? 'main' : 'channel');
+                        }
+                        setShowGlobalSearch(false);
+                      }}
+                      className="p-2.5 rounded-lg text-left flex flex-col gap-1 cursor-pointer transition hover:opacity-90"
+                      style={{
+                        background: palette.bgSurface,
+                        border: `1px solid ${palette.borderSubtle}`,
+                      }}
+                    >
+                      <div className="flex items-center justify-between gap-2 text-[11px]">
+                        <span className="font-bold" style={{ color: palette.accent }}>
+                          {res.sender} · {scope}
+                        </span>
+                        <span className="tabular-nums" style={{ color: palette.textMuted }}>
+                          {res.timestamp}
+                        </span>
+                      </div>
+                      <div className="text-xs truncate" style={{ color: palette.textPrimary }}>
+                        {res.text || res.poll?.question || res.fileTitle || res.folderTitle || 'Mensaje multimedia'}
+                      </div>
+                    </button>
+                  );
+                })
               )}
             </div>
           </div>

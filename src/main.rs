@@ -16,22 +16,28 @@ use core::crypto::{NodeIdentity, bytes_to_hex};
 use core::debug_log::{
     export_debug_log, init_debug_logging, log_startup_banner, record_fatal_error,
 };
+use core::markdown::parse_markdown_message;
 use core::net::{
     NetCommand, NetEvent, P2pEngine, is_audio_file_ext, is_image_file_ext, list_network_interfaces,
 };
-use core::protocol::{ChatScope, PeerId, PresenceStatus};
-use core::storage::{HistoryStore, StoredMessage};
+use core::protocol::{ChatScope, PeerId, PresenceStatus, VoiceSignalKind};
+use core::storage::{
+    DELIVERY_ACKED, DELIVERY_QUEUED, DELIVERY_SENT, HistoryStore, PollRecord, ReactionSummary,
+    StoredMessage,
+};
 use platform::audio::{
-    SoundEvent, VoicePlayer, format_duration_mm_ss, play_sound_for_event, wav_duration_secs,
+    LiveVoicePlayback, SoundEvent, VoicePlayer, format_duration_mm_ss, play_sound_for_event,
+    wav_duration_secs,
 };
 use platform::tray::{TrayAction, TrayController};
 use platform::windows::{
-    WinSystemEvent, acquire_profile_mutex, attach_or_alloc_console, cancel_voice_recording,
-    copy_text_to_clipboard, enable_drag_drop_by_title, flash_taskbar_by_title, idle_seconds,
-    is_firewall_rule_present, is_windows_dark_mode, is_windows_reduced_motion, open_external_url,
-    open_local_file, open_native_emoji_picker, register_windows_toast_identity,
-    request_firewall_rule_uac, resolve_profile_paths, reveal_in_explorer,
-    save_clipboard_image_to_temp, set_windows_startup, shake_window_by_title,
+    LiveMicCapture, WinSystemEvent, acquire_profile_mutex, attach_or_alloc_console,
+    cancel_voice_recording, copy_text_to_clipboard, enable_drag_drop_by_title,
+    flash_taskbar_by_title, idle_seconds, is_firewall_rule_present, is_fullscreen_app_active,
+    is_ptt_hotkey_pressed, is_windows_dark_mode, is_windows_reduced_motion, local_hour_24,
+    open_external_url, open_local_file, open_native_emoji_picker, read_clipboard_text,
+    register_windows_toast_identity, request_firewall_rule_uac, resolve_profile_paths,
+    reveal_in_explorer, save_clipboard_image_to_temp, set_windows_startup, shake_window_by_title,
     show_toast_notification, start_system_event_listener, start_voice_recording,
     stop_and_save_voice_recording,
 };
@@ -52,6 +58,42 @@ struct PeerDirEntry {
     peer_id: PeerId,
     ed25519_pubkey: [u8; 32],
     nickname: String,
+}
+
+#[derive(Default)]
+struct VoiceCallSession {
+    state: i32, // 0=Idle, 1=RingingOut, 2=RingingIn, 3=Active
+    call_id: u64,
+    target_peer: Option<PeerId>,
+    target_short: String,
+    target_nick: String,
+    scope: Option<ChatScope>,
+    started_at: Option<Instant>,
+    muted: bool,
+    ptt_mode: bool,
+    ptt_held: bool,
+    seq: u32,
+    mic: Option<LiveMicCapture>,
+    peer_speaking_until: Option<Instant>,
+}
+
+fn compute_auto_dnd(cfg: &AppConfig, own_title: &str) -> bool {
+    if cfg.general.dnd_auto_fullscreen && is_fullscreen_app_active(own_title) {
+        return true;
+    }
+    if cfg.general.dnd_schedule_enabled {
+        let now_h = local_hour_24() % 24;
+        let start_h = cfg.general.dnd_start_hour % 24;
+        let end_h = cfg.general.dnd_end_hour % 24;
+        if start_h < end_h {
+            if now_h >= start_h && now_h < end_h {
+                return true;
+            }
+        } else if start_h > end_h && (now_h >= start_h || now_h < end_h) {
+            return true;
+        }
+    }
+    false
 }
 
 fn now_unix_ms() -> u64 {
@@ -111,6 +153,17 @@ const FOLDER_BODY_PREFIX: &str = "[[FOLDER:";
 const FILE_BODY_PREFIX: &str = "[[FILE:";
 const AUDIO_BODY_PREFIX: &str = "[[AUDIO:";
 const QUOTE_BODY_PREFIX: &str = "[[QUOTE:";
+const POLL_BODY_PREFIX: &str = "[[POLL:";
+
+fn encode_poll_body(poll_id: &str) -> String {
+    format!("{POLL_BODY_PREFIX}{poll_id}]]")
+}
+
+fn parse_poll_body(body: &str) -> Option<&str> {
+    let rest = body.strip_prefix(POLL_BODY_PREFIX)?;
+    let end_idx = rest.find("]]")?;
+    Some(rest[..end_idx].trim())
+}
 
 fn detect_image_ext(bytes: &[u8]) -> &'static str {
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
@@ -375,6 +428,270 @@ fn refresh_chat_avatars(
     }
 }
 
+fn empty_chat_message_item() -> ChatMessageItem {
+    ChatMessageItem {
+        msg_id: 0,
+        db_id: 0,
+        wire_id: "".into(),
+        sender_id: "".into(),
+        sender: "".into(),
+        timestamp: "".into(),
+        text: "".into(),
+        reply_sender: "".into(),
+        reply_text: "".into(),
+        link_url: "".into(),
+        image: slint::Image::default(),
+        has_image: false,
+        avatar: slint::Image::default(),
+        has_avatar: false,
+        has_audio: false,
+        audio_duration: "".into(),
+        audio_playing: false,
+        has_folder: false,
+        has_file: false,
+        file_meta: "".into(),
+        is_system: false,
+        is_own: false,
+        is_edited: false,
+        is_pinned: false,
+        delivery_status: i32::from(DELIVERY_SENT),
+        has_code_block: false,
+        code_lang: "".into(),
+        code_body: "".into(),
+        react_0_emoji: "".into(),
+        react_0_count: 0,
+        react_0_mine: false,
+        react_1_emoji: "".into(),
+        react_1_count: 0,
+        react_1_mine: false,
+        react_2_emoji: "".into(),
+        react_2_count: 0,
+        react_2_mine: false,
+        react_3_emoji: "".into(),
+        react_3_count: 0,
+        react_3_mine: false,
+        has_poll: false,
+        poll_id: "".into(),
+        poll_question: "".into(),
+        poll_total_votes: 0,
+        poll_allow_multiple: false,
+        poll_opt_0_text: "".into(),
+        poll_opt_0_votes: 0,
+        poll_opt_0_pct: 0,
+        poll_opt_0_mine: false,
+        poll_opt_1_text: "".into(),
+        poll_opt_1_votes: 0,
+        poll_opt_1_pct: 0,
+        poll_opt_1_mine: false,
+        poll_opt_2_text: "".into(),
+        poll_opt_2_votes: 0,
+        poll_opt_2_pct: 0,
+        poll_opt_2_mine: false,
+        poll_opt_3_text: "".into(),
+        poll_opt_3_votes: 0,
+        poll_opt_3_pct: 0,
+        poll_opt_3_mine: false,
+    }
+}
+
+fn apply_reactions_to_item(item: &mut ChatMessageItem, list: &[ReactionSummary]) {
+    item.react_0_emoji = "".into();
+    item.react_0_count = 0;
+    item.react_0_mine = false;
+    item.react_1_emoji = "".into();
+    item.react_1_count = 0;
+    item.react_1_mine = false;
+    item.react_2_emoji = "".into();
+    item.react_2_count = 0;
+    item.react_2_mine = false;
+    item.react_3_emoji = "".into();
+    item.react_3_count = 0;
+    item.react_3_mine = false;
+
+    if let Some(r) = list.first() {
+        item.react_0_emoji = r.emoji.clone().into();
+        item.react_0_count = r.count as i32;
+        item.react_0_mine = r.includes_self;
+    }
+    if let Some(r) = list.get(1) {
+        item.react_1_emoji = r.emoji.clone().into();
+        item.react_1_count = r.count as i32;
+        item.react_1_mine = r.includes_self;
+    }
+    if let Some(r) = list.get(2) {
+        item.react_2_emoji = r.emoji.clone().into();
+        item.react_2_count = r.count as i32;
+        item.react_2_mine = r.includes_self;
+    }
+    if let Some(r) = list.get(3) {
+        item.react_3_emoji = r.emoji.clone().into();
+        item.react_3_count = r.count as i32;
+        item.react_3_mine = r.includes_self;
+    }
+}
+
+fn apply_poll_to_item(item: &mut ChatMessageItem, poll: &PollRecord) {
+    let total = poll.total_votes.max(1);
+    let pct = |votes: usize| -> i32 {
+        if poll.total_votes == 0 {
+            0
+        } else {
+            ((votes * 100) / total).min(100) as i32
+        }
+    };
+    item.has_poll = true;
+    item.poll_id = poll.poll_id.clone().into();
+    item.poll_question = poll.question.clone().into();
+    item.poll_total_votes = poll.total_votes as i32;
+    item.poll_allow_multiple = poll.allow_multiple;
+
+    if let Some(o) = poll.options.first() {
+        item.poll_opt_0_text = o.text.clone().into();
+        item.poll_opt_0_votes = o.votes as i32;
+        item.poll_opt_0_pct = pct(o.votes);
+        item.poll_opt_0_mine = o.voted_by_self;
+    }
+    if let Some(o) = poll.options.get(1) {
+        item.poll_opt_1_text = o.text.clone().into();
+        item.poll_opt_1_votes = o.votes as i32;
+        item.poll_opt_1_pct = pct(o.votes);
+        item.poll_opt_1_mine = o.voted_by_self;
+    }
+    if let Some(o) = poll.options.get(2) {
+        item.poll_opt_2_text = o.text.clone().into();
+        item.poll_opt_2_votes = o.votes as i32;
+        item.poll_opt_2_pct = pct(o.votes);
+        item.poll_opt_2_mine = o.voted_by_self;
+    } else {
+        item.poll_opt_2_text = "".into();
+        item.poll_opt_2_votes = 0;
+        item.poll_opt_2_pct = 0;
+        item.poll_opt_2_mine = false;
+    }
+    if let Some(o) = poll.options.get(3) {
+        item.poll_opt_3_text = o.text.clone().into();
+        item.poll_opt_3_votes = o.votes as i32;
+        item.poll_opt_3_pct = pct(o.votes);
+        item.poll_opt_3_mine = o.voted_by_self;
+    } else {
+        item.poll_opt_3_text = "".into();
+        item.poll_opt_3_votes = 0;
+        item.poll_opt_3_pct = 0;
+        item.poll_opt_3_mine = false;
+    }
+}
+
+fn active_scope_tuple(ui: &MainWindow) -> (&'static str, String) {
+    let priv_id = ui.get_private_target_id().to_string();
+    if !priv_id.is_empty() {
+        ("private", priv_id)
+    } else {
+        ("channel", ui.get_active_channel().to_string())
+    }
+}
+
+fn refresh_pinned_banner(ui: &MainWindow, hist: &HistoryStore, scope_type: &str, scope_name: &str) {
+    match hist.load_pinned(scope_type, scope_name) {
+        Ok(list) if !list.is_empty() => {
+            let latest = &list[0];
+            let (_, _, clean) = extract_quote_prefix(&latest.body);
+            let snippet = if parse_poll_body(clean).is_some() {
+                "Encuesta fijada".to_string()
+            } else {
+                let first_line = clean.lines().next().unwrap_or(clean).trim();
+                format!("{}: {}", latest.sender_nick, first_line)
+            };
+            ui.set_pinned_banner_text(snippet.into());
+            ui.set_pinned_banner_count(list.len() as i32);
+            ui.set_pinned_banner_db_id(latest.id as i32);
+            ui.set_pinned_banner_wire_id(if latest.wire_msg_id > 0 {
+                latest.wire_msg_id.to_string().into()
+            } else {
+                "".into()
+            });
+        }
+        _ => {
+            ui.set_pinned_banner_text("".into());
+            ui.set_pinned_banner_count(0);
+            ui.set_pinned_banner_db_id(0);
+            ui.set_pinned_banner_wire_id("".into());
+        }
+    }
+}
+
+fn refresh_offline_queue_count(
+    ui: &MainWindow,
+    hist: &HistoryStore,
+    scope_type: &str,
+    scope_name: &str,
+) {
+    if scope_type == "private" {
+        let cnt = hist
+            .load_outbox_for_peer(scope_name)
+            .map(|v| v.len() as i32)
+            .unwrap_or(0);
+        ui.set_offline_queue_count(cnt);
+    } else {
+        ui.set_offline_queue_count(0);
+    }
+}
+
+fn refresh_scope_reactions_in_ui(
+    ui: &MainWindow,
+    hist: &HistoryStore,
+    scope_type: &str,
+    scope_name: &str,
+    local_short: &str,
+) {
+    let Ok(map) = hist.load_reactions_for_scope(scope_type, scope_name, local_short) else {
+        return;
+    };
+    if let Some(model) = ui
+        .get_messages()
+        .as_any()
+        .downcast_ref::<VecModel<ChatMessageItem>>()
+    {
+        for i in 0..model.row_count() {
+            if let Some(mut row) = model.row_data(i) {
+                let key = row
+                    .wire_id
+                    .as_str()
+                    .parse::<u64>()
+                    .ok()
+                    .or_else(|| (row.db_id > 0).then_some(row.db_id as u64))
+                    .unwrap_or(0);
+                if key > 0 {
+                    let list = map.get(&key).map(Vec::as_slice).unwrap_or(&[]);
+                    apply_reactions_to_item(&mut row, list);
+                    model.set_row_data(i, row);
+                }
+            }
+        }
+    }
+}
+
+fn refresh_poll_in_ui(ui: &MainWindow, hist: &HistoryStore, poll_id: &str, local_short: &str) {
+    let Ok(Some(poll)) = hist.load_poll(poll_id, local_short) else {
+        return;
+    };
+    if let Some(model) = ui
+        .get_messages()
+        .as_any()
+        .downcast_ref::<VecModel<ChatMessageItem>>()
+    {
+        for i in 0..model.row_count() {
+            if let Some(mut row) = model.row_data(i)
+                && row.has_poll
+                && row.poll_id.as_str() == poll_id
+            {
+                apply_poll_to_item(&mut row, &poll);
+                model.set_row_data(i, row);
+                break;
+            }
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_chat_item(
     msg_id: i32,
@@ -397,37 +714,39 @@ fn build_chat_item(
         extract_quote_prefix(body)
     };
 
+    let mut item = empty_chat_message_item();
+    item.msg_id = msg_id;
+    item.db_id = db_id;
+    item.wire_id = wire_id.into();
+    item.sender_id = sender_id.into();
+    item.sender = sender.into();
+    item.timestamp = timestamp.into();
+    item.reply_sender = reply_sender.into();
+    item.reply_text = reply_text.into();
+    item.avatar = avatar;
+    item.has_avatar = has_avatar;
+    item.is_system = is_system;
+    item.is_own = is_own;
+    item.is_edited = is_edited;
+
+    if !is_system && let Some(poll_id) = parse_poll_body(inner_body) {
+        item.has_poll = true;
+        item.poll_id = poll_id.into();
+        item.poll_question = "Encuesta".into();
+        return item;
+    }
+
     if !is_system && let Some((folder_path, count, folder_name)) = parse_folder_body(inner_body) {
         let meta = if count > 0 {
             format!("Carpeta · {count} archivo(s)")
         } else {
             "Carpeta".to_string()
         };
-        return ChatMessageItem {
-            msg_id,
-            db_id,
-            wire_id: wire_id.into(),
-            sender_id: sender_id.into(),
-            sender: sender.into(),
-            timestamp: timestamp.into(),
-            text: folder_name.into(),
-            reply_sender: reply_sender.into(),
-            reply_text: reply_text.into(),
-            link_url: folder_path.to_string_lossy().as_ref().into(),
-            image: slint::Image::default(),
-            has_image: false,
-            avatar,
-            has_avatar,
-            has_audio: false,
-            audio_duration: "".into(),
-            audio_playing: false,
-            has_folder: true,
-            has_file: false,
-            file_meta: meta.into(),
-            is_system: false,
-            is_own,
-            is_edited,
-        };
+        item.text = folder_name.into();
+        item.link_url = folder_path.to_string_lossy().as_ref().into();
+        item.has_folder = true;
+        item.file_meta = meta.into();
+        return item;
     }
 
     if !is_system && let Some((audio_path, secs)) = parse_audio_body(inner_body) {
@@ -443,60 +762,20 @@ fn build_chat_item(
         } else {
             "Audio".to_string()
         };
-        let is_playing = !playing_audio_path.is_empty() && playing_audio_path == path_str;
-        return ChatMessageItem {
-            msg_id,
-            db_id,
-            wire_id: wire_id.into(),
-            sender_id: sender_id.into(),
-            sender: sender.into(),
-            timestamp: timestamp.into(),
-            text: file_name.into(),
-            reply_sender: reply_sender.into(),
-            reply_text: reply_text.into(),
-            link_url: path_str.into(),
-            image: slint::Image::default(),
-            has_image: false,
-            avatar,
-            has_avatar,
-            has_audio: true,
-            audio_duration: dur.into(),
-            audio_playing: is_playing,
-            has_folder: false,
-            has_file: false,
-            file_meta: "".into(),
-            is_system: false,
-            is_own,
-            is_edited,
-        };
+        item.text = file_name.into();
+        item.link_url = path_str.clone().into();
+        item.has_audio = true;
+        item.audio_duration = dur.into();
+        item.audio_playing = !playing_audio_path.is_empty() && playing_audio_path == path_str;
+        return item;
     }
 
     if !is_system && let Some((file_path, meta, file_name)) = parse_file_body(inner_body) {
-        return ChatMessageItem {
-            msg_id,
-            db_id,
-            wire_id: wire_id.into(),
-            sender_id: sender_id.into(),
-            sender: sender.into(),
-            timestamp: timestamp.into(),
-            text: file_name.into(),
-            reply_sender: reply_sender.into(),
-            reply_text: reply_text.into(),
-            link_url: file_path.to_string_lossy().as_ref().into(),
-            image: slint::Image::default(),
-            has_image: false,
-            avatar,
-            has_avatar,
-            has_audio: false,
-            audio_duration: "".into(),
-            audio_playing: false,
-            has_folder: false,
-            has_file: true,
-            file_meta: meta.into(),
-            is_system: false,
-            is_own,
-            is_edited,
-        };
+        item.text = file_name.into();
+        item.link_url = file_path.to_string_lossy().as_ref().into();
+        item.has_file = true;
+        item.file_meta = meta.into();
+        return item;
     }
 
     if !is_system && let Some((img_path, caption)) = parse_image_body(inner_body) {
@@ -507,59 +786,25 @@ fn build_chat_item(
         } else {
             caption
         };
-        return ChatMessageItem {
-            msg_id,
-            db_id,
-            wire_id: wire_id.into(),
-            sender_id: sender_id.into(),
-            sender: sender.into(),
-            timestamp: timestamp.into(),
-            text: display_text.into(),
-            reply_sender: reply_sender.into(),
-            reply_text: reply_text.into(),
-            link_url: img_path.to_string_lossy().as_ref().into(),
-            image: img_opt.unwrap_or_default(),
-            has_image,
-            avatar,
-            has_avatar,
-            has_audio: false,
-            audio_duration: "".into(),
-            audio_playing: false,
-            has_folder: false,
-            has_file: false,
-            file_meta: "".into(),
-            is_system: false,
-            is_own,
-            is_edited,
-        };
+        item.text = display_text.into();
+        item.link_url = img_path.to_string_lossy().as_ref().into();
+        item.image = img_opt.unwrap_or_default();
+        item.has_image = has_image;
+        return item;
     }
 
     let url = extract_first_url(inner_body);
-    ChatMessageItem {
-        msg_id,
-        db_id,
-        wire_id: wire_id.into(),
-        sender_id: sender_id.into(),
-        sender: sender.into(),
-        timestamp: timestamp.into(),
-        text: inner_body.into(),
-        reply_sender: reply_sender.into(),
-        reply_text: reply_text.into(),
-        link_url: url.into(),
-        image: slint::Image::default(),
-        has_image: false,
-        avatar,
-        has_avatar,
-        has_audio: false,
-        audio_duration: "".into(),
-        audio_playing: false,
-        has_folder: false,
-        has_file: false,
-        file_meta: "".into(),
-        is_system,
-        is_own,
-        is_edited,
+    item.link_url = url.into();
+    if is_system {
+        item.text = inner_body.into();
+    } else {
+        let md = parse_markdown_message(inner_body);
+        item.text = md.prose_text.into();
+        item.has_code_block = md.has_code_block;
+        item.code_lang = md.code_lang.into();
+        item.code_body = md.code_body.into();
     }
+    item
 }
 
 fn find_cached_peer_avatar(profile_dir: &Path, short_id: &str) -> Option<PathBuf> {
@@ -684,6 +929,8 @@ fn dispatch_outbound_paths(
             timestamp_unix_ms: now_ms,
             wire_msg_id: 0,
             is_edited: false,
+            is_pinned: false,
+            delivery_status: DELIVERY_SENT,
         }) {
             Ok(id) => id as i32,
             Err(err) => {
@@ -939,6 +1186,15 @@ fn to_settings_data(
         message_density: i32::from(cfg.appearance.message_density),
         bubble_radius: i32::from(cfg.appearance.bubble_radius),
         glass_effect: cfg.appearance.glass_effect,
+        ptt_hotkey: cfg.general.ptt_hotkey.clone().into(),
+        dnd_schedule_enabled: cfg.general.dnd_schedule_enabled,
+        dnd_start_hour: cfg.general.dnd_start_hour.to_string().into(),
+        dnd_end_hour: cfg.general.dnd_end_hour.to_string().into(),
+        dnd_auto_fullscreen: cfg.general.dnd_auto_fullscreen,
+        dnd_allow_trusted_urgent: cfg.general.dnd_allow_trusted_urgent,
+        enable_shared_dropzone: cfg.transfers.enable_shared_dropzone,
+        enable_shared_clipboard: cfg.transfers.enable_shared_clipboard,
+        dropzone_max_mb: cfg.transfers.dropzone_max_mb.to_string().into(),
     }
 }
 
@@ -997,34 +1253,13 @@ fn push_chat_item(ui: &MainWindow, item: ChatMessageItem) {
 
 fn system_chat(ui: &MainWindow, sender: &str, text: String) {
     let url = extract_first_url(&text);
-    push_chat_item(
-        ui,
-        ChatMessageItem {
-            msg_id: 0,
-            db_id: 0,
-            wire_id: "".into(),
-            sender_id: "".into(),
-            sender: sender.into(),
-            timestamp: format_hms_from_ms(now_unix_ms()).into(),
-            text: text.into(),
-            reply_sender: "".into(),
-            reply_text: "".into(),
-            link_url: url.into(),
-            image: slint::Image::default(),
-            has_image: false,
-            avatar: slint::Image::default(),
-            has_avatar: false,
-            has_audio: false,
-            audio_duration: "".into(),
-            audio_playing: false,
-            has_folder: false,
-            has_file: false,
-            file_meta: "".into(),
-            is_system: true,
-            is_own: false,
-            is_edited: false,
-        },
-    );
+    let mut item = empty_chat_message_item();
+    item.sender = sender.into();
+    item.timestamp = format_hms_from_ms(now_unix_ms()).into();
+    item.text = text.into();
+    item.link_url = url.into();
+    item.is_system = true;
+    push_chat_item(ui, item);
 }
 
 fn ensure_channel_listed(ui: &MainWindow, channel: &str) {
@@ -1198,6 +1433,9 @@ fn load_scope_messages(
         let settings = ui.get_settings();
         let show_ts = settings.show_timestamps;
         let short_ts = settings.short_timestamps;
+        let reactions_map = hist
+            .load_reactions_for_scope(scope_type, scope_name, local_short)
+            .unwrap_or_default();
         match hist.load_recent(scope_type, scope_name, 100) {
             Ok(saved) => {
                 for m in saved {
@@ -1217,7 +1455,7 @@ fn load_scope_messages(
                     } else {
                         resolve_sender_avatar(ui, prof_dir, &m.sender_peer_id, is_own)
                     };
-                    model.push(build_chat_item(
+                    let mut item = build_chat_item(
                         0,
                         m.id as i32,
                         &wire_str,
@@ -1231,7 +1469,23 @@ fn load_scope_messages(
                         av_img,
                         has_av,
                         playing_audio_path,
-                    ));
+                    );
+                    item.is_pinned = m.is_pinned;
+                    item.delivery_status = i32::from(m.delivery_status);
+                    let rkey = if m.wire_msg_id > 0 {
+                        m.wire_msg_id
+                    } else {
+                        m.id.max(0) as u64
+                    };
+                    if let Some(rlist) = reactions_map.get(&rkey) {
+                        apply_reactions_to_item(&mut item, rlist);
+                    }
+                    if item.has_poll
+                        && let Ok(Some(poll)) = hist.load_poll(item.poll_id.as_str(), local_short)
+                    {
+                        apply_poll_to_item(&mut item, &poll);
+                    }
+                    model.push(item);
                 }
             }
             Err(err) => {
@@ -1244,6 +1498,8 @@ fn load_scope_messages(
             }
         }
     }
+    refresh_pinned_banner(ui, hist, scope_type, scope_name);
+    refresh_offline_queue_count(ui, hist, scope_type, scope_name);
     scroll_chat_to_bottom(ui);
 }
 
@@ -1537,6 +1793,7 @@ fn run() -> Result<()> {
         i32::from(config.appearance.bubble_radius),
         config.appearance.glass_effect,
     );
+    main_window.set_ptt_hotkey_label(config.general.ptt_hotkey.clone().into());
     main_window.set_settings(to_settings_data(
         &config,
         &paths.downloads_dir,
@@ -1574,7 +1831,12 @@ fn run() -> Result<()> {
     let peers_model = Rc::new(VecModel::<PeerItem>::default());
     let messages_model = Rc::new(VecModel::<ChatMessageItem>::default());
     let transfers_model = Rc::new(VecModel::<TransferItem>::default());
+    let dropzone_model = Rc::new(VecModel::<DropzoneItem>::default());
+    let search_results_model = Rc::new(VecModel::<SearchResultItem>::default());
     let local_short_init = identity.peer_id().short_hex();
+    let init_reactions = history
+        .load_reactions_for_scope("channel", "#Main", &local_short_init)
+        .unwrap_or_default();
 
     match history.load_recent("channel", "#Main", 100) {
         Ok(saved) => {
@@ -1609,7 +1871,7 @@ fn run() -> Result<()> {
                 } else {
                     (slint::Image::default(), false)
                 };
-                messages_model.push(build_chat_item(
+                let mut item = build_chat_item(
                     0,
                     m.id as i32,
                     &wire_str,
@@ -1623,7 +1885,23 @@ fn run() -> Result<()> {
                     av_img,
                     has_av,
                     "",
-                ));
+                );
+                item.is_pinned = m.is_pinned;
+                item.delivery_status = i32::from(m.delivery_status);
+                let rkey = if m.wire_msg_id > 0 {
+                    m.wire_msg_id
+                } else {
+                    m.id.max(0) as u64
+                };
+                if let Some(rlist) = init_reactions.get(&rkey) {
+                    apply_reactions_to_item(&mut item, rlist);
+                }
+                if item.has_poll
+                    && let Ok(Some(poll)) = history.load_poll(item.poll_id.as_str(), &local_short_init)
+                {
+                    apply_poll_to_item(&mut item, &poll);
+                }
+                messages_model.push(item);
             }
         }
         Err(err) => {
@@ -1636,6 +1914,9 @@ fn run() -> Result<()> {
     main_window.set_peers(ModelRc::from(peers_model));
     main_window.set_messages(ModelRc::from(messages_model));
     main_window.set_transfers(ModelRc::from(transfers_model));
+    main_window.set_dropzone_items(ModelRc::from(dropzone_model));
+    main_window.set_search_results(ModelRc::from(search_results_model));
+    refresh_pinned_banner(&main_window, &history, "channel", "#Main");
     {
         let ui_weak_scroll = main_window.as_weak();
         slint::Timer::single_shot(Duration::from_millis(120), move || {
@@ -1649,6 +1930,11 @@ fn run() -> Result<()> {
     let nic_raw_names = Arc::new(Mutex::new(nic_raw_list));
     let peer_directory: Arc<Mutex<HashMap<String, PeerDirEntry>>> =
         Arc::new(Mutex::new(HashMap::new()));
+    let local_dropzone_paths: Arc<Mutex<HashMap<String, PathBuf>>> =
+        Arc::new(Mutex::new(HashMap::new()));
+    let dnd_auto_active = Arc::new(AtomicBool::new(false));
+    let voice_state = Arc::new(Mutex::new(VoiceCallSession::default()));
+    let live_voice_playback: Arc<Mutex<Option<LiveVoicePlayback>>> = Arc::new(Mutex::new(None));
     let current_status = Arc::new(Mutex::new(init_status));
     {
         let h_init = p2p_handle.clone();
@@ -1871,10 +2157,13 @@ fn run() -> Result<()> {
         let status_away = current_status.clone();
         let h_away = p2p_handle.clone();
         let ui_weak_away = main_window.as_weak();
+        let dnd_auto_loop = dnd_auto_active.clone();
+        let title_away = window_title.clone();
         rt.spawn(async move {
             let mut auto_away_active = false;
             let mut last_os_dark = is_windows_dark_mode();
             let mut last_reduced_motion = is_windows_reduced_motion();
+            let mut last_auto_dnd = false;
             let mut sub_ticks: u32 = 0;
             let mut tick = tokio::time::interval(Duration::from_secs(4));
             loop {
@@ -1882,10 +2171,20 @@ fn run() -> Result<()> {
                 sub_ticks = sub_ticks.wrapping_add(1);
                 let cur_os_dark = is_windows_dark_mode();
                 let cur_reduced_motion = is_windows_reduced_motion();
-                let theme_mode = cfg_away
+                let (theme_mode, cur_auto_dnd) = cfg_away
                     .lock()
-                    .map(|c| c.appearance.theme)
-                    .unwrap_or(ThemeMode::System);
+                    .map(|c| (c.appearance.theme, compute_auto_dnd(&c, &title_away)))
+                    .unwrap_or((ThemeMode::System, false));
+                if cur_auto_dnd != last_auto_dnd {
+                    last_auto_dnd = cur_auto_dnd;
+                    dnd_auto_loop.store(cur_auto_dnd, Ordering::SeqCst);
+                    let ui_w = ui_weak_away.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = ui_w.upgrade() {
+                            ui.set_dnd_auto_active(cur_auto_dnd);
+                        }
+                    });
+                }
                 if cur_os_dark != last_os_dark {
                     last_os_dark = cur_os_dark;
                     if theme_mode == ThemeMode::System {
@@ -2650,6 +2949,8 @@ fn run() -> Result<()> {
                                 timestamp_unix_ms: now_ms,
                                 wire_msg_id: 0,
                                 is_edited: false,
+                                is_pinned: false,
+                                delivery_status: DELIVERY_SENT,
                             })
                             .unwrap_or(0) as i32;
                         if is_viewing {
@@ -2696,6 +2997,8 @@ fn run() -> Result<()> {
                                 timestamp_unix_ms: now_ms,
                                 wire_msg_id: wire_id,
                                 is_edited: false,
+                                is_pinned: false,
+                                delivery_status: DELIVERY_SENT,
                             })
                             .unwrap_or(0) as i32;
                         if is_viewing {
@@ -2765,6 +3068,8 @@ fn run() -> Result<()> {
                             timestamp_unix_ms: now_ms,
                             wire_msg_id: 0,
                             is_edited: false,
+                            is_pinned: false,
+                            delivery_status: DELIVERY_SENT,
                         })
                         .unwrap_or(0) as i32;
                     if is_viewing {
@@ -2819,6 +3124,8 @@ fn run() -> Result<()> {
                             timestamp_unix_ms: now_ms,
                             wire_msg_id: wire_id,
                             is_edited: false,
+                            is_pinned: false,
+                            delivery_status: DELIVERY_SENT,
                         })
                         .unwrap_or(0) as i32;
                     if is_viewing {
@@ -2893,12 +3200,16 @@ fn run() -> Result<()> {
                 .downcast_ref::<VecModel<ChatMessageItem>>()
             {
                 let url = extract_first_url(&new_text);
+                let md = parse_markdown_message(&new_text);
                 for i in 0..model.row_count() {
                     if let Some(mut row) = model.row_data(i) {
                         let matches_db = db_id > 0 && row.db_id == db_id;
                         let matches_wire = !wire_str.is_empty() && row.wire_id.as_str() == wire_str;
                         if matches_db || matches_wire {
-                            row.text = new_text.clone().into();
+                            row.text = md.prose_text.clone().into();
+                            row.has_code_block = md.has_code_block;
+                            row.code_lang = md.code_lang.clone().into();
+                            row.code_body = md.code_body.clone().into();
                             row.link_url = url.into();
                             row.is_edited = true;
                             model.set_row_data(i, row);
@@ -3086,14 +3397,17 @@ fn run() -> Result<()> {
             }
             let priv_id = ui.get_private_target_id().to_string();
             let active_ch = ui.get_active_channel().to_string();
-            let res = if !priv_id.is_empty() {
-                hist.clear_scope("private", &priv_id)
+            let (scope_type, scope_name) = if !priv_id.is_empty() {
+                ("private", priv_id.as_str())
             } else {
-                hist.clear_scope("channel", &active_ch)
+                ("channel", active_ch.as_str())
             };
+            let res = hist.clear_scope(scope_type, scope_name);
             if let Err(err) = res {
                 error!(error = %err, "Error limpiando historial de chat");
             }
+            refresh_pinned_banner(&ui, &hist, scope_type, scope_name);
+            refresh_offline_queue_count(&ui, &hist, scope_type, scope_name);
         });
     }
 
@@ -3557,6 +3871,8 @@ fn run() -> Result<()> {
         let ui_weak = main_window.as_weak();
         let st_save = current_status.clone();
         let ts_save = toast_seq.clone();
+        let dnd_auto_save = dnd_auto_active.clone();
+        let title_save = window_title.clone();
 
         main_window.on_save_settings(move |s| {
             if let Ok(mut cfg) = cfg_save.lock() {
@@ -3685,6 +4001,27 @@ fn run() -> Result<()> {
                 cfg.appearance.bubble_radius = s.bubble_radius.clamp(0, 2) as u8;
                 cfg.appearance.glass_effect = s.glass_effect;
 
+                let ptt_clean = s.ptt_hotkey.trim();
+                cfg.general.ptt_hotkey = if ptt_clean.is_empty() {
+                    "F9".to_string()
+                } else {
+                    ptt_clean.to_string()
+                };
+                cfg.general.dnd_schedule_enabled = s.dnd_schedule_enabled;
+                if let Ok(sh) = s.dnd_start_hour.trim().parse::<u8>() {
+                    cfg.general.dnd_start_hour = sh.min(23);
+                }
+                if let Ok(eh) = s.dnd_end_hour.trim().parse::<u8>() {
+                    cfg.general.dnd_end_hour = eh.min(23);
+                }
+                cfg.general.dnd_auto_fullscreen = s.dnd_auto_fullscreen;
+                cfg.general.dnd_allow_trusted_urgent = s.dnd_allow_trusted_urgent;
+                cfg.transfers.enable_shared_dropzone = s.enable_shared_dropzone;
+                cfg.transfers.enable_shared_clipboard = s.enable_shared_clipboard;
+                if let Ok(dz_mb) = s.dropzone_max_mb.trim().parse::<u64>() {
+                    cfg.transfers.dropzone_max_mb = dz_mb.max(1);
+                }
+
                 register_windows_toast_identity(&cfg.notifications.toast_app_name);
                 if let Err(err) = set_windows_startup(
                     cfg.general.launch_on_windows_startup,
@@ -3698,6 +4035,9 @@ fn run() -> Result<()> {
                 }
 
                 let new_nick = cfg.general.nickname.clone();
+                let new_ptt_label = cfg.general.ptt_hotkey.clone();
+                let auto_dnd_now = compute_auto_dnd(&cfg, &title_save);
+                dnd_auto_save.store(auto_dnd_now, Ordering::SeqCst);
                 let font_px = f32::from(cfg.appearance.chat_font_size);
                 let accent_idx = i32::from(cfg.appearance.accent_index);
                 let show_av = cfg.appearance.show_avatars_in_chat;
@@ -3730,6 +4070,8 @@ fn run() -> Result<()> {
                         nic_summary.into()
                     });
                     ui.set_settings(saved_settings);
+                    ui.set_ptt_hotkey_label(new_ptt_label.into());
+                    ui.set_dnd_auto_active(auto_dnd_now);
                     ui.set_nickname(new_nick.clone().into());
                     ui.set_chat_font_px(font_px);
                     ui.invoke_set_os_dark_mode(os_dark_now);
@@ -4002,6 +4344,9 @@ fn run() -> Result<()> {
         let nudge_cd = last_outbound_nudge.clone();
         let wire_seq = client_wire_seq.clone();
         let ts_send = toast_seq.clone();
+        let st_send = current_status.clone();
+        let cfg_path_send = paths.config_path.clone();
+        let voice_send = voice_state.clone();
 
         main_window.on_send_input(move |raw| {
             let Some(ui) = ui_weak.upgrade() else {
@@ -4054,13 +4399,13 @@ fn run() -> Result<()> {
                     let (own_av, has_own_av) = resolve_sender_avatar(&ui, None, &local_short, true);
 
                     if !private_id.is_empty() {
+                        let wire_id = next_client_wire_id(&wire_seq);
+                        ensure_chat_tab(&ui, &private_id, &private_nick, "private");
                         if let Some(target_peer) = dir_chat
                             .lock()
                             .ok()
                             .and_then(|g| g.get(&private_id).map(|e| e.peer_id))
                         {
-                            let wire_id = next_client_wire_id(&wire_seq);
-                            ensure_chat_tab(&ui, &private_id, &private_nick, "private");
                             let db_id = match hist.insert_message(&StoredMessage {
                                 id: 0,
                                 scope_type: "private".to_string(),
@@ -4072,6 +4417,8 @@ fn run() -> Result<()> {
                                 timestamp_unix_ms: now_ms,
                                 wire_msg_id: wire_id,
                                 is_edited: false,
+                                is_pinned: false,
+                                delivery_status: DELIVERY_SENT,
                             }) {
                                 Ok(id) => id as i32,
                                 Err(err) => {
@@ -4115,10 +4462,57 @@ fn run() -> Result<()> {
                                 }
                             });
                         } else {
-                            system_chat(
+                            let db_id = match hist.insert_message(&StoredMessage {
+                                id: 0,
+                                scope_type: "private".to_string(),
+                                scope_name: private_id.clone(),
+                                sender_peer_id: local_short.clone(),
+                                sender_nick: my_nick.clone(),
+                                body: final_text.clone(),
+                                is_system: false,
+                                timestamp_unix_ms: now_ms,
+                                wire_msg_id: wire_id,
+                                is_edited: false,
+                                is_pinned: false,
+                                delivery_status: DELIVERY_QUEUED,
+                            }) {
+                                Ok(id) => id as i32,
+                                Err(err) => {
+                                    error!(error = %err, "Error guardando mensaje privado en cola");
+                                    0
+                                }
+                            };
+                            if let Err(err) = hist.enqueue_outbox(
+                                &private_id,
+                                wire_id,
+                                &final_text,
+                                reply_to_msg_id,
+                                now_ms,
+                            ) {
+                                warn!(error = %err, "No se pudo añadir mensaje a pending_outbox");
+                            }
+                            let mut item = build_chat_item(
+                                0,
+                                db_id,
+                                &wire_id.to_string(),
+                                &local_short,
+                                &my_nick,
+                                ts_str.to_string(),
+                                &final_text,
+                                false,
+                                true,
+                                false,
+                                own_av,
+                                has_own_av,
+                                "",
+                            );
+                            item.delivery_status = i32::from(DELIVERY_QUEUED);
+                            push_chat_item(&ui, item);
+                            refresh_offline_queue_count(&ui, &hist, "private", &private_id);
+                            show_ui_toast(
                                 &ui,
-                                "Privado",
-                                format!("{private_nick} no está conectado en este momento."),
+                                &ts_send,
+                                &format!("{private_nick} está offline · mensaje guardado en cola."),
                             );
                         }
                         return;
@@ -4136,6 +4530,8 @@ fn run() -> Result<()> {
                         timestamp_unix_ms: now_ms,
                         wire_msg_id: wire_id,
                         is_edited: false,
+                        is_pinned: false,
+                        delivery_status: DELIVERY_SENT,
                     }) {
                         Ok(id) => id as i32,
                         Err(err) => {
@@ -4230,6 +4626,8 @@ fn run() -> Result<()> {
                                     timestamp_unix_ms: now_ms,
                                     wire_msg_id: wire_id,
                                     is_edited: false,
+                                    is_pinned: false,
+                                    delivery_status: DELIVERY_SENT,
                                 })
                                 .unwrap_or(0) as i32;
                             if private_id == target_short {
@@ -4421,6 +4819,204 @@ fn run() -> Result<()> {
                                 .await;
                         });
                     }
+                    IrcCommand::Poll { question, options } => {
+                        let wire_id = next_client_wire_id(&wire_seq);
+                        let poll_id = format!("poll_{now_ms}_{wire_id}");
+                        let (scope_type, scope_name, chat_scope, target_peer) =
+                            if !private_id.is_empty() {
+                                let tp = dir_chat
+                                    .lock()
+                                    .ok()
+                                    .and_then(|g| g.get(&private_id).map(|e| e.peer_id));
+                                ("private", private_id.clone(), ChatScope::Private, tp)
+                            } else {
+                                (
+                                    "channel",
+                                    active_channel.clone(),
+                                    ChatScope::Channel(active_channel.clone()),
+                                    None,
+                                )
+                            };
+                        if let Err(err) = hist.create_poll(
+                            &poll_id,
+                            scope_type,
+                            &scope_name,
+                            &local_short,
+                            &my_nick,
+                            &question,
+                            &options,
+                            false,
+                            now_ms,
+                        ) {
+                            warn!(error = %err, "Error creando encuesta en SQLite");
+                        }
+                        let body = encode_poll_body(&poll_id);
+                        let db_id = hist
+                            .insert_message(&StoredMessage {
+                                id: 0,
+                                scope_type: scope_type.to_string(),
+                                scope_name,
+                                sender_peer_id: local_short.clone(),
+                                sender_nick: my_nick.clone(),
+                                body: body.clone(),
+                                is_system: false,
+                                timestamp_unix_ms: now_ms,
+                                wire_msg_id: wire_id,
+                                is_edited: false,
+                                is_pinned: false,
+                                delivery_status: DELIVERY_SENT,
+                            })
+                            .unwrap_or(0) as i32;
+                        let (own_av, has_own_av) =
+                            resolve_sender_avatar(&ui, None, &local_short, true);
+                        let mut item = build_chat_item(
+                            0,
+                            db_id,
+                            &wire_id.to_string(),
+                            &local_short,
+                            &my_nick,
+                            ts_str.to_string(),
+                            &body,
+                            false,
+                            true,
+                            false,
+                            own_av,
+                            has_own_av,
+                            "",
+                        );
+                        if let Ok(Some(poll_rec)) = hist.load_poll(&poll_id, &local_short) {
+                            apply_poll_to_item(&mut item, &poll_rec);
+                        }
+                        push_chat_item(&ui, item);
+                        let h = handle.clone();
+                        rt_handle.spawn(async move {
+                            let _ = h
+                                .send_command(NetCommand::CreatePoll {
+                                    scope: chat_scope,
+                                    target_peer,
+                                    poll_id,
+                                    question,
+                                    options,
+                                    allow_multiple: false,
+                                })
+                                .await;
+                        });
+                    }
+                    IrcCommand::Dnd { minutes } => {
+                        let currently_dnd = st_send
+                            .lock()
+                            .map(|s| *s == PresenceStatus::DoNotDisturb)
+                            .unwrap_or(false);
+                        let next_status = if currently_dnd && minutes.is_none() {
+                            PresenceStatus::Available
+                        } else {
+                            PresenceStatus::DoNotDisturb
+                        };
+                        if let Ok(mut g) = st_send.lock() {
+                            *g = next_status;
+                        }
+                        ui.set_status_index(index_from_status(next_status));
+                        let msg_str = if next_status == PresenceStatus::DoNotDisturb {
+                            if let Some(m) = minutes {
+                                format!("No molestar ({m} min)")
+                            } else {
+                                "No molestar".to_string()
+                            }
+                        } else {
+                            String::new()
+                        };
+                        ui.set_status_message(msg_str.clone().into());
+                        if let Ok(mut cfg) = cfg_chat.lock() {
+                            cfg.general.status = next_status;
+                            cfg.general.status_message = msg_str.clone();
+                            let _ = cfg.save(&cfg_path_send);
+                        }
+                        let h = handle.clone();
+                        let nick_c = my_nick.clone();
+                        rt_handle.spawn(async move {
+                            let _ = h
+                                .send_command(NetCommand::UpdatePresence {
+                                    nickname: nick_c,
+                                    status: next_status,
+                                    status_message: msg_str,
+                                })
+                                .await;
+                        });
+                        if let Some(m) = minutes
+                            && m > 0
+                            && next_status == PresenceStatus::DoNotDisturb
+                        {
+                            let ui_t = ui_weak.clone();
+                            let st_t = st_send.clone();
+                            let h_t = handle.clone();
+                            let rt_t = rt_handle.clone();
+                            let nick_t = my_nick.clone();
+                            slint::Timer::single_shot(
+                                Duration::from_secs(u64::from(m) * 60),
+                                move || {
+                                    if let Ok(mut g) = st_t.lock()
+                                        && *g == PresenceStatus::DoNotDisturb
+                                    {
+                                        *g = PresenceStatus::Available;
+                                        if let Some(u) = ui_t.upgrade() {
+                                            u.set_status_index(0);
+                                            u.set_status_message("".into());
+                                        }
+                                        let hc = h_t.clone();
+                                        let nc = nick_t.clone();
+                                        rt_t.spawn(async move {
+                                            let _ = hc
+                                                .send_command(NetCommand::UpdatePresence {
+                                                    nickname: nc,
+                                                    status: PresenceStatus::Available,
+                                                    status_message: String::new(),
+                                                })
+                                                .await;
+                                        });
+                                    }
+                                },
+                            );
+                        }
+                        show_ui_toast(
+                            &ui,
+                            &ts_send,
+                            if next_status == PresenceStatus::DoNotDisturb {
+                                "Modo No molestar activado."
+                            } else {
+                                "Modo Disponible restaurado."
+                            },
+                        );
+                    }
+                    IrcCommand::Call => {
+                        let cur_voice = voice_send.lock().map(|v| v.state).unwrap_or(0);
+                        if cur_voice != 0 {
+                            ui.invoke_hangup_voice_call_clicked();
+                        } else {
+                            let target = if !private_id.is_empty() {
+                                private_id
+                            } else {
+                                ui.get_selected_peer_id().to_string()
+                            };
+                            if target.is_empty() {
+                                system_chat(
+                                    &ui,
+                                    "Llamada",
+                                    "Abre un chat privado o selecciona un usuario antes de usar /call."
+                                        .to_string(),
+                                );
+                            } else {
+                                ui.invoke_start_voice_call_clicked(target.into());
+                            }
+                        }
+                    }
+                    IrcCommand::Search { query } => {
+                        ui.set_global_search_query(query.clone().into());
+                        ui.set_show_global_search(true);
+                        ui.invoke_global_search_changed(query.into());
+                    }
+                    IrcCommand::ClipboardShare => {
+                        ui.invoke_share_clipboard_clicked();
+                    }
                     IrcCommand::Help => {
                         system_chat(
                             &ui,
@@ -4430,6 +5026,8 @@ fn run() -> Result<()> {
                                 "/me <acción> · /msg <par> <texto> · /join <#canal> [clave] · ",
                                 "/leave [#canal]\n",
                                 "/nick <nombre> · /topic <tema> · /mass <aviso> · /nudge · ",
+                                "/poll \"Pregunta\" \"Opción A\" \"Opción B\"\n",
+                                "/dnd [min] · /call · /search <texto> · /clip · ",
                                 "/whois <par> · /connect <IP:Puerto> · /clear",
                             )
                             .to_string(),
@@ -4694,6 +5292,981 @@ fn run() -> Result<()> {
         });
     }
 
+    // 1) Búsqueda global (Ctrl+K) y en chat (Ctrl+F)
+    {
+        let ui_weak = main_window.as_weak();
+        let hist = history.clone();
+        main_window.on_global_search_changed(move |query| {
+            let Some(ui) = ui_weak.upgrade() else {
+                return;
+            };
+            let q = query.trim().to_string();
+            let show_ts = ui.get_settings().show_timestamps;
+            let short_ts = ui.get_settings().short_timestamps;
+            if let Some(model) = ui
+                .get_search_results()
+                .as_any()
+                .downcast_ref::<VecModel<SearchResultItem>>()
+            {
+                model.clear();
+                if q.is_empty() {
+                    return;
+                }
+                if let Ok(hits) = hist.search_messages(&q, None, 40) {
+                    for m in hits {
+                        let (scope_kind, scope_title) = if m.scope_type == "private" {
+                            let title = find_tab_title(&ui, &m.scope_name, "private");
+                            ("private", format!("Privado · {title}"))
+                        } else {
+                            let k = if m.scope_name == "#Main" {
+                                "main"
+                            } else {
+                                "channel"
+                            };
+                            (k, m.scope_name.clone())
+                        };
+                        let (_, _, clean) = extract_quote_prefix(&m.body);
+                        let snippet: String = clean.replace('\n', " ").chars().take(120).collect();
+                        let ts = if show_ts {
+                            format_ts_from_ms(m.timestamp_unix_ms, short_ts)
+                        } else {
+                            format_hms_from_ms(m.timestamp_unix_ms)
+                        };
+                        model.push(SearchResultItem {
+                            db_id: m.id as i32,
+                            scope_kind: scope_kind.into(),
+                            scope_id: m.scope_name.into(),
+                            scope_title: scope_title.into(),
+                            sender: m.sender_nick.into(),
+                            timestamp: ts.into(),
+                            snippet: snippet.into(),
+                        });
+                    }
+                }
+            }
+        });
+    }
+
+    {
+        let ui_weak = main_window.as_weak();
+        let hist = history.clone();
+        let local_short_sr = identity.peer_id().short_hex();
+        let prof_dir_sr = paths.profile_dir.clone();
+        let playing_sr = playing_audio_path.clone();
+        main_window.on_search_result_clicked(move |scope_kind, scope_id, _db_id| {
+            let Some(ui) = ui_weak.upgrade() else {
+                return;
+            };
+            ui.set_show_global_search(false);
+            let sid = scope_id.to_string();
+            let cur_play = playing_sr.lock().map(|g| g.clone()).unwrap_or_default();
+            if scope_kind.as_str() == "private" {
+                let nick = find_tab_title(&ui, &sid, "private");
+                ensure_chat_tab(&ui, &sid, &nick, "private");
+                reset_tab_unread(&ui, &sid, "private");
+                ui.set_private_target_id(sid.clone().into());
+                ui.set_private_target_nick(nick.into());
+                load_scope_messages(
+                    &ui,
+                    &hist,
+                    &local_short_sr,
+                    Some(&prof_dir_sr),
+                    "private",
+                    &sid,
+                    &cur_play,
+                );
+            } else {
+                let kind = if sid == "#Main" { "main" } else { "channel" };
+                ensure_channel_listed(&ui, &sid);
+                ensure_chat_tab(&ui, &sid, &sid, kind);
+                reset_tab_unread(&ui, &sid, kind);
+                ui.set_private_target_id("".into());
+                ui.set_private_target_nick("".into());
+                ui.set_active_channel(sid.clone().into());
+                load_scope_messages(
+                    &ui,
+                    &hist,
+                    &local_short_sr,
+                    Some(&prof_dir_sr),
+                    "channel",
+                    &sid,
+                    &cur_play,
+                );
+            }
+        });
+    }
+
+    {
+        let ui_weak = main_window.as_weak();
+        main_window.on_in_chat_search_changed(move |query| {
+            let Some(ui) = ui_weak.upgrade() else {
+                return;
+            };
+            let q = query.trim().to_ascii_lowercase();
+            if q.is_empty() {
+                ui.set_in_chat_match_count(0);
+                return;
+            }
+            let mut count: i32 = 0;
+            if let Some(model) = ui
+                .get_messages()
+                .as_any()
+                .downcast_ref::<VecModel<ChatMessageItem>>()
+            {
+                for i in 0..model.row_count() {
+                    if let Some(row) = model.row_data(i)
+                        && (row.text.to_ascii_lowercase().contains(&q)
+                            || row.sender.to_ascii_lowercase().contains(&q)
+                            || row.code_body.to_ascii_lowercase().contains(&q))
+                    {
+                        count += 1;
+                    }
+                }
+            }
+            ui.set_in_chat_match_count(count);
+        });
+    }
+
+    // 2) Reacciones, Mensajes fijados y Encuestas
+    {
+        let h = p2p_handle.clone();
+        let rt_h = rt.handle().clone();
+        let ui_weak = main_window.as_weak();
+        let hist = history.clone();
+        let dir_r = peer_directory.clone();
+        let local_short_r = identity.peer_id().short_hex();
+        main_window.on_react_message_clicked(move |db_id, wire_id_str, emoji| {
+            let Some(ui) = ui_weak.upgrade() else {
+                return;
+            };
+            let em = emoji.trim().to_string();
+            if em.is_empty() {
+                return;
+            }
+            let wire_id = wire_id_str
+                .trim()
+                .parse::<u64>()
+                .ok()
+                .or_else(|| (db_id > 0).then_some(db_id as u64))
+                .unwrap_or(0);
+            if wire_id == 0 {
+                return;
+            }
+            let (stype, sname) = active_scope_tuple(&ui);
+            if let Err(err) = hist.toggle_reaction(stype, &sname, wire_id, &local_short_r, &em) {
+                warn!(error = %err, "Error alternando reacción local");
+            }
+            refresh_scope_reactions_in_ui(&ui, &hist, stype, &sname, &local_short_r);
+
+            let (scope, target_peer) = if stype == "private" {
+                let tp = dir_r
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.get(&sname).map(|e| e.peer_id));
+                (ChatScope::Private, tp)
+            } else {
+                (ChatScope::Channel(sname), None)
+            };
+            if !matches!(scope, ChatScope::Private) || target_peer.is_some() {
+                let hc = h.clone();
+                rt_h.spawn(async move {
+                    let _ = hc
+                        .send_command(NetCommand::ToggleReaction {
+                            scope,
+                            target_peer,
+                            target_msg_id: wire_id,
+                            emoji: em,
+                        })
+                        .await;
+                });
+            }
+        });
+    }
+
+    {
+        let h = p2p_handle.clone();
+        let rt_h = rt.handle().clone();
+        let ui_weak = main_window.as_weak();
+        let hist = history.clone();
+        let dir_p = peer_directory.clone();
+        let ts_p = toast_seq.clone();
+        main_window.on_pin_message_clicked(move |db_id, wire_id_str, pinned| {
+            let Some(ui) = ui_weak.upgrade() else {
+                return;
+            };
+            let (stype, sname) = active_scope_tuple(&ui);
+            let wire_str = wire_id_str.trim().to_string();
+            let wire_id = wire_str.parse::<u64>().unwrap_or(0);
+            if db_id > 0 {
+                let _ = hist.set_message_pinned(i64::from(db_id), pinned);
+            } else if wire_id > 0 {
+                let _ = hist.set_message_pinned_by_wire(stype, &sname, wire_id, pinned);
+            }
+            if let Some(model) = ui
+                .get_messages()
+                .as_any()
+                .downcast_ref::<VecModel<ChatMessageItem>>()
+            {
+                for i in 0..model.row_count() {
+                    if let Some(mut row) = model.row_data(i) {
+                        let matches_db = db_id > 0 && row.db_id == db_id;
+                        let matches_wire = !wire_str.is_empty() && row.wire_id.as_str() == wire_str;
+                        if matches_db || matches_wire {
+                            row.is_pinned = pinned;
+                            model.set_row_data(i, row);
+                            break;
+                        }
+                    }
+                }
+            }
+            refresh_pinned_banner(&ui, &hist, stype, &sname);
+            show_ui_toast(
+                &ui,
+                &ts_p,
+                if pinned {
+                    "Mensaje fijado en el canal."
+                } else {
+                    "Mensaje desfijado."
+                },
+            );
+            if wire_id > 0 {
+                let (scope, target_peer) = if stype == "private" {
+                    let tp = dir_p
+                        .lock()
+                        .ok()
+                        .and_then(|g| g.get(&sname).map(|e| e.peer_id));
+                    (ChatScope::Private, tp)
+                } else {
+                    (ChatScope::Channel(sname), None)
+                };
+                if !matches!(scope, ChatScope::Private) || target_peer.is_some() {
+                    let hc = h.clone();
+                    rt_h.spawn(async move {
+                        let _ = hc
+                            .send_command(NetCommand::PinMessage {
+                                scope,
+                                target_peer,
+                                target_msg_id: wire_id,
+                                pinned,
+                            })
+                            .await;
+                    });
+                }
+            }
+        });
+    }
+
+    {
+        let h = p2p_handle.clone();
+        let rt_h = rt.handle().clone();
+        let ui_weak = main_window.as_weak();
+        let hist = history.clone();
+        let cfg_poll = shared_config.clone();
+        let dir_poll = peer_directory.clone();
+        let local_short_poll = identity.peer_id().short_hex();
+        let wire_seq_poll = client_wire_seq.clone();
+        main_window.on_create_poll_clicked(move |question, opt1, opt2, opt3, allow_multi| {
+            let Some(ui) = ui_weak.upgrade() else {
+                return;
+            };
+            let q = question.trim().to_string();
+            let options: Vec<String> = [opt1.as_str(), opt2.as_str(), opt3.as_str()]
+                .into_iter()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+                .collect();
+            if q.is_empty() || options.len() < 2 {
+                system_chat(
+                    &ui,
+                    "Encuesta",
+                    "Escribe una pregunta y al menos 2 opciones.".to_string(),
+                );
+                return;
+            }
+            let (my_nick, show_ts, short_ts) = cfg_poll
+                .lock()
+                .map(|c| {
+                    (
+                        c.general.nickname.clone(),
+                        c.appearance.show_timestamps,
+                        c.appearance.short_timestamps,
+                    )
+                })
+                .unwrap_or_else(|_| ("Usuario".to_string(), true, false));
+            let now_ms = now_unix_ms();
+            let wire_id = next_client_wire_id(&wire_seq_poll);
+            let poll_id = format!("poll_{now_ms}_{wire_id}");
+            let (stype, sname) = active_scope_tuple(&ui);
+            let (chat_scope, target_peer) = if stype == "private" {
+                let tp = dir_poll
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.get(&sname).map(|e| e.peer_id));
+                (ChatScope::Private, tp)
+            } else {
+                (ChatScope::Channel(sname.clone()), None)
+            };
+
+            let _ = hist.create_poll(
+                &poll_id,
+                stype,
+                &sname,
+                &local_short_poll,
+                &my_nick,
+                &q,
+                &options,
+                allow_multi,
+                now_ms,
+            );
+            let body = encode_poll_body(&poll_id);
+            let db_id = hist
+                .insert_message(&StoredMessage {
+                    id: 0,
+                    scope_type: stype.to_string(),
+                    scope_name: sname,
+                    sender_peer_id: local_short_poll.clone(),
+                    sender_nick: my_nick.clone(),
+                    body: body.clone(),
+                    is_system: false,
+                    timestamp_unix_ms: now_ms,
+                    wire_msg_id: wire_id,
+                    is_edited: false,
+                    is_pinned: false,
+                    delivery_status: DELIVERY_SENT,
+                })
+                .unwrap_or(0) as i32;
+            let ts_str = if show_ts {
+                format_ts_from_ms(now_ms, short_ts)
+            } else {
+                String::new()
+            };
+            let (own_av, has_own_av) = resolve_sender_avatar(&ui, None, &local_short_poll, true);
+            let mut item = build_chat_item(
+                0,
+                db_id,
+                &wire_id.to_string(),
+                &local_short_poll,
+                &my_nick,
+                ts_str,
+                &body,
+                false,
+                true,
+                false,
+                own_av,
+                has_own_av,
+                "",
+            );
+            if let Ok(Some(poll_rec)) = hist.load_poll(&poll_id, &local_short_poll) {
+                apply_poll_to_item(&mut item, &poll_rec);
+            }
+            push_chat_item(&ui, item);
+
+            if !matches!(chat_scope, ChatScope::Private) || target_peer.is_some() {
+                let hc = h.clone();
+                rt_h.spawn(async move {
+                    let _ = hc
+                        .send_command(NetCommand::CreatePoll {
+                            scope: chat_scope,
+                            target_peer,
+                            poll_id,
+                            question: q,
+                            options,
+                            allow_multiple: allow_multi,
+                        })
+                        .await;
+                });
+            }
+        });
+    }
+
+    {
+        let h = p2p_handle.clone();
+        let rt_h = rt.handle().clone();
+        let ui_weak = main_window.as_weak();
+        let hist = history.clone();
+        let dir_v = peer_directory.clone();
+        let local_short_v = identity.peer_id().short_hex();
+        main_window.on_vote_poll_clicked(move |poll_id, option_idx| {
+            let Some(ui) = ui_weak.upgrade() else {
+                return;
+            };
+            let pid = poll_id.to_string();
+            let oidx = option_idx.max(0) as u32;
+            if let Err(err) = hist.cast_poll_vote(&pid, &local_short_v, oidx) {
+                warn!(error = %err, "Error registrando voto local en encuesta");
+            }
+            refresh_poll_in_ui(&ui, &hist, &pid, &local_short_v);
+            let (stype, sname) = active_scope_tuple(&ui);
+            let (scope, target_peer) = if stype == "private" {
+                let tp = dir_v
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.get(&sname).map(|e| e.peer_id));
+                (ChatScope::Private, tp)
+            } else {
+                (ChatScope::Channel(sname), None)
+            };
+            if !matches!(scope, ChatScope::Private) || target_peer.is_some() {
+                let hc = h.clone();
+                rt_h.spawn(async move {
+                    let _ = hc
+                        .send_command(NetCommand::VotePoll {
+                            scope,
+                            target_peer,
+                            poll_id: pid,
+                            option_index: oidx,
+                        })
+                        .await;
+                });
+            }
+        });
+    }
+
+    // 3) Llamadas de voz P2P y Push-to-Talk
+    {
+        let h = p2p_handle.clone();
+        let rt_h = rt.handle().clone();
+        let ui_weak = main_window.as_weak();
+        let dir_vc = peer_directory.clone();
+        let voice_vc = voice_state.clone();
+        let ts_vc = toast_seq.clone();
+        main_window.on_start_voice_call_clicked(move |target_short_raw| {
+            let Some(ui) = ui_weak.upgrade() else {
+                return;
+            };
+            let short = target_short_raw.trim().to_string();
+            let Some((tp, tnick)) = dir_vc
+                .lock()
+                .ok()
+                .and_then(|g| g.get(&short).map(|e| (e.peer_id, e.nickname.clone())))
+            else {
+                show_ui_toast(&ui, &ts_vc, "El par no está conectado para llamada de voz.");
+                return;
+            };
+            let call_id = now_unix_ms() ^ 0x5A17_0001;
+            if let Ok(mut vs) = voice_vc.lock() {
+                if vs.state != 0 {
+                    show_ui_toast(&ui, &ts_vc, "Ya hay una llamada de voz en curso.");
+                    return;
+                }
+                vs.state = 1;
+                vs.call_id = call_id;
+                vs.target_peer = Some(tp);
+                vs.target_short = short.clone();
+                vs.target_nick = tnick.clone();
+                vs.scope = Some(ChatScope::Private);
+                vs.started_at = None;
+                vs.seq = 0;
+            }
+            ui.set_voice_call_state(1);
+            ui.set_voice_call_peer_nick(tnick.into());
+            ui.set_voice_call_timer("0:00".into());
+            ui.set_voice_peer_speaking(false);
+            let hc = h.clone();
+            rt_h.spawn(async move {
+                let _ = hc
+                    .send_command(NetCommand::SendVoiceSignal {
+                        target_peer: Some(tp),
+                        scope: ChatScope::Private,
+                        call_id,
+                        signal: VoiceSignalKind::Offer,
+                    })
+                    .await;
+            });
+        });
+    }
+
+    {
+        let h = p2p_handle.clone();
+        let rt_h = rt.handle().clone();
+        let ui_weak = main_window.as_weak();
+        let voice_ac = voice_state.clone();
+        let live_voice_ac = live_voice_playback.clone();
+        let vp_ac = voice_player.clone();
+        main_window.on_accept_voice_call_clicked(move || {
+            let Some(ui) = ui_weak.upgrade() else {
+                return;
+            };
+            vp_ac.stop();
+            if let Ok(mut guard) = live_voice_ac.lock()
+                && guard.is_none()
+            {
+                *guard = Some(LiveVoicePlayback::new());
+            }
+            let (call_id, tp, scope) = if let Ok(mut vs) = voice_ac.lock() {
+                if vs.state != 2 {
+                    return;
+                }
+                vs.state = 3;
+                vs.started_at = Some(Instant::now());
+                vs.seq = 0;
+                (
+                    vs.call_id,
+                    vs.target_peer,
+                    vs.scope.clone().unwrap_or(ChatScope::Private),
+                )
+            } else {
+                return;
+            };
+            ui.set_voice_call_state(3);
+            ui.set_voice_call_timer("0:00".into());
+            let voice_mic = voice_ac.clone();
+            let h_mic = h.clone();
+            let rt_mic = rt_h.clone();
+            match LiveMicCapture::start(move |pcm| {
+                let seq = if let Ok(mut vs) = voice_mic.lock() {
+                    if vs.state != 3
+                        || vs.call_id != call_id
+                        || vs.muted
+                        || (vs.ptt_mode && !vs.ptt_held)
+                    {
+                        return;
+                    }
+                    vs.seq = vs.seq.wrapping_add(1);
+                    vs.seq
+                } else {
+                    return;
+                };
+                let hc = h_mic.clone();
+                rt_mic.spawn(async move {
+                    let _ = hc
+                        .send_command(NetCommand::SendVoiceFrame {
+                            target_peer: tp,
+                            call_id,
+                            seq,
+                            pcm_i16_le: pcm,
+                        })
+                        .await;
+                });
+            }) {
+                Ok(cap) => {
+                    if let Ok(mut vs) = voice_ac.lock() {
+                        vs.mic = Some(cap);
+                    }
+                }
+                Err(err) => {
+                    system_chat(&ui, "Llamada", format!("Micrófono no disponible: {err}"));
+                }
+            }
+            let hc = h.clone();
+            rt_h.spawn(async move {
+                let _ = hc
+                    .send_command(NetCommand::SendVoiceSignal {
+                        target_peer: tp,
+                        scope,
+                        call_id,
+                        signal: VoiceSignalKind::Accept,
+                    })
+                    .await;
+            });
+        });
+    }
+
+    {
+        let h = p2p_handle.clone();
+        let rt_h = rt.handle().clone();
+        let ui_weak = main_window.as_weak();
+        let voice_rej = voice_state.clone();
+        main_window.on_reject_voice_call_clicked(move || {
+            let Some(ui) = ui_weak.upgrade() else {
+                return;
+            };
+            let (call_id, tp, scope) = if let Ok(mut vs) = voice_rej.lock() {
+                let info = (vs.call_id, vs.target_peer, vs.scope.clone());
+                vs.mic = None;
+                *vs = VoiceCallSession {
+                    muted: vs.muted,
+                    ptt_mode: vs.ptt_mode,
+                    ..VoiceCallSession::default()
+                };
+                info
+            } else {
+                return;
+            };
+            ui.set_voice_call_state(0);
+            ui.set_voice_call_peer_nick("".into());
+            ui.set_voice_call_timer("0:00".into());
+            ui.set_voice_peer_speaking(false);
+            if call_id > 0 {
+                let hc = h.clone();
+                rt_h.spawn(async move {
+                    let _ = hc
+                        .send_command(NetCommand::SendVoiceSignal {
+                            target_peer: tp,
+                            scope: scope.unwrap_or(ChatScope::Private),
+                            call_id,
+                            signal: VoiceSignalKind::Reject,
+                        })
+                        .await;
+                });
+            }
+        });
+    }
+
+    {
+        let h = p2p_handle.clone();
+        let rt_h = rt.handle().clone();
+        let ui_weak = main_window.as_weak();
+        let voice_hg = voice_state.clone();
+        main_window.on_hangup_voice_call_clicked(move || {
+            let Some(ui) = ui_weak.upgrade() else {
+                return;
+            };
+            let (call_id, tp, scope) = if let Ok(mut vs) = voice_hg.lock() {
+                let info = (vs.call_id, vs.target_peer, vs.scope.clone());
+                vs.mic = None;
+                *vs = VoiceCallSession {
+                    muted: vs.muted,
+                    ptt_mode: vs.ptt_mode,
+                    ..VoiceCallSession::default()
+                };
+                info
+            } else {
+                return;
+            };
+            ui.set_voice_call_state(0);
+            ui.set_voice_call_peer_nick("".into());
+            ui.set_voice_call_timer("0:00".into());
+            ui.set_voice_peer_speaking(false);
+            ui.set_voice_call_ptt_held(false);
+            if call_id > 0 {
+                let hc = h.clone();
+                rt_h.spawn(async move {
+                    let _ = hc
+                        .send_command(NetCommand::SendVoiceSignal {
+                            target_peer: tp,
+                            scope: scope.unwrap_or(ChatScope::Private),
+                            call_id,
+                            signal: VoiceSignalKind::Hangup,
+                        })
+                        .await;
+                });
+            }
+        });
+    }
+
+    {
+        let ui_weak = main_window.as_weak();
+        let voice_m = voice_state.clone();
+        main_window.on_toggle_voice_mute_clicked(move || {
+            if let Ok(mut vs) = voice_m.lock() {
+                vs.muted = !vs.muted;
+                if let Some(ui) = ui_weak.upgrade() {
+                    ui.set_voice_call_muted(vs.muted);
+                }
+            }
+        });
+    }
+
+    {
+        let ui_weak = main_window.as_weak();
+        let voice_pm = voice_state.clone();
+        main_window.on_toggle_voice_ptt_mode_clicked(move || {
+            if let Ok(mut vs) = voice_pm.lock() {
+                vs.ptt_mode = !vs.ptt_mode;
+                if !vs.ptt_mode {
+                    vs.ptt_held = false;
+                }
+                if let Some(ui) = ui_weak.upgrade() {
+                    ui.set_voice_call_ptt_mode(vs.ptt_mode);
+                    ui.set_voice_call_ptt_held(vs.ptt_held);
+                }
+            }
+        });
+    }
+
+    {
+        let ui_weak = main_window.as_weak();
+        let voice_ph = voice_state.clone();
+        main_window.on_set_voice_ptt_held(move |held| {
+            if let Ok(mut vs) = voice_ph.lock() {
+                vs.ptt_held = held;
+            }
+            if let Some(ui) = ui_weak.upgrade() {
+                ui.set_voice_call_ptt_held(held);
+            }
+        });
+    }
+
+    let voice_timer = slint::Timer::default();
+    {
+        let ui_weak = main_window.as_weak();
+        let voice_t = voice_state.clone();
+        let cfg_t = shared_config.clone();
+        let mut prev_hotkey_down = false;
+        voice_timer.start(
+            slint::TimerMode::Repeated,
+            Duration::from_millis(200),
+            move || {
+                let ptt_spec = cfg_t
+                    .lock()
+                    .map(|c| c.general.ptt_hotkey.clone())
+                    .unwrap_or_else(|_| "F9".to_string());
+                let hotkey_down = is_ptt_hotkey_pressed(&ptt_spec);
+                let (state, elapsed_secs, peer_speaking, ptt_mode) =
+                    if let Ok(mut vs) = voice_t.lock() {
+                        if vs.state != 3 {
+                            prev_hotkey_down = false;
+                            return;
+                        }
+                        if vs.ptt_mode && hotkey_down != prev_hotkey_down {
+                            prev_hotkey_down = hotkey_down;
+                            vs.ptt_held = hotkey_down;
+                        }
+                        let secs = vs
+                            .started_at
+                            .map(|t| t.elapsed().as_secs() as u32)
+                            .unwrap_or(0);
+                        let speaking = vs
+                            .peer_speaking_until
+                            .is_some_and(|until| Instant::now() < until);
+                        if !speaking {
+                            vs.peer_speaking_until = None;
+                        }
+                        (vs.state, secs, speaking, vs.ptt_mode)
+                    } else {
+                        return;
+                    };
+                if state == 3
+                    && let Some(ui) = ui_weak.upgrade()
+                {
+                    ui.set_voice_call_timer(format_duration_mm_ss(elapsed_secs).into());
+                    ui.set_voice_peer_speaking(peer_speaking);
+                    if ptt_mode && prev_hotkey_down == hotkey_down {
+                        ui.set_voice_call_ptt_held(hotkey_down);
+                    }
+                }
+            },
+        );
+    }
+
+    // 4) Buzón LAN compartido y Portapapeles TOFU
+    {
+        let h = p2p_handle.clone();
+        let rt_h = rt.handle().clone();
+        let ui_weak = main_window.as_weak();
+        let cfg_dz = shared_config.clone();
+        let dz_paths = local_dropzone_paths.clone();
+        let local_short_dz = identity.peer_id().short_hex();
+        let ts_dz = toast_seq.clone();
+        main_window.on_dropzone_add_clicked(move || {
+            let Some(ui) = ui_weak.upgrade() else {
+                return;
+            };
+            let (enabled, max_mb, my_nick) = cfg_dz
+                .lock()
+                .map(|c| {
+                    (
+                        c.transfers.enable_shared_dropzone,
+                        c.transfers.dropzone_max_mb,
+                        c.general.nickname.clone(),
+                    )
+                })
+                .unwrap_or((true, 250, "Usuario".to_string()));
+            if !enabled {
+                show_ui_toast(&ui, &ts_dz, "El Buzón LAN está desactivado en Ajustes.");
+                return;
+            }
+            let Some(files) = rfd::FileDialog::new().pick_files() else {
+                return;
+            };
+            for path in files {
+                let fname = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "Archivo".to_string());
+                let size_bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+                if size_bytes > max_mb.saturating_mul(1024 * 1024) {
+                    show_ui_toast(
+                        &ui,
+                        &ts_dz,
+                        &format!("{fname} supera el límite de {max_mb} MB del Buzón."),
+                    );
+                    continue;
+                }
+                let item_id = format!("dz_{}_{}", now_unix_ms(), fname);
+                if let Ok(mut g) = dz_paths.lock() {
+                    g.insert(item_id.clone(), path.clone());
+                }
+                if let Some(model) = ui
+                    .get_dropzone_items()
+                    .as_any()
+                    .downcast_ref::<VecModel<DropzoneItem>>()
+                {
+                    model.push(DropzoneItem {
+                        item_id: item_id.clone().into(),
+                        owner_id: local_short_dz.clone().into(),
+                        owner_nick: my_nick.clone().into(),
+                        file_name: fname.clone().into(),
+                        size_text: format_bytes_human(size_bytes).into(),
+                        is_own: true,
+                        is_folder: path.is_dir(),
+                    });
+                }
+                ui.set_details_tab(2);
+                ui.set_show_details_panel(true);
+                let hc = h.clone();
+                let p_hash = path.clone();
+                rt_h.spawn(async move {
+                    let (_, hash) = core::files::hash_file_streaming(&p_hash)
+                        .await
+                        .unwrap_or((size_bytes, [0u8; 32]));
+                    let _ = hc
+                        .send_command(NetCommand::BroadcastDropzoneOffer {
+                            item_id,
+                            name: fname,
+                            size_bytes,
+                            blake3_hash: hash,
+                            is_clipboard: false,
+                        })
+                        .await;
+                });
+            }
+        });
+    }
+
+    {
+        let h = p2p_handle.clone();
+        let rt_h = rt.handle().clone();
+        let ui_weak = main_window.as_weak();
+        let dz_paths = local_dropzone_paths.clone();
+        main_window.on_dropzone_remove_clicked(move |item_id| {
+            let iid = item_id.to_string();
+            if let Ok(mut g) = dz_paths.lock() {
+                g.remove(&iid);
+            }
+            if let Some(ui) = ui_weak.upgrade()
+                && let Some(model) = ui
+                    .get_dropzone_items()
+                    .as_any()
+                    .downcast_ref::<VecModel<DropzoneItem>>()
+            {
+                for i in 0..model.row_count() {
+                    if let Some(row) = model.row_data(i)
+                        && row.item_id.as_str() == iid
+                    {
+                        model.remove(i);
+                        break;
+                    }
+                }
+            }
+            let hc = h.clone();
+            rt_h.spawn(async move {
+                let _ = hc
+                    .send_command(NetCommand::BroadcastDropzoneRemove { item_id: iid })
+                    .await;
+            });
+        });
+    }
+
+    {
+        let h = p2p_handle.clone();
+        let rt_h = rt.handle().clone();
+        let ui_weak = main_window.as_weak();
+        let dir_dz = peer_directory.clone();
+        let ts_dz = toast_seq.clone();
+        main_window.on_dropzone_download_clicked(move |owner_id, item_id| {
+            let Some(ui) = ui_weak.upgrade() else {
+                return;
+            };
+            let Some(tp) = dir_dz
+                .lock()
+                .ok()
+                .and_then(|g| g.get(owner_id.as_str()).map(|e| e.peer_id))
+            else {
+                show_ui_toast(&ui, &ts_dz, "El propietario ya no está conectado.");
+                return;
+            };
+            let iid = item_id.to_string();
+            show_ui_toast(&ui, &ts_dz, "Solicitando descarga desde el Buzón LAN...");
+            let hc = h.clone();
+            rt_h.spawn(async move {
+                let _ = hc
+                    .send_command(NetCommand::RequestDropzoneItem {
+                        target_peer: tp,
+                        item_id: iid,
+                    })
+                    .await;
+            });
+        });
+    }
+
+    {
+        let h = p2p_handle.clone();
+        let rt_h = rt.handle().clone();
+        let ui_weak = main_window.as_weak();
+        let cfg_clip = shared_config.clone();
+        let ts_clip = toast_seq.clone();
+        main_window.on_share_clipboard_clicked(move || {
+            let Some(ui) = ui_weak.upgrade() else {
+                return;
+            };
+            let (clip_on, has_trusted) = cfg_clip
+                .lock()
+                .map(|c| {
+                    (
+                        c.transfers.enable_shared_clipboard,
+                        !c.privacy.trusted_peers.is_empty(),
+                    )
+                })
+                .unwrap_or((false, false));
+            if !clip_on {
+                show_ui_toast(
+                    &ui,
+                    &ts_clip,
+                    "Activa 'Portapapeles compartido (TOFU)' en Ajustes.",
+                );
+                return;
+            }
+            if !has_trusted {
+                show_ui_toast(
+                    &ui,
+                    &ts_clip,
+                    "Fija primero un par como confiable (TOFU) para compartir portapapeles.",
+                );
+                return;
+            }
+            let text = read_clipboard_text().unwrap_or_default();
+            if text.trim().is_empty() {
+                show_ui_toast(&ui, &ts_clip, "No hay texto en el portapapeles local.");
+                return;
+            }
+            ui.set_shared_clipboard_text(text.clone().into());
+            ui.set_shared_clipboard_sender("Tú".into());
+            ui.set_details_tab(2);
+            ui.set_show_details_panel(true);
+            show_ui_toast(
+                &ui,
+                &ts_clip,
+                "Portapapeles enviado a pares confiables (TOFU).",
+            );
+            let hc = h.clone();
+            rt_h.spawn(async move {
+                let _ = hc
+                    .send_command(NetCommand::SendDropzoneClipboard { text })
+                    .await;
+            });
+        });
+    }
+
+    {
+        let ui_weak = main_window.as_weak();
+        let ts_clip = toast_seq.clone();
+        main_window.on_copy_shared_clipboard_clicked(move || {
+            let Some(ui) = ui_weak.upgrade() else {
+                return;
+            };
+            let txt = ui.get_shared_clipboard_text().to_string();
+            if txt.is_empty() {
+                return;
+            }
+            if copy_text_to_clipboard(&txt).is_ok() {
+                show_ui_toast(&ui, &ts_clip, "Portapapeles LAN copiado al equipo.");
+            }
+        });
+    }
+
     let ui_weak_events = main_window.as_weak();
     let dir_events = peer_directory;
     let hist_events = history;
@@ -4704,6 +6277,13 @@ fn run() -> Result<()> {
     let tray_events = tray_ctrl.clone();
     let title_events = window_title;
     let prof_dir_events = paths.profile_dir;
+    let p2p_events = p2p_handle.clone();
+    let dz_paths_events = local_dropzone_paths.clone();
+    let voice_events = voice_state.clone();
+    let live_voice_events = live_voice_playback.clone();
+    let dnd_auto_events = dnd_auto_active.clone();
+    let local_short_events = identity.peer_id().short_hex();
+    let rt_events = rt.handle().clone();
 
     rt.spawn(async move {
         while let Some(ev) = net_rx.recv().await {
@@ -4728,6 +6308,8 @@ fn run() -> Result<()> {
                     timestamp_unix_ms,
                     wire_msg_id: msg_id,
                     is_edited: false,
+                    is_pinned: false,
+                    delivery_status: DELIVERY_SENT,
                 }) {
                     Ok(id) => id as i32,
                     Err(err) => {
@@ -4759,6 +6341,8 @@ fn run() -> Result<()> {
                     timestamp_unix_ms,
                     wire_msg_id: msg_id,
                     is_edited: false,
+                    is_pinned: false,
+                    delivery_status: DELIVERY_SENT,
                 }) {
                     Ok(id) => id as i32,
                     Err(err) => {
@@ -4806,6 +6390,8 @@ fn run() -> Result<()> {
                     timestamp_unix_ms: now_unix_ms(),
                     wire_msg_id: 0,
                     is_edited: false,
+                    is_pinned: false,
+                    delivery_status: DELIVERY_SENT,
                 }) {
                     Ok(id) => id as i32,
                     Err(err) => {
@@ -4813,6 +6399,49 @@ fn run() -> Result<()> {
                         0
                     }
                 }
+            } else if let NetEvent::PollCreated {
+                ref from_peer,
+                ref from_nick,
+                ref scope,
+                ref poll_id,
+                ref question,
+                ref options,
+                allow_multiple,
+                timestamp_unix_ms,
+            } = ev
+            {
+                let short = from_peer.short_hex();
+                let (scope_type, scope_name) = match scope {
+                    ChatScope::Channel(ch) | ChatScope::Group(ch) => ("channel", ch.clone()),
+                    ChatScope::Private => ("private", short.clone()),
+                };
+                let _ = hist_events.create_poll(
+                    poll_id,
+                    scope_type,
+                    &scope_name,
+                    &short,
+                    from_nick,
+                    question,
+                    options,
+                    allow_multiple,
+                    timestamp_unix_ms,
+                );
+                hist_events
+                    .insert_message(&StoredMessage {
+                        id: 0,
+                        scope_type: scope_type.to_string(),
+                        scope_name,
+                        sender_peer_id: short,
+                        sender_nick: from_nick.clone(),
+                        body: encode_poll_body(poll_id),
+                        is_system: false,
+                        timestamp_unix_ms,
+                        wire_msg_id: 0,
+                        is_edited: false,
+                        is_pinned: false,
+                        delivery_status: DELIVERY_SENT,
+                    })
+                    .unwrap_or(0) as i32
             } else {
                 0
             };
@@ -4830,6 +6459,66 @@ fn run() -> Result<()> {
                     new_text,
                 ) {
                     warn!(error = %err, "Error actualizando edición remota en SQLite");
+                }
+            } else if let NetEvent::MessageAcked { ack_msg_id, .. } = ev {
+                let _ = hist_events.set_delivery_status_by_wire(ack_msg_id, DELIVERY_ACKED);
+                let _ = hist_events.remove_outbox_by_wire(ack_msg_id);
+            } else if let NetEvent::ReactionToggled {
+                ref from_peer,
+                ref scope,
+                target_msg_id,
+                ref emoji,
+            } = ev
+            {
+                let short = from_peer.short_hex();
+                let (st, sn) = match scope {
+                    ChatScope::Channel(ch) | ChatScope::Group(ch) => ("channel", ch.clone()),
+                    ChatScope::Private => ("private", short.clone()),
+                };
+                let _ = hist_events.toggle_reaction(st, &sn, target_msg_id, &short, emoji);
+            } else if let NetEvent::MessagePinned {
+                ref from_peer,
+                ref scope,
+                target_msg_id,
+                pinned,
+            } = ev
+            {
+                let short = from_peer.short_hex();
+                let (st, sn) = match scope {
+                    ChatScope::Channel(ch) | ChatScope::Group(ch) => ("channel", ch.as_str()),
+                    ChatScope::Private => ("private", short.as_str()),
+                };
+                let _ = hist_events.set_message_pinned_by_wire(st, sn, target_msg_id, pinned);
+            } else if let NetEvent::PollVoted {
+                ref from_peer,
+                ref poll_id,
+                option_index,
+                ..
+            } = ev
+            {
+                let _ = hist_events.cast_poll_vote(poll_id, &from_peer.short_hex(), option_index);
+            } else if let NetEvent::VoiceFrameReceived {
+                call_id,
+                ref pcm_i16_le,
+                ..
+            } = ev
+            {
+                let matched = voice_events
+                    .lock()
+                    .map(|mut vs| {
+                        if vs.state == 3 && vs.call_id == call_id {
+                            vs.peer_speaking_until =
+                                Some(Instant::now() + Duration::from_millis(450));
+                            true
+                        } else {
+                            false
+                        }
+                    })
+                    .unwrap_or(false);
+                if matched && let Ok(guard) = live_voice_events.lock() {
+                    if let Some(ref playback) = *guard {
+                        playback.push_pcm_i16_le(pcm_i16_le.clone());
+                    }
                 }
             } else if let NetEvent::MessageDeleted {
                 ref from_peer,
@@ -4887,17 +6576,41 @@ fn run() -> Result<()> {
                     None
                 };
 
-            if let NetEvent::PeerConnected(ref p) = ev
-                && let Ok(mut g) = dir_events.lock()
-            {
-                g.insert(
-                    p.peer_id.short_hex(),
-                    PeerDirEntry {
-                        peer_id: p.peer_id,
-                        ed25519_pubkey: p.ed25519_pubkey,
-                        nickname: p.nickname.clone(),
-                    },
-                );
+            let mut flushed_outbox_peer: Option<String> = None;
+            if let NetEvent::PeerConnected(ref p) = ev {
+                let short = p.peer_id.short_hex();
+                if let Ok(mut g) = dir_events.lock() {
+                    g.insert(
+                        short.clone(),
+                        PeerDirEntry {
+                            peer_id: p.peer_id,
+                            ed25519_pubkey: p.ed25519_pubkey,
+                            nickname: p.nickname.clone(),
+                        },
+                    );
+                }
+                if let Ok(queued) = hist_events.load_outbox_for_peer(&short)
+                    && !queued.is_empty()
+                {
+                    flushed_outbox_peer = Some(short);
+                    for entry in queued {
+                        let _ = hist_events.remove_outbox_by_wire(entry.wire_msg_id);
+                        let _ = hist_events
+                            .set_delivery_status_by_wire(entry.wire_msg_id, DELIVERY_SENT);
+                        let hc = p2p_events.clone();
+                        let tp = p.peer_id;
+                        tokio::spawn(async move {
+                            let _ = hc
+                                .send_command(NetCommand::SendPrivateMessage {
+                                    target_peer: tp,
+                                    text: entry.body,
+                                    reply_to_msg_id: entry.reply_to_msg_id,
+                                    client_msg_id: Some(entry.wire_msg_id),
+                                })
+                                .await;
+                        });
+                    }
+                }
             } else if let NetEvent::PeerUpdated(ref p) = ev
                 && let Ok(mut g) = dir_events.lock()
             {
@@ -4918,9 +6631,25 @@ fn run() -> Result<()> {
             let is_dnd = status_events
                 .lock()
                 .map(|s| *s == PresenceStatus::DoNotDisturb)
-                .unwrap_or(false);
+                .unwrap_or(false)
+                || dnd_auto_events.load(Ordering::SeqCst);
             if let Ok(cfg) = cfg_events.lock() {
-                let muted_by_dnd = cfg.notifications.respect_windows_dnd && is_dnd;
+                let urgent_from_trusted = cfg.general.dnd_allow_trusted_urgent
+                    && match &ev {
+                        NetEvent::VoiceSignaled {
+                            from_peer,
+                            signal: VoiceSignalKind::Offer,
+                            ..
+                        }
+                        | NetEvent::PrivateMessage { from_peer, .. } => {
+                            let hex = from_peer.to_string();
+                            cfg.privacy.trusted_peers.iter().any(|t| t.peer_id == hex)
+                        }
+                        NetEvent::MassMessageReceived { .. } => true,
+                        _ => false,
+                    };
+                let muted_by_dnd =
+                    (cfg.notifications.respect_windows_dnd && is_dnd) && !urgent_from_trusted;
                 if !muted_by_dnd {
                     match &ev {
                         NetEvent::ChannelMessage {
@@ -5028,6 +6757,14 @@ fn run() -> Result<()> {
 
             let ui_weak = ui_weak_events.clone();
             let prof_dir_ui = prof_dir_events.clone();
+            let hist_ui = hist_events.clone();
+            let cfg_ui = cfg_events.clone();
+            let p2p_ui = p2p_events.clone();
+            let dz_paths_ui = dz_paths_events.clone();
+            let voice_ui = voice_events.clone();
+            let live_voice_ui = live_voice_events.clone();
+            let local_short_ui = local_short_events.clone();
+            let rt_ui = rt_events.clone();
             let _ = slint::invoke_from_event_loop(move || {
                 let Some(ui) = ui_weak.upgrade() else {
                     return;
@@ -5082,6 +6819,26 @@ fn run() -> Result<()> {
                             "Sistema",
                             format!("{} se conectó ({})", peer.nickname, peer.remote_addr),
                         );
+                        if let Some(ref flushed_short) = flushed_outbox_peer
+                            && ui.get_private_target_id().as_str() == flushed_short
+                        {
+                            if let Some(model) = ui
+                                .get_messages()
+                                .as_any()
+                                .downcast_ref::<VecModel<ChatMessageItem>>()
+                            {
+                                for i in 0..model.row_count() {
+                                    if let Some(mut row) = model.row_data(i)
+                                        && row.is_own
+                                        && row.delivery_status == i32::from(DELIVERY_QUEUED)
+                                    {
+                                        row.delivery_status = i32::from(DELIVERY_SENT);
+                                        model.set_row_data(i, row);
+                                    }
+                                }
+                            }
+                            refresh_offline_queue_count(&ui, &hist_ui, "private", flushed_short);
+                        }
                     }
                     NetEvent::PeerUpdated(peer) => {
                         let short = peer.peer_id.short_hex();
@@ -5130,10 +6887,10 @@ fn run() -> Result<()> {
                         }
                     }
                     NetEvent::PeerDisconnected { peer_id, reason } => {
+                        let short = peer_id.short_hex();
                         if let Some(model) =
                             ui.get_peers().as_any().downcast_ref::<VecModel<PeerItem>>()
                         {
-                            let short = peer_id.short_hex();
                             for i in 0..model.row_count() {
                                 if let Some(row) = model.row_data(i)
                                     && row.peer_id.as_str() == short
@@ -5142,6 +6899,43 @@ fn run() -> Result<()> {
                                     break;
                                 }
                             }
+                        }
+                        if let Some(dz_model) = ui
+                            .get_dropzone_items()
+                            .as_any()
+                            .downcast_ref::<VecModel<DropzoneItem>>()
+                        {
+                            let mut i = dz_model.row_count();
+                            while i > 0 {
+                                i -= 1;
+                                if let Some(row) = dz_model.row_data(i)
+                                    && row.owner_id.as_str() == short
+                                {
+                                    dz_model.remove(i);
+                                }
+                            }
+                        }
+                        let should_clear_voice = voice_ui
+                            .lock()
+                            .map(|mut vs| {
+                                if vs.state != 0 && vs.target_short == short {
+                                    vs.mic = None;
+                                    *vs = VoiceCallSession {
+                                        muted: vs.muted,
+                                        ptt_mode: vs.ptt_mode,
+                                        ..VoiceCallSession::default()
+                                    };
+                                    true
+                                } else {
+                                    false
+                                }
+                            })
+                            .unwrap_or(false);
+                        if should_clear_voice {
+                            ui.set_voice_call_state(0);
+                            ui.set_voice_call_peer_nick("".into());
+                            ui.set_voice_call_timer("0:00".into());
+                            ui.set_voice_peer_speaking(false);
                         }
                         system_chat(
                             &ui,
@@ -5283,12 +7077,16 @@ fn run() -> Result<()> {
                         {
                             let target_str = target_msg_id.to_string();
                             let url = extract_first_url(&new_text);
+                            let md = parse_markdown_message(&new_text);
                             for i in 0..model.row_count() {
                                 if let Some(mut row) = model.row_data(i)
                                     && !row.is_own
                                     && row.wire_id.as_str() == target_str
                                 {
-                                    row.text = new_text.clone().into();
+                                    row.text = md.prose_text.clone().into();
+                                    row.has_code_block = md.has_code_block;
+                                    row.code_lang = md.code_lang.clone().into();
+                                    row.code_body = md.code_body.clone().into();
                                     row.link_url = url.into();
                                     row.is_edited = true;
                                     model.set_row_data(i, row);
@@ -5558,6 +7356,400 @@ fn run() -> Result<()> {
                                 is_active: false,
                             },
                         );
+                    }
+                    NetEvent::MessageAcked { ack_msg_id, .. } => {
+                        let wire_str = ack_msg_id.to_string();
+                        if let Some(model) = ui
+                            .get_messages()
+                            .as_any()
+                            .downcast_ref::<VecModel<ChatMessageItem>>()
+                        {
+                            for i in 0..model.row_count() {
+                                if let Some(mut row) = model.row_data(i)
+                                    && row.is_own
+                                    && row.wire_id.as_str() == wire_str
+                                {
+                                    row.delivery_status = i32::from(DELIVERY_ACKED);
+                                    model.set_row_data(i, row);
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    NetEvent::ReactionToggled {
+                        from_peer,
+                        scope,
+                        target_msg_id: _,
+                        emoji: _,
+                    } => {
+                        let short = from_peer.short_hex();
+                        let same_scope = match &scope {
+                            ChatScope::Channel(ch) | ChatScope::Group(ch) => {
+                                ui.get_private_target_id().is_empty()
+                                    && ui.get_active_channel().as_str() == ch
+                            }
+                            ChatScope::Private => ui.get_private_target_id().as_str() == short,
+                        };
+                        if same_scope {
+                            let (st, sn) = match &scope {
+                                ChatScope::Channel(ch) | ChatScope::Group(ch) => {
+                                    ("channel", ch.as_str())
+                                }
+                                ChatScope::Private => ("private", short.as_str()),
+                            };
+                            refresh_scope_reactions_in_ui(
+                                &ui,
+                                &hist_ui,
+                                st,
+                                sn,
+                                &local_short_ui,
+                            );
+                        }
+                    }
+                    NetEvent::MessagePinned {
+                        from_peer,
+                        scope,
+                        target_msg_id,
+                        pinned,
+                    } => {
+                        let short = from_peer.short_hex();
+                        let same_scope = match &scope {
+                            ChatScope::Channel(ch) | ChatScope::Group(ch) => {
+                                ui.get_private_target_id().is_empty()
+                                    && ui.get_active_channel().as_str() == ch
+                            }
+                            ChatScope::Private => ui.get_private_target_id().as_str() == short,
+                        };
+                        if same_scope {
+                            let wire_str = target_msg_id.to_string();
+                            if let Some(model) = ui
+                                .get_messages()
+                                .as_any()
+                                .downcast_ref::<VecModel<ChatMessageItem>>()
+                            {
+                                for i in 0..model.row_count() {
+                                    if let Some(mut row) = model.row_data(i)
+                                        && row.wire_id.as_str() == wire_str
+                                    {
+                                        row.is_pinned = pinned;
+                                        model.set_row_data(i, row);
+                                        break;
+                                    }
+                                }
+                            }
+                            let (st, sn) = match &scope {
+                                ChatScope::Channel(ch) | ChatScope::Group(ch) => {
+                                    ("channel", ch.as_str())
+                                }
+                                ChatScope::Private => ("private", short.as_str()),
+                            };
+                            refresh_pinned_banner(&ui, &hist_ui, st, sn);
+                        }
+                    }
+                    NetEvent::PollCreated {
+                        from_peer,
+                        from_nick,
+                        scope,
+                        poll_id,
+                        timestamp_unix_ms,
+                        ..
+                    } => {
+                        let short = from_peer.short_hex();
+                        let (tab_id, tab_title, tab_kind, is_ch) = match &scope {
+                            ChatScope::Channel(ch) | ChatScope::Group(ch) => (
+                                ch.clone(),
+                                ch.clone(),
+                                if ch == "#Main" { "main" } else { "channel" },
+                                true,
+                            ),
+                            ChatScope::Private => {
+                                (short.clone(), from_nick.clone(), "private", false)
+                            }
+                        };
+                        if is_ch {
+                            ensure_channel_listed(&ui, &tab_id);
+                        }
+                        ensure_chat_tab(&ui, &tab_id, &tab_title, tab_kind);
+                        let is_viewing = match &scope {
+                            ChatScope::Channel(ch) | ChatScope::Group(ch) => {
+                                ui.get_private_target_id().is_empty()
+                                    && ui.get_active_channel().as_str() == ch
+                            }
+                            ChatScope::Private => ui.get_private_target_id().as_str() == short,
+                        };
+                        if is_viewing {
+                            let settings = ui.get_settings();
+                            let ts_str = if settings.show_timestamps {
+                                format_ts_from_ms(timestamp_unix_ms, settings.short_timestamps)
+                            } else {
+                                String::new()
+                            };
+                            let (av_img, has_av) =
+                                resolve_sender_avatar(&ui, Some(&prof_dir_ui), &short, false);
+                            let mut item = build_chat_item(
+                                0,
+                                persisted_db_id,
+                                "",
+                                &short,
+                                &from_nick,
+                                ts_str,
+                                &encode_poll_body(&poll_id),
+                                false,
+                                false,
+                                false,
+                                av_img,
+                                has_av,
+                                "",
+                            );
+                            if let Ok(Some(poll_rec)) =
+                                hist_ui.load_poll(&poll_id, &local_short_ui)
+                            {
+                                apply_poll_to_item(&mut item, &poll_rec);
+                            }
+                            push_chat_item(&ui, item);
+                        } else {
+                            increment_tab_unread(&ui, &tab_id, tab_kind);
+                        }
+                    }
+                    NetEvent::PollVoted { poll_id, .. } => {
+                        refresh_poll_in_ui(&ui, &hist_ui, &poll_id, &local_short_ui);
+                    }
+                    NetEvent::DropzoneOffered {
+                        from_peer,
+                        from_nick,
+                        item_id,
+                        name,
+                        size_bytes,
+                        is_clipboard: _,
+                    } => {
+                        let short = from_peer.short_hex();
+                        if let Some(model) = ui
+                            .get_dropzone_items()
+                            .as_any()
+                            .downcast_ref::<VecModel<DropzoneItem>>()
+                        {
+                            let mut updated = false;
+                            let entry = DropzoneItem {
+                                item_id: item_id.clone().into(),
+                                owner_id: short.clone().into(),
+                                owner_nick: from_nick.into(),
+                                file_name: name.into(),
+                                size_text: format_bytes_human(size_bytes).into(),
+                                is_own: false,
+                                is_folder: false,
+                            };
+                            for i in 0..model.row_count() {
+                                if let Some(row) = model.row_data(i)
+                                    && row.item_id.as_str() == item_id
+                                    && row.owner_id.as_str() == short
+                                {
+                                    model.set_row_data(i, entry.clone());
+                                    updated = true;
+                                    break;
+                                }
+                            }
+                            if !updated {
+                                model.push(entry);
+                            }
+                        }
+                    }
+                    NetEvent::DropzoneRemoved { from_peer, item_id } => {
+                        let short = from_peer.short_hex();
+                        if let Some(model) = ui
+                            .get_dropzone_items()
+                            .as_any()
+                            .downcast_ref::<VecModel<DropzoneItem>>()
+                        {
+                            for i in 0..model.row_count() {
+                                if let Some(row) = model.row_data(i)
+                                    && row.item_id.as_str() == item_id
+                                    && row.owner_id.as_str() == short
+                                {
+                                    model.remove(i);
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    NetEvent::DropzoneRequested { from_peer, item_id } => {
+                        if let Some(path) = dz_paths_ui
+                            .lock()
+                            .ok()
+                            .and_then(|g| g.get(&item_id).cloned())
+                        {
+                            let hc = p2p_ui.clone();
+                            tokio::spawn(async move {
+                                let _ = hc
+                                    .send_command(NetCommand::OfferFiles {
+                                        target_peer: from_peer,
+                                        scope: ChatScope::Private,
+                                        paths: vec![path],
+                                    })
+                                    .await;
+                            });
+                        }
+                    }
+                    NetEvent::DropzoneClipboardReceived {
+                        from_nick,
+                        text,
+                        is_trusted,
+                        ..
+                    } => {
+                        let clip_enabled = cfg_ui
+                            .lock()
+                            .map(|c| c.transfers.enable_shared_clipboard)
+                            .unwrap_or(false);
+                        if is_trusted && clip_enabled {
+                            ui.set_shared_clipboard_text(text.into());
+                            ui.set_shared_clipboard_sender(from_nick.into());
+                        }
+                    }
+                    NetEvent::VoiceSignaled {
+                        from_peer,
+                        from_nick,
+                        scope,
+                        call_id,
+                        signal,
+                    } => {
+                        let short = from_peer.short_hex();
+                        match signal {
+                            VoiceSignalKind::Offer => {
+                                let cur_state = voice_ui.lock().map(|v| v.state).unwrap_or(0);
+                                if cur_state == 0 {
+                                    if let Ok(mut vs) = voice_ui.lock() {
+                                        vs.state = 2;
+                                        vs.call_id = call_id;
+                                        vs.target_peer = Some(from_peer);
+                                        vs.target_short = short;
+                                        vs.target_nick = from_nick.clone();
+                                        vs.scope = Some(scope);
+                                        vs.started_at = None;
+                                        vs.seq = 0;
+                                    }
+                                    ui.set_voice_call_state(2);
+                                    ui.set_voice_call_peer_nick(from_nick.into());
+                                    ui.set_voice_call_timer("0:00".into());
+                                    ui.set_voice_peer_speaking(false);
+                                    let _ = ui.show();
+                                    ui.window().set_minimized(false);
+                                } else {
+                                    let hc = p2p_ui.clone();
+                                    tokio::spawn(async move {
+                                        let _ = hc
+                                            .send_command(NetCommand::SendVoiceSignal {
+                                                target_peer: Some(from_peer),
+                                                scope,
+                                                call_id,
+                                                signal: VoiceSignalKind::Reject,
+                                            })
+                                            .await;
+                                    });
+                                }
+                            }
+                            VoiceSignalKind::Accept => {
+                                let accepted = voice_ui
+                                    .lock()
+                                    .map(|mut vs| {
+                                        if vs.state == 1 && vs.call_id == call_id {
+                                            vs.state = 3;
+                                            vs.started_at = Some(Instant::now());
+                                            vs.seq = 0;
+                                            true
+                                        } else {
+                                            false
+                                        }
+                                    })
+                                    .unwrap_or(false);
+                                if accepted {
+                                    if let Ok(mut guard) = live_voice_ui.lock()
+                                        && guard.is_none()
+                                    {
+                                        *guard = Some(LiveVoicePlayback::new());
+                                    }
+                                    ui.set_voice_call_state(3);
+                                    ui.set_voice_call_timer("0:00".into());
+                                    let voice_mic = voice_ui.clone();
+                                    let h_mic = p2p_ui.clone();
+                                    let rt_mic = rt_ui.clone();
+                                    if let Ok(cap) = LiveMicCapture::start(move |pcm| {
+                                        let seq = if let Ok(mut vs) = voice_mic.lock() {
+                                            if vs.state != 3
+                                                || vs.call_id != call_id
+                                                || vs.muted
+                                                || (vs.ptt_mode && !vs.ptt_held)
+                                            {
+                                                return;
+                                            }
+                                            vs.seq = vs.seq.wrapping_add(1);
+                                            vs.seq
+                                        } else {
+                                            return;
+                                        };
+                                        let hc = h_mic.clone();
+                                        rt_mic.spawn(async move {
+                                            let _ = hc
+                                                .send_command(NetCommand::SendVoiceFrame {
+                                                    target_peer: Some(from_peer),
+                                                    call_id,
+                                                    seq,
+                                                    pcm_i16_le: pcm,
+                                                })
+                                                .await;
+                                        });
+                                    }) {
+                                        if let Ok(mut vs) = voice_ui.lock() {
+                                            vs.mic = Some(cap);
+                                        }
+                                    }
+                                }
+                            }
+                            VoiceSignalKind::Reject | VoiceSignalKind::Hangup => {
+                                let ended = voice_ui
+                                    .lock()
+                                    .map(|mut vs| {
+                                        if vs.state != 0 && vs.call_id == call_id {
+                                            vs.mic = None;
+                                            *vs = VoiceCallSession {
+                                                muted: vs.muted,
+                                                ptt_mode: vs.ptt_mode,
+                                                ..VoiceCallSession::default()
+                                            };
+                                            true
+                                        } else {
+                                            false
+                                        }
+                                    })
+                                    .unwrap_or(false);
+                                if ended {
+                                    ui.set_voice_call_state(0);
+                                    ui.set_voice_call_peer_nick("".into());
+                                    ui.set_voice_call_timer("0:00".into());
+                                    ui.set_voice_peer_speaking(false);
+                                    ui.set_voice_call_ptt_held(false);
+                                }
+                            }
+                            VoiceSignalKind::Speaking(sp) => {
+                                if let Ok(mut vs) = voice_ui.lock()
+                                    && vs.state == 3
+                                    && vs.call_id == call_id
+                                {
+                                    vs.peer_speaking_until = if sp {
+                                        Some(Instant::now() + Duration::from_millis(600))
+                                    } else {
+                                        None
+                                    };
+                                    ui.set_voice_peer_speaking(sp);
+                                }
+                            }
+                        }
+                    }
+                    NetEvent::VoiceFrameReceived { call_id, .. } => {
+                        if let Ok(vs) = voice_ui.lock()
+                            && vs.state == 3
+                            && vs.call_id == call_id
+                        {
+                            ui.set_voice_peer_speaking(true);
+                        }
                     }
                     NetEvent::DiscoveryWarning(msg) => {
                         system_chat(&ui, "Aviso", msg);

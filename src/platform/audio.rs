@@ -186,3 +186,53 @@ impl VoicePlayer {
         Ok(true)
     }
 }
+
+#[derive(Clone)]
+pub struct LiveVoicePlayback {
+    tx: std::sync::mpsc::SyncSender<Vec<u8>>,
+}
+
+impl LiveVoicePlayback {
+    pub fn new() -> Self {
+        let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(16);
+        let _ = std::thread::Builder::new()
+            .name("laneco-voice-live-out".to_string())
+            .spawn(move || {
+                let Ok((_stream, handle)) = OutputStream::try_default() else {
+                    while rx.recv().is_ok() {}
+                    return;
+                };
+                let Ok(sink) = Sink::try_new(&handle) else {
+                    while rx.recv().is_ok() {}
+                    return;
+                };
+                while let Ok(frame_bytes) = rx.recv() {
+                    if frame_bytes.len() < 2 {
+                        continue;
+                    }
+                    // Mantiene latencia baja descartando cola si supera ~6 frames
+                    if sink.len() > 6 {
+                        sink.clear();
+                    }
+                    let mut samples = Vec::with_capacity(frame_bytes.len() / 2);
+                    for chunk in frame_bytes.chunks_exact(2) {
+                        samples.push(i16::from_le_bytes([chunk[0], chunk[1]]));
+                    }
+                    let buf = rodio::buffer::SamplesBuffer::new(1, 16_000, samples);
+                    sink.append(buf);
+                }
+            });
+        Self { tx }
+    }
+
+    pub fn push_pcm_i16_le(&self, pcm_bytes: Vec<u8>) {
+        let _ = self.tx.try_send(pcm_bytes);
+    }
+}
+
+impl Default for LiveVoicePlayback {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+

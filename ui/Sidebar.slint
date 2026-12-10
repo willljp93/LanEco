@@ -27,6 +27,7 @@ export component Sidebar inherits Rectangle {
     callback peer-context-requested(string, string);
     callback rediscover-clicked();
     callback open-settings-clicked();
+    callback open-global-search-clicked();
 
     in property <length> sidebar-width: 248px;
     property <string> last-committed-status: "";
@@ -94,6 +95,14 @@ export component Sidebar inherits Rectangle {
                     }
                 }
 
+                IconButton {
+                    width: 30px;
+                    height: 30px;
+                    icon-size: 15px;
+                    icon-name: "search";
+                    tooltip: "Búsqueda global en historial (Ctrl+K)";
+                    clicked => { root.open-global-search-clicked(); }
+                }
                 IconButton {
                     width: 30px;
                     height: 30px;

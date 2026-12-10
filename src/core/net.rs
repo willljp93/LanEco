@@ -9,10 +9,10 @@ use crate::core::files::{
     write_verified_part_chunk,
 };
 use crate::core::protocol::{
-    ChannelBody, ChatScope, DiscoveryBeacon, FILE_CHUNK_SIZE, FileAcceptPayload, FileChunkPacket,
-    FileOfferEntry, FileOfferHeader, HandshakeAck, HandshakeHello, MAX_FRAME_BYTES,
-    PROTOCOL_VERSION, PeerId, PresenceStatus, WireEnvelope, WirePayload, decode_envelope_body,
-    encode_envelope,
+    CAP_ALL, ChannelBody, ChatScope, DiscoveryBeacon, FILE_CHUNK_SIZE, FileAcceptPayload,
+    FileChunkPacket, FileOfferEntry, FileOfferHeader, HandshakeAck, HandshakeHello,
+    MAX_FRAME_BYTES, PROTOCOL_VERSION, PeerId, PresenceStatus, VoiceSignalKind, WireEnvelope,
+    WirePayload, decode_envelope_body, encode_envelope,
 };
 use anyhow::{Context, Result, anyhow};
 use mdns_sd::{ServiceDaemon, ServiceEvent, ServiceInfo};
@@ -186,6 +186,73 @@ pub enum NetEvent {
         scope: ChatScope,
         target_msg_id: u64,
     },
+    MessageAcked {
+        from_peer: PeerId,
+        ack_msg_id: u64,
+    },
+    ReactionToggled {
+        from_peer: PeerId,
+        scope: ChatScope,
+        target_msg_id: u64,
+        emoji: String,
+    },
+    MessagePinned {
+        from_peer: PeerId,
+        scope: ChatScope,
+        target_msg_id: u64,
+        pinned: bool,
+    },
+    PollCreated {
+        from_peer: PeerId,
+        from_nick: String,
+        scope: ChatScope,
+        poll_id: String,
+        question: String,
+        options: Vec<String>,
+        allow_multiple: bool,
+        timestamp_unix_ms: u64,
+    },
+    PollVoted {
+        from_peer: PeerId,
+        scope: ChatScope,
+        poll_id: String,
+        option_index: u32,
+    },
+    DropzoneOffered {
+        from_peer: PeerId,
+        from_nick: String,
+        item_id: String,
+        name: String,
+        size_bytes: u64,
+        is_clipboard: bool,
+    },
+    DropzoneRemoved {
+        from_peer: PeerId,
+        item_id: String,
+    },
+    DropzoneRequested {
+        from_peer: PeerId,
+        item_id: String,
+    },
+    DropzoneClipboardReceived {
+        from_peer: PeerId,
+        from_nick: String,
+        text: String,
+        is_trusted: bool,
+    },
+    VoiceSignaled {
+        from_peer: PeerId,
+        from_nick: String,
+        scope: ChatScope,
+        call_id: u64,
+        signal: VoiceSignalKind,
+    },
+    VoiceFrameReceived {
+        from_peer: PeerId,
+        call_id: u64,
+        seq: u32,
+        pcm_i16_le: Vec<u8>,
+    },
     DiscoveryWarning(String),
 }
 
@@ -264,6 +331,61 @@ pub enum NetCommand {
         privacy: PrivacyConfig,
         transfers: TransfersConfig,
         static_peers: Vec<SocketAddr>,
+    },
+    ToggleReaction {
+        scope: ChatScope,
+        target_peer: Option<PeerId>,
+        target_msg_id: u64,
+        emoji: String,
+    },
+    PinMessage {
+        scope: ChatScope,
+        target_peer: Option<PeerId>,
+        target_msg_id: u64,
+        pinned: bool,
+    },
+    CreatePoll {
+        scope: ChatScope,
+        target_peer: Option<PeerId>,
+        poll_id: String,
+        question: String,
+        options: Vec<String>,
+        allow_multiple: bool,
+    },
+    VotePoll {
+        scope: ChatScope,
+        target_peer: Option<PeerId>,
+        poll_id: String,
+        option_index: u32,
+    },
+    BroadcastDropzoneOffer {
+        item_id: String,
+        name: String,
+        size_bytes: u64,
+        blake3_hash: [u8; 32],
+        is_clipboard: bool,
+    },
+    BroadcastDropzoneRemove {
+        item_id: String,
+    },
+    RequestDropzoneItem {
+        target_peer: PeerId,
+        item_id: String,
+    },
+    SendDropzoneClipboard {
+        text: String,
+    },
+    SendVoiceSignal {
+        target_peer: Option<PeerId>,
+        scope: ChatScope,
+        call_id: u64,
+        signal: VoiceSignalKind,
+    },
+    SendVoiceFrame {
+        target_peer: Option<PeerId>,
+        call_id: u64,
+        seq: u32,
+        pcm_i16_le: Vec<u8>,
     },
     RediscoverPeers,
     ConnectStatic(SocketAddr),
@@ -347,7 +469,7 @@ impl SharedState {
             status: *self.status.read().await,
             status_message: self.status_message.read().await.clone(),
             listening_quic_port: self.network_cfg.quic_port,
-            capabilities: 1,
+            capabilities: CAP_ALL,
         }
     }
 
@@ -727,6 +849,213 @@ impl P2pEngine {
                                     tokio::spawn(async move {
                                         try_connect_peer(st, ep, target).await;
                                     });
+                                }
+                            }
+                            NetCommand::ToggleReaction {
+                                scope,
+                                target_peer,
+                                target_msg_id,
+                                emoji,
+                            } => {
+                                let env = WireEnvelope {
+                                    protocol_version: PROTOCOL_VERSION,
+                                    msg_id: state.next_id(),
+                                    timestamp_unix_ms: now_unix_ms(),
+                                    payload: WirePayload::ReactionToggle {
+                                        scope,
+                                        target_msg_id,
+                                        emoji,
+                                    },
+                                };
+                                match target_peer {
+                                    Some(p) => send_to_peer(&state, p, env).await,
+                                    None => broadcast_envelope(&state, env).await,
+                                }
+                            }
+                            NetCommand::PinMessage {
+                                scope,
+                                target_peer,
+                                target_msg_id,
+                                pinned,
+                            } => {
+                                let env = WireEnvelope {
+                                    protocol_version: PROTOCOL_VERSION,
+                                    msg_id: state.next_id(),
+                                    timestamp_unix_ms: now_unix_ms(),
+                                    payload: WirePayload::PinMessage {
+                                        scope,
+                                        target_msg_id,
+                                        pinned,
+                                    },
+                                };
+                                match target_peer {
+                                    Some(p) => send_to_peer(&state, p, env).await,
+                                    None => broadcast_envelope(&state, env).await,
+                                }
+                            }
+                            NetCommand::CreatePoll {
+                                scope,
+                                target_peer,
+                                poll_id,
+                                question,
+                                options,
+                                allow_multiple,
+                            } => {
+                                let env = WireEnvelope {
+                                    protocol_version: PROTOCOL_VERSION,
+                                    msg_id: state.next_id(),
+                                    timestamp_unix_ms: now_unix_ms(),
+                                    payload: WirePayload::PollCreate {
+                                        scope,
+                                        poll_id,
+                                        question,
+                                        options,
+                                        allow_multiple,
+                                    },
+                                };
+                                match target_peer {
+                                    Some(p) => send_to_peer(&state, p, env).await,
+                                    None => broadcast_envelope(&state, env).await,
+                                }
+                            }
+                            NetCommand::VotePoll {
+                                scope,
+                                target_peer,
+                                poll_id,
+                                option_index,
+                            } => {
+                                let env = WireEnvelope {
+                                    protocol_version: PROTOCOL_VERSION,
+                                    msg_id: state.next_id(),
+                                    timestamp_unix_ms: now_unix_ms(),
+                                    payload: WirePayload::PollVote {
+                                        scope,
+                                        poll_id,
+                                        option_index,
+                                    },
+                                };
+                                match target_peer {
+                                    Some(p) => send_to_peer(&state, p, env).await,
+                                    None => broadcast_envelope(&state, env).await,
+                                }
+                            }
+                            NetCommand::BroadcastDropzoneOffer {
+                                item_id,
+                                name,
+                                size_bytes,
+                                blake3_hash,
+                                is_clipboard,
+                            } => {
+                                let env = WireEnvelope {
+                                    protocol_version: PROTOCOL_VERSION,
+                                    msg_id: state.next_id(),
+                                    timestamp_unix_ms: now_unix_ms(),
+                                    payload: WirePayload::DropzoneOffer {
+                                        item_id,
+                                        name,
+                                        size_bytes,
+                                        blake3_hash,
+                                        is_clipboard,
+                                    },
+                                };
+                                broadcast_envelope(&state, env).await;
+                            }
+                            NetCommand::BroadcastDropzoneRemove { item_id } => {
+                                let env = WireEnvelope {
+                                    protocol_version: PROTOCOL_VERSION,
+                                    msg_id: state.next_id(),
+                                    timestamp_unix_ms: now_unix_ms(),
+                                    payload: WirePayload::DropzoneRemove { item_id },
+                                };
+                                broadcast_envelope(&state, env).await;
+                            }
+                            NetCommand::RequestDropzoneItem { target_peer, item_id } => {
+                                let env = WireEnvelope {
+                                    protocol_version: PROTOCOL_VERSION,
+                                    msg_id: state.next_id(),
+                                    timestamp_unix_ms: now_unix_ms(),
+                                    payload: WirePayload::DropzoneRequest { item_id },
+                                };
+                                send_to_peer(&state, target_peer, env).await;
+                            }
+                            NetCommand::SendDropzoneClipboard { text } => {
+                                let env = WireEnvelope {
+                                    protocol_version: PROTOCOL_VERSION,
+                                    msg_id: state.next_id(),
+                                    timestamp_unix_ms: now_unix_ms(),
+                                    payload: WirePayload::DropzoneClipboard { text },
+                                };
+                                let trusted_senders: Vec<mpsc::Sender<WireEnvelope>> = {
+                                    let guard = state.peers.read().await;
+                                    guard
+                                        .values()
+                                        .filter(|p| matches!(p.info.trust, TofuDecision::Trusted))
+                                        .map(|p| p.outbound_tx.clone())
+                                        .collect()
+                                };
+                                for tx in trusted_senders {
+                                    let _ = tx.send(env.clone()).await;
+                                }
+                            }
+                            NetCommand::SendVoiceSignal {
+                                target_peer,
+                                scope,
+                                call_id,
+                                signal,
+                            } => {
+                                let env = WireEnvelope {
+                                    protocol_version: PROTOCOL_VERSION,
+                                    msg_id: state.next_id(),
+                                    timestamp_unix_ms: now_unix_ms(),
+                                    payload: WirePayload::VoiceSignal {
+                                        scope,
+                                        call_id,
+                                        signal,
+                                    },
+                                };
+                                match target_peer {
+                                    Some(p) => send_to_peer(&state, p, env).await,
+                                    None => broadcast_envelope(&state, env).await,
+                                }
+                            }
+                            NetCommand::SendVoiceFrame {
+                                target_peer,
+                                call_id,
+                                seq,
+                                pcm_i16_le,
+                            } => {
+                                let env = WireEnvelope {
+                                    protocol_version: PROTOCOL_VERSION,
+                                    msg_id: state.next_id(),
+                                    timestamp_unix_ms: now_unix_ms(),
+                                    payload: WirePayload::VoiceFrame {
+                                        call_id,
+                                        seq,
+                                        pcm_i16_le,
+                                    },
+                                };
+                                match target_peer {
+                                    Some(p) => {
+                                        let tx_opt = {
+                                            let guard = state.peers.read().await;
+                                            guard.get(&p).map(|s| s.outbound_tx.clone())
+                                        };
+                                        if let Some(tx) = tx_opt {
+                                            let _ = tx.try_send(env);
+                                        }
+                                    }
+                                    None => {
+                                        let senders: Vec<mpsc::Sender<WireEnvelope>> = {
+                                            let guard = state.peers.read().await;
+                                            guard
+                                                .values()
+                                                .map(|s| s.outbound_tx.clone())
+                                                .collect()
+                                        };
+                                        for tx in senders {
+                                            let _ = tx.try_send(env.clone());
+                                        }
+                                    }
                                 }
                             }
                             NetCommand::ConnectStatic(addr) => {
@@ -1678,6 +2007,15 @@ async fn run_peer_session(
                                 reply_to_msg_id,
                                 ..
                             } => {
+                                let ack = WireEnvelope {
+                                    protocol_version: PROTOCOL_VERSION,
+                                    msg_id: state.next_id(),
+                                    timestamp_unix_ms: now_unix_ms(),
+                                    payload: WirePayload::Ack {
+                                        ack_msg_id: env.msg_id,
+                                    },
+                                };
+                                let _ = out_tx.try_send(ack);
                                 state
                                     .emit(NetEvent::PrivateMessage {
                                         msg_id: env.msg_id,
@@ -1856,6 +2194,190 @@ async fn run_peer_session(
                                             from_peer: peer_id,
                                             scope,
                                             target_msg_id,
+                                        })
+                                        .await;
+                                }
+                            }
+                            WirePayload::Ack { ack_msg_id } => {
+                                state
+                                    .emit(NetEvent::MessageAcked {
+                                        from_peer: peer_id,
+                                        ack_msg_id,
+                                    })
+                                    .await;
+                            }
+                            WirePayload::ReactionToggle {
+                                scope,
+                                target_msg_id,
+                                emoji,
+                            } => {
+                                let allowed = match &scope {
+                                    ChatScope::Channel(ch) => {
+                                        ch == "#Main"
+                                            || state.channel_keys.read().await.contains_key(ch)
+                                    }
+                                    ChatScope::Private | ChatScope::Group(_) => true,
+                                };
+                                if allowed && !emoji.trim().is_empty() {
+                                    state
+                                        .emit(NetEvent::ReactionToggled {
+                                            from_peer: peer_id,
+                                            scope,
+                                            target_msg_id,
+                                            emoji,
+                                        })
+                                        .await;
+                                }
+                            }
+                            WirePayload::PinMessage {
+                                scope,
+                                target_msg_id,
+                                pinned,
+                            } => {
+                                let allowed = match &scope {
+                                    ChatScope::Channel(ch) => {
+                                        ch == "#Main"
+                                            || state.channel_keys.read().await.contains_key(ch)
+                                    }
+                                    ChatScope::Private | ChatScope::Group(_) => true,
+                                };
+                                if allowed {
+                                    state
+                                        .emit(NetEvent::MessagePinned {
+                                            from_peer: peer_id,
+                                            scope,
+                                            target_msg_id,
+                                            pinned,
+                                        })
+                                        .await;
+                                }
+                            }
+                            WirePayload::PollCreate {
+                                scope,
+                                poll_id,
+                                question,
+                                options,
+                                allow_multiple,
+                            } => {
+                                let allowed = match &scope {
+                                    ChatScope::Channel(ch) => {
+                                        ch == "#Main"
+                                            || state.channel_keys.read().await.contains_key(ch)
+                                    }
+                                    ChatScope::Private | ChatScope::Group(_) => true,
+                                };
+                                if allowed && !options.is_empty() {
+                                    state
+                                        .emit(NetEvent::PollCreated {
+                                            from_peer: peer_id,
+                                            from_nick,
+                                            scope,
+                                            poll_id,
+                                            question,
+                                            options,
+                                            allow_multiple,
+                                            timestamp_unix_ms: env.timestamp_unix_ms,
+                                        })
+                                        .await;
+                                }
+                            }
+                            WirePayload::PollVote {
+                                scope,
+                                poll_id,
+                                option_index,
+                            } => {
+                                let allowed = match &scope {
+                                    ChatScope::Channel(ch) => {
+                                        ch == "#Main"
+                                            || state.channel_keys.read().await.contains_key(ch)
+                                    }
+                                    ChatScope::Private | ChatScope::Group(_) => true,
+                                };
+                                if allowed {
+                                    state
+                                        .emit(NetEvent::PollVoted {
+                                            from_peer: peer_id,
+                                            scope,
+                                            poll_id,
+                                            option_index,
+                                        })
+                                        .await;
+                                }
+                            }
+                            WirePayload::DropzoneOffer {
+                                item_id,
+                                name,
+                                size_bytes,
+                                is_clipboard,
+                                ..
+                            } => {
+                                state
+                                    .emit(NetEvent::DropzoneOffered {
+                                        from_peer: peer_id,
+                                        from_nick,
+                                        item_id,
+                                        name,
+                                        size_bytes,
+                                        is_clipboard,
+                                    })
+                                    .await;
+                            }
+                            WirePayload::DropzoneRemove { item_id } => {
+                                state
+                                    .emit(NetEvent::DropzoneRemoved {
+                                        from_peer: peer_id,
+                                        item_id,
+                                    })
+                                    .await;
+                            }
+                            WirePayload::DropzoneRequest { item_id } => {
+                                state
+                                    .emit(NetEvent::DropzoneRequested {
+                                        from_peer: peer_id,
+                                        item_id,
+                                    })
+                                    .await;
+                            }
+                            WirePayload::DropzoneClipboard { text } => {
+                                let is_trusted = matches!(peer_trust, TofuDecision::Trusted);
+                                if is_trusted && text.len() <= 64 * 1024 {
+                                    state
+                                        .emit(NetEvent::DropzoneClipboardReceived {
+                                            from_peer: peer_id,
+                                            from_nick,
+                                            text,
+                                            is_trusted,
+                                        })
+                                        .await;
+                                }
+                            }
+                            WirePayload::VoiceSignal {
+                                scope,
+                                call_id,
+                                signal,
+                            } => {
+                                state
+                                    .emit(NetEvent::VoiceSignaled {
+                                        from_peer: peer_id,
+                                        from_nick,
+                                        scope,
+                                        call_id,
+                                        signal,
+                                    })
+                                    .await;
+                            }
+                            WirePayload::VoiceFrame {
+                                call_id,
+                                seq,
+                                pcm_i16_le,
+                            } => {
+                                if pcm_i16_le.len() <= 8192 {
+                                    state
+                                        .emit(NetEvent::VoiceFrameReceived {
+                                            from_peer: peer_id,
+                                            call_id,
+                                            seq,
+                                            pcm_i16_le,
                                         })
                                         .await;
                                 }

@@ -77,8 +77,12 @@ export component MessageBubble inherits VerticalLayout {
     callback open-url-clicked(string);
     callback reveal-path-clicked(string);
     callback toggle-audio-clicked(string);
-    callback message-context-requested(int, int, string, string, string, string, bool, bool);
+    callback react-clicked(int, string, string);
+    callback pin-clicked(int, string, bool);
+    callback vote-poll-clicked(string, int);
+    callback message-context-requested(int, int, string, string, string, string, bool, bool, bool);
 
+    property <bool> show-quick-react: false;
     property <bool> is-wa: root.layout-style == 4;
     property <bool> is-tg: root.layout-style == 5;
     property <bool> is-wa-tg: root.is-wa || root.is-tg;
@@ -91,9 +95,11 @@ export component MessageBubble inherits VerticalLayout {
         ? (root.radius-mode == 0 ? 5px : 12px)
         : (root.radius-mode == 0 ? Theme.radius-xs : root.radius-mode == 2 ? 16px : Theme.radius-md);
     property <bool> has-attachment: root.msg.has-image || root.msg.has-audio || root.msg.has-folder || root.msg.has-file;
-    property <bool> can-edit: !root.msg.is-system && root.msg.is-own && !root.has-attachment && root.msg.text != "";
+    property <bool> can-edit: !root.msg.is-system && root.msg.is-own && !root.has-attachment && !root.msg.has-poll && root.msg.text != "";
     property <bool> can-delete: !root.msg.is-system && (root.msg.db-id > 0 || root.msg.wire-id != "");
-    property <string> copy-payload: root.msg.text != "" ? root.msg.text : root.msg.link-url;
+    property <bool> can-pin: !root.msg.is-system && (root.msg.db-id > 0 || root.msg.wire-id != "");
+    property <bool> can-react: !root.msg.is-system && (root.msg.wire-id != "" || root.msg.db-id > 0);
+    property <string> copy-payload: root.msg.text != "" ? root.msg.text : (root.msg.has-code-block ? root.msg.code-body : root.msg.link-url);
     property <brush> msg-text-color: root.is-wa ? Theme.wa-text :
         root.is-tg ? Theme.tg-text : Theme.text-primary;
     property <brush> msg-muted-color: root.is-wa ? Theme.wa-muted :
@@ -190,12 +196,14 @@ export component MessageBubble inherits VerticalLayout {
 
     // 2) Estilo IRC / Clásico
     if !root.msg.is-system && root.layout-style == 3: irc-row := Rectangle {
+        property <bool> irc-react-hover: false;
+        property <bool> irc-pin-hover: false;
         property <bool> irc-reply-hover: false;
         property <bool> irc-copy-hover: false;
         property <bool> irc-fwd-hover: false;
         property <bool> irc-edit-hover: false;
         property <bool> irc-del-hover: false;
-        property <bool> irc-active: irc-touch.has-hover || irc-reply-hover || irc-copy-hover || irc-fwd-hover || irc-edit-hover || irc-del-hover;
+        property <bool> irc-active: irc-touch.has-hover || irc-react-hover || irc-pin-hover || irc-reply-hover || irc-copy-hover || irc-fwd-hover || irc-edit-hover || irc-del-hover;
         border-radius: Theme.radius-sm;
         background: irc-row.irc-active ? Theme.surface-med : transparent;
 
@@ -213,6 +221,7 @@ export component MessageBubble inherits VerticalLayout {
                         root.msg.link-url,
                         root.msg.is-own,
                         root.has-attachment,
+                        root.msg.is-pinned,
                     );
                 }
             }
@@ -253,11 +262,33 @@ export component MessageBubble inherits VerticalLayout {
                     overflow: elide;
                 }
 
-                if root.msg.text != "" && !root.msg.has-folder && !root.msg.has-file && !root.msg.has-audio: Text {
-                    text: root.msg.text + (root.msg.is-edited ? " (editado)" : "");
+                if root.msg.text != "" && !root.msg.has-folder && !root.msg.has-file && !root.msg.has-audio && !root.msg.has-poll: Text {
+                    text: (root.msg.is-pinned ? "[Fijado] " : "")
+                        + root.msg.text
+                        + (root.msg.is-edited ? " (editado)" : "")
+                        + (root.msg.is-own && root.msg.delivery-status == 0 ? " [En cola]" : "");
                     color: Theme.text-primary;
                     font-size: root.font-px;
                     wrap: word-wrap;
+                }
+
+                if root.msg.has-code-block: Text {
+                    text: "```" + root.msg.code-lang + "\n" + root.msg.code-body + "\n```";
+                    color: Theme.text-secondary;
+                    font-family: Theme.font-family-mono;
+                    font-size: Theme.type-secondary;
+                    wrap: word-wrap;
+                }
+
+                if root.msg.has-poll: HorizontalLayout {
+                    spacing: 6px;
+                    Text {
+                        text: "[Encuesta: " + root.msg.poll-question + " · " + root.msg.poll-total-votes + " votos]";
+                        color: Theme.accent-ink;
+                        font-size: root.font-px;
+                        font-weight: 600;
+                        wrap: word-wrap;
+                    }
                 }
 
                 if root.msg.has-folder || root.msg.has-file: HorizontalLayout {
@@ -350,6 +381,20 @@ export component MessageBubble inherits VerticalLayout {
                 animate opacity { duration: Theme.dur-fast; easing: ease-out; }
 
                 MsgActionBtn {
+                    shown: root.can-react;
+                    icon-name: "emoji";
+                    tooltip: "Reaccionar con emoji";
+                    hover-changed(h) => { irc-row.irc-react-hover = h; }
+                    clicked => { root.react-clicked(root.msg.db-id, root.msg.wire-id, "👍"); }
+                }
+                MsgActionBtn {
+                    shown: root.can-pin;
+                    icon-name: "pin";
+                    tooltip: root.msg.is-pinned ? "Desfijar mensaje" : "Fijar mensaje en el chat";
+                    hover-changed(h) => { irc-row.irc-pin-hover = h; }
+                    clicked => { root.pin-clicked(root.msg.db-id, root.msg.wire-id, !root.msg.is-pinned); }
+                }
+                MsgActionBtn {
                     shown: root.msg.msg-id > 0 || root.msg.db-id > 0;
                     icon-name: "reply";
                     tooltip: "Responder citando este mensaje";
@@ -438,12 +483,14 @@ export component MessageBubble inherits VerticalLayout {
 
         // Burbuja / Tarjeta / Fila compacta
         bubble-rect := Rectangle {
+            property <bool> act-react-hover: false;
+            property <bool> act-pin-hover: false;
             property <bool> act-reply-hover: false;
             property <bool> act-copy-hover: false;
             property <bool> act-forward-hover: false;
             property <bool> act-edit-hover: false;
             property <bool> act-delete-hover: false;
-            property <bool> card-active: bubble-touch.has-hover || act-reply-hover || act-copy-hover || act-forward-hover || act-edit-hover || act-delete-hover;
+            property <bool> card-active: bubble-touch.has-hover || root.show-quick-react || act-react-hover || act-pin-hover || act-reply-hover || act-copy-hover || act-forward-hover || act-edit-hover || act-delete-hover;
             horizontal-stretch: root.layout-style == 2 ? 1 : 0;
             max-width: root.layout-style == 2 ? 9999px : root.max-bubble-width;
             border-radius: root.layout-style == 0 || root.layout-style == 2 ? Theme.radius-md : root.bubble-rad;
@@ -457,6 +504,7 @@ export component MessageBubble inherits VerticalLayout {
                 : (root.msg.is-own ? Theme.own-bubble-bg : Theme.surface-med);
             border-width: root.layout-style == 0 ? (card-active ? 1px : 0px) : 1px;
             border-color:
+                root.msg.is-pinned ? Theme.accent-ink :
                 root.is-wa
                     ? (root.msg.is-own ? Theme.wa-own-border : Theme.wa-peer-border)
                 : root.is-tg
@@ -479,6 +527,7 @@ export component MessageBubble inherits VerticalLayout {
                             root.msg.link-url,
                             root.msg.is-own,
                             root.has-attachment,
+                            root.msg.is-pinned,
                         );
                     }
                 }
@@ -527,14 +576,66 @@ export component MessageBubble inherits VerticalLayout {
                         font-italic: true;
                         vertical-alignment: center;
                     }
+                    if root.msg.is-pinned: HorizontalLayout {
+                        spacing: 3px;
+                        VerticalLayout {
+                            alignment: center;
+                            FluentIcon {
+                                width: 11px;
+                                height: 11px;
+                                icon-name: "pin";
+                                icon-color: Theme.accent-ink;
+                            }
+                        }
+                        Text {
+                            text: "Fijado";
+                            color: Theme.accent-ink;
+                            font-size: Theme.type-micro;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
+                    }
+                    if !root.is-wa-tg && root.msg.is-own && root.msg.delivery-status == 0: HorizontalLayout {
+                        spacing: 3px;
+                        VerticalLayout {
+                            alignment: center;
+                            FluentIcon {
+                                width: 11px;
+                                height: 11px;
+                                icon-name: "clock";
+                                icon-color: Theme.warning-fg;
+                            }
+                        }
+                        Text {
+                            text: "En cola";
+                            color: Theme.warning-fg;
+                            font-size: Theme.type-micro;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+                    }
                     Rectangle { horizontal-stretch: 1; min-width: 6px; }
 
-                    // Barra de acciones rápidas (Responder, Copiar, Reenviar, Editar, Eliminar)
+                    // Barra de acciones rápidas (Reaccionar, Fijar, Responder, Copiar, Reenviar, Editar, Eliminar)
                     HorizontalLayout {
                         spacing: 2px;
                         opacity: bubble-rect.card-active ? 1.0 : 0.0;
                         animate opacity { duration: Theme.dur-fast; easing: ease-out; }
 
+                        btn-react := MsgActionBtn {
+                            shown: root.can-react;
+                            icon-name: "emoji";
+                            tooltip: "Reaccionar con emoji";
+                            hover-changed(h) => { bubble-rect.act-react-hover = h; }
+                            clicked => { root.show-quick-react = !root.show-quick-react; }
+                        }
+                        btn-pin := MsgActionBtn {
+                            shown: root.can-pin;
+                            icon-name: "pin";
+                            tooltip: root.msg.is-pinned ? "Desfijar mensaje" : "Fijar mensaje en este chat";
+                            hover-changed(h) => { bubble-rect.act-pin-hover = h; }
+                            clicked => { root.pin-clicked(root.msg.db-id, root.msg.wire-id, !root.msg.is-pinned); }
+                        }
                         btn-reply := MsgActionBtn {
                             shown: root.msg.msg-id > 0 || root.msg.db-id > 0;
                             icon-name: "reply";
@@ -583,6 +684,33 @@ export component MessageBubble inherits VerticalLayout {
                             }
                         }
                     }
+                }
+
+                // Selector rápido de reacciones (cuando el usuario pulsa el icono emoji de la burbuja)
+                if root.show-quick-react: HorizontalLayout {
+                    spacing: 4px;
+                    for em in ["👍", "❤️", "😂", "🔥", "👀"]: Rectangle {
+                        width: 28px;
+                        height: 26px;
+                        border-radius: Theme.radius-sm;
+                        background: qr-t.has-hover ? Theme.bg-selected : Theme.surface-low;
+                        border-width: 1px;
+                        border-color: qr-t.has-hover ? Theme.accent-ink : Theme.border-subtle;
+                        Text {
+                            text: em;
+                            font-size: 13px;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                        qr-t := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.show-quick-react = false;
+                                root.react-clicked(root.msg.db-id, root.msg.wire-id, em);
+                            }
+                        }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
                 }
 
                 // Bloque de Cita / Respuesta
@@ -940,12 +1068,179 @@ export component MessageBubble inherits VerticalLayout {
                 }
 
                 // Texto normal del mensaje
-                if root.msg.text != "" && !root.msg.has-folder && !root.msg.has-file && !root.msg.has-audio: Text {
+                if root.msg.text != "" && !root.msg.has-folder && !root.msg.has-file && !root.msg.has-audio && !root.msg.has-poll: Text {
                     text: root.msg.text;
                     color: root.msg-text-color;
                     font-size: root.font-px;
                     font-weight: 400;
                     wrap: word-wrap;
+                }
+
+                // Bloque de código Markdown con botón copiar
+                if root.msg.has-code-block: Rectangle {
+                    width: Math.min(480px, Math.max(220px, root.max-bubble-width - 24px));
+                    border-radius: Theme.radius-md;
+                    background: Theme.code-bg;
+                    border-width: 1px;
+                    border-color: Theme.border-subtle;
+                    clip: true;
+
+                    VerticalLayout {
+                        spacing: 0px;
+                        Rectangle {
+                            height: 28px;
+                            background: Theme.code-header-bg;
+                            HorizontalLayout {
+                                padding-left: Theme.space-2;
+                                padding-right: Theme.space-2;
+                                spacing: 6px;
+                                VerticalLayout {
+                                    alignment: center;
+                                    FluentIcon { width: 12px; height: 12px; icon-name: "code"; icon-color: Theme.accent-ink; }
+                                }
+                                Text {
+                                    text: root.msg.code-lang != "" ? root.msg.code-lang : "código";
+                                    color: Theme.text-secondary;
+                                    font-size: Theme.type-caption;
+                                    font-weight: 700;
+                                    horizontal-stretch: 1;
+                                    vertical-alignment: center;
+                                }
+                                Rectangle {
+                                    height: 20px;
+                                    border-radius: Theme.radius-xs;
+                                    background: cp-code-t.has-hover ? Theme.bg-hover : transparent;
+                                    HorizontalLayout {
+                                        padding-left: 6px;
+                                        padding-right: 6px;
+                                        spacing: 4px;
+                                        VerticalLayout {
+                                            alignment: center;
+                                            FluentIcon { width: 11px; height: 11px; icon-name: "copy"; icon-color: Theme.accent-ink; }
+                                        }
+                                        Text {
+                                            text: "Copiar";
+                                            color: Theme.accent-ink;
+                                            font-size: Theme.type-micro;
+                                            font-weight: 700;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                    cp-code-t := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { root.copy-clicked(root.msg.code-body); }
+                                    }
+                                }
+                            }
+                        }
+                        Rectangle { height: 1px; background: Theme.divider; }
+                        VerticalLayout {
+                            padding: Theme.space-2;
+                            Text {
+                                text: root.msg.code-body;
+                                color: Theme.text-primary;
+                                font-family: Theme.font-family-mono;
+                                font-size: Math.max(11px, root.font-px - 1px);
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+                }
+
+                // Tarjeta interactiva de Encuesta
+                if root.msg.has-poll: Rectangle {
+                    width: Math.min(340px, Math.max(220px, root.max-bubble-width - 24px));
+                    border-radius: Theme.radius-md;
+                    background: root.is-wa ? Theme.wa-quote-bg :
+                        root.is-tg ? Theme.tg-quote-bg : Theme.surface-low;
+                    border-width: 1px;
+                    border-color: Theme.border-subtle;
+
+                    VerticalLayout {
+                        padding: Theme.space-3;
+                        spacing: 6px;
+
+                        HorizontalLayout {
+                            spacing: 6px;
+                            VerticalLayout {
+                                alignment: center;
+                                FluentIcon { width: 14px; height: 14px; icon-name: "poll"; icon-color: Theme.accent-ink; }
+                            }
+                            Text {
+                                text: root.msg.poll-question;
+                                color: root.msg-text-color;
+                                font-size: Theme.type-body;
+                                font-weight: 700;
+                                wrap: word-wrap;
+                                horizontal-stretch: 1;
+                            }
+                        }
+
+                        Text {
+                            text: (root.msg.poll-allow-multiple ? "Selección múltiple · " : "Opción única · ")
+                                + root.msg.poll-total-votes + (root.msg.poll-total-votes == 1 ? " voto" : " votos");
+                            color: root.msg-muted-color;
+                            font-size: Theme.type-caption;
+                        }
+
+                        for opt[oidx] in [
+                            { txt: root.msg.poll-opt-0-text, votes: root.msg.poll-opt-0-votes, pct: root.msg.poll-opt-0-pct, mine: root.msg.poll-opt-0-mine },
+                            { txt: root.msg.poll-opt-1-text, votes: root.msg.poll-opt-1-votes, pct: root.msg.poll-opt-1-pct, mine: root.msg.poll-opt-1-mine },
+                            { txt: root.msg.poll-opt-2-text, votes: root.msg.poll-opt-2-votes, pct: root.msg.poll-opt-2-pct, mine: root.msg.poll-opt-2-mine },
+                            { txt: root.msg.poll-opt-3-text, votes: root.msg.poll-opt-3-votes, pct: root.msg.poll-opt-3-pct, mine: root.msg.poll-opt-3-mine },
+                        ]: Rectangle {
+                            visible: opt.txt != "";
+                            height: opt.txt != "" ? 32px : 0px;
+                            border-radius: Theme.radius-sm;
+                            clip: true;
+                            background: opt.mine ? Theme.bg-selected : (poll-o-t.has-hover ? Theme.bg-hover : Theme.surface-med);
+                            border-width: 1px;
+                            border-color: opt.mine ? Theme.accent-ink : Theme.border-subtle;
+                            animate background, border-color { duration: Theme.dur-fast; }
+
+                            Rectangle {
+                                x: 0px;
+                                y: 0px;
+                                width: parent.width * Math.max(0, Math.min(100, opt.pct)) / 100;
+                                height: parent.height;
+                                background: opt.mine ? Theme.accent-ink.transparentize(0.78) : Theme.accent-ink.transparentize(0.88);
+                                animate width { duration: Theme.dur-med; easing: ease-out; }
+                            }
+
+                            HorizontalLayout {
+                                padding-left: 8px;
+                                padding-right: 8px;
+                                spacing: 6px;
+                                if opt.mine: VerticalLayout {
+                                    alignment: center;
+                                    FluentIcon { width: 12px; height: 12px; icon-name: "check"; icon-color: Theme.accent-ink; }
+                                }
+                                Text {
+                                    text: opt.txt;
+                                    color: root.msg-text-color;
+                                    font-size: Theme.type-secondary;
+                                    font-weight: opt.mine ? 700 : 500;
+                                    overflow: elide;
+                                    min-width: 0px;
+                                    horizontal-stretch: 1;
+                                    vertical-alignment: center;
+                                }
+                                Text {
+                                    text: opt.pct + "% (" + opt.votes + ")";
+                                    color: root.msg-muted-color;
+                                    font-size: Theme.type-caption;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            poll-o-t := TouchArea {
+                                enabled: opt.txt != "";
+                                mouse-cursor: pointer;
+                                clicked => { root.vote-poll-clicked(root.msg.poll-id, oidx); }
+                            }
+                        }
+                    }
                 }
 
                 // Enlace clicable cuando es URL web
@@ -988,11 +1283,54 @@ export component MessageBubble inherits VerticalLayout {
                     Rectangle { horizontal-stretch: 1; }
                 }
 
-                // Pie de hora + doble check estilo WhatsApp / Telegram
+                // Reacciones del mensaje (hasta 4 chips interactivos reales)
+                if root.msg.react-0-count > 0 || root.msg.react-1-count > 0 || root.msg.react-2-count > 0 || root.msg.react-3-count > 0: HorizontalLayout {
+                    padding-top: 2px;
+                    spacing: 4px;
+                    for r in [
+                        { em: root.msg.react-0-emoji, cnt: root.msg.react-0-count, mine: root.msg.react-0-mine },
+                        { em: root.msg.react-1-emoji, cnt: root.msg.react-1-count, mine: root.msg.react-1-mine },
+                        { em: root.msg.react-2-emoji, cnt: root.msg.react-2-count, mine: root.msg.react-2-mine },
+                        { em: root.msg.react-3-emoji, cnt: root.msg.react-3-count, mine: root.msg.react-3-mine },
+                    ]: Rectangle {
+                        visible: r.cnt > 0;
+                        height: r.cnt > 0 ? 22px : 0px;
+                        width: r.cnt > 0 ? r-row.preferred-width : 0px;
+                        border-radius: 11px;
+                        background: r.mine ? Theme.bg-selected : (r-t.has-hover ? Theme.bg-hover : Theme.surface-low);
+                        border-width: 1px;
+                        border-color: r.mine ? Theme.accent-ink : Theme.border-subtle;
+                        r-row := HorizontalLayout {
+                            padding-left: 7px;
+                            padding-right: 7px;
+                            spacing: 4px;
+                            Text { text: r.em; font-size: 11px; vertical-alignment: center; }
+                            Text {
+                                text: "" + r.cnt;
+                                color: r.mine ? Theme.accent-ink : root.msg-muted-color;
+                                font-size: Theme.type-micro;
+                                font-weight: 700;
+                                vertical-alignment: center;
+                            }
+                        }
+                        r-t := TouchArea {
+                            enabled: r.cnt > 0;
+                            mouse-cursor: pointer;
+                            clicked => { root.react-clicked(root.msg.db-id, root.msg.wire-id, r.em); }
+                        }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+
+                // Pie de hora + estado de entrega estilo WhatsApp / Telegram
                 if root.is-wa-tg: HorizontalLayout {
                     padding-top: 1px;
                     spacing: Theme.space-1;
                     Rectangle { horizontal-stretch: 1; min-width: 10px; }
+                    if root.msg.is-pinned: VerticalLayout {
+                        alignment: center;
+                        FluentIcon { width: 11px; height: 11px; icon-name: "pin"; icon-color: Theme.accent-ink; }
+                    }
                     if root.msg.is-edited: Text {
                         text: "editado";
                         color: root.msg-muted-color;
@@ -1009,10 +1347,13 @@ export component MessageBubble inherits VerticalLayout {
                     if root.msg.is-own: VerticalLayout {
                         alignment: center;
                         FluentIcon {
-                            width: 14px;
-                            height: 14px;
-                            icon-name: "check-double";
-                            icon-color: root.is-wa ? Theme.wa-check : Theme.tg-accent;
+                            width: 13px;
+                            height: 13px;
+                            icon-name: root.msg.delivery-status == 0 ? "clock" :
+                                root.msg.delivery-status == 1 ? "check" : "check-double";
+                            icon-color: root.msg.delivery-status == 0 ? Theme.warning-fg :
+                                root.msg.delivery-status == 1 ? root.msg-muted-color :
+                                (root.is-wa ? Theme.wa-check : Theme.tg-accent);
                         }
                     }
                 }

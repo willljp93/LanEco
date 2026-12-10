@@ -15,15 +15,18 @@
 
 - **P2P descentralizado y sin servidor:** Descubrimiento automático en red local mediante **mDNS (DNS-SD)**, **UDP Multicast**, **Broadcast fallback** y conexión directa a pares estáticos (`IP:Puerto`).
 - **Cifrado y verificación TOFU:** Transporte **QUIC / TLS 1.3**, identidades **Ed25519** con fijación de confianza (*Trust On First Use*), bloqueo de contactos y canales protegidos por contraseña con **ChaCha20-Poly1305** + **Argon2**.
-- **Chat enriquecido y multimedia:**
-  - Canales públicos/grupales (`#Main`, `#equipo`, etc.) y conversaciones privadas **1 a 1**.
-  - Respuestas citadas, edición y borrado de mensajes, reenvío entre canales/usuarios, avisos masivos prioritarios y zumbidos (*nudge*).
+- **Chat enriquecido y productividad:**
+  - Canales públicos/grupales (`#Main`, `#equipo`, etc.) y conversaciones privadas **1 a 1** con cola de envío **offline** (`pending_outbox`) y confirmación de entrega (ACK).
+  - Formato **Markdown** con bloques de código (` ```lang `) y botón de copiado, respuestas citadas, edición, borrado, reenvío, mensajes **fijados**, reacciones con emoji y **encuestas** interactivas (`/poll`).
+  - Búsqueda instantánea en el chat (`Ctrl+F`) y búsqueda global en el historial SQLite (`Ctrl+K`).
   - Notas de voz en formato **WAV**, envío de imágenes, capturas pegadas desde el portapapeles, selector de emojis y comandos tipo IRC.
+- **Llamadas de voz P2P y Push-to-Talk:** Comunicación de voz en tiempo real sobre **QUIC** cifrado con modo continuo o **Push-to-Talk** por atajo configurable (`F9`).
+- **Buzón compartido y Portapapeles TOFU:** Pestaña *Buzón* para publicar/descargar archivos en la LAN y compartir portapapeles de forma segura solo con pares verificados.
 - **Transferencias verificadas con BLAKE3:** Envío y recepción de archivos individuales o carpetas completas con control de pausa, cancelación, límite de ancho de banda y política de aceptación configurable.
 - **Diseño nativo Windows 11 (Fluent 2 + Expressive):**
   - Interfaz nativa en **Slint 1.19 (`fluent`)** con modo **Sistema / Claro / Oscuro**, 5 colores de acento, 6 estilos de chat (*Compacto, Burbujas, Tarjetas, IRC, WhatsApp, Telegram*), efecto cristal (*Acrylic/blur*) y soporte automático de **Reduce Motion** (`SPI_GETCLIENTAREAANIMATION`).
-  - Paneles laterales izquierdo (contactos/canales) y derecho (*Detalles / Transferencias*) con ocultación automática en ventanas estrechas.
-- **Integración nativa con Windows:** Bandeja del sistema (*System Tray*), notificaciones **Windows Toast**, sonidos WAV por evento, comprobación de regla de **Windows Defender Firewall**, inicio con Windows (HKCU), modo portable y perfiles múltiples aislados.
+  - Paneles laterales izquierdo (contactos/canales) y derecho (*Detalles / Envíos / Buzón*) con ocultación automática en ventanas estrechas.
+- **Integración nativa con Windows:** Bandeja del sistema (*System Tray*), **No Molestar Inteligente** (horario programado, detección automática de pantalla completa y avisos urgentes TOFU), notificaciones **Windows Toast**, sonidos WAV por evento, comprobación de regla de **Windows Defender Firewall**, inicio con Windows (HKCU), modo portable y perfiles múltiples aislados.
 
 ---
 
@@ -66,6 +69,11 @@
 | `/msg <usuario_o_peer_id> <mensaje>` | Envía un mensaje privado 1 a 1 (alias `/pm`). |
 | `/join <#canal> [contraseña]` | Crea o se une a un canal (con cifrado opcional por contraseña). |
 | `/leave [#canal]` | Sale del canal indicado o del canal actual (alias `/part`). |
+| `/poll Pregunta \| Opción 1 \| Opción 2` | Crea una encuesta interactiva en el canal o chat privado actual. |
+| `/call [usuario]` | Inicia una llamada de voz P2P / Push-to-Talk con el contacto indicado. |
+| `/dnd [on\|off]` | Activa o desactiva manualmente el modo No Molestar inteligente. |
+| `/search <texto>` | Abre la búsqueda global en todo el historial guardado. |
+| `/clip` | Comparte el contenido actual de tu portapapeles con pares verificados TOFU. |
 | `/nick <nuevo_apodo>` | Cambia tu nombre visible (1 a 32 caracteres). |
 | `/topic <texto>` | Actualiza la descripción del canal activo. |
 | `/connect <IP:PUERTO>` | Conecta manualmente con un par remoto. |

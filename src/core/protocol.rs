@@ -5,6 +5,16 @@ use thiserror::Error;
 /// Versión actual del protocolo binario LanEco.
 pub const PROTOCOL_VERSION: u16 = 1;
 
+/// Máscara de capacidades soportadas por el nodo en `HandshakeHello`.
+pub const CAP_BASE: u32 = 1 << 0;
+pub const CAP_REACTIONS: u32 = 1 << 1;
+pub const CAP_PINS: u32 = 1 << 2;
+pub const CAP_POLLS: u32 = 1 << 3;
+pub const CAP_VOICE_PTT: u32 = 1 << 4;
+pub const CAP_DROPZONE: u32 = 1 << 5;
+pub const CAP_ALL: u32 =
+    CAP_BASE | CAP_REACTIONS | CAP_PINS | CAP_POLLS | CAP_VOICE_PTT | CAP_DROPZONE;
+
 /// Tamaño máximo permitido para un frame de control/mensajería (4 MiB).
 pub const MAX_FRAME_BYTES: usize = 4 * 1024 * 1024;
 
@@ -73,6 +83,16 @@ pub struct DiscoveryBeacon {
     pub quic_port: u16,
     pub status: PresenceStatus,
     pub nonce: u64,
+}
+
+/// Señalización de llamadas de voz P2P y Push-to-Talk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum VoiceSignalKind {
+    Offer,
+    Accept,
+    Reject,
+    Hangup,
+    Speaking(bool),
 }
 
 /// Sobre principal sobre streams QUIC (framing: `[u32 big-endian len][postcard bytes]`).
@@ -170,6 +190,64 @@ pub enum WirePayload {
     DeleteMessage {
         scope: ChatScope,
         target_msg_id: u64,
+    },
+
+    ReactionToggle {
+        scope: ChatScope,
+        target_msg_id: u64,
+        emoji: String,
+    },
+
+    PinMessage {
+        scope: ChatScope,
+        target_msg_id: u64,
+        pinned: bool,
+    },
+
+    PollCreate {
+        scope: ChatScope,
+        poll_id: String,
+        question: String,
+        options: Vec<String>,
+        allow_multiple: bool,
+    },
+
+    PollVote {
+        scope: ChatScope,
+        poll_id: String,
+        option_index: u32,
+    },
+
+    DropzoneOffer {
+        item_id: String,
+        name: String,
+        size_bytes: u64,
+        blake3_hash: [u8; 32],
+        is_clipboard: bool,
+    },
+
+    DropzoneRemove {
+        item_id: String,
+    },
+
+    DropzoneRequest {
+        item_id: String,
+    },
+
+    DropzoneClipboard {
+        text: String,
+    },
+
+    VoiceSignal {
+        scope: ChatScope,
+        call_id: u64,
+        signal: VoiceSignalKind,
+    },
+
+    VoiceFrame {
+        call_id: u64,
+        seq: u32,
+        pcm_i16_le: Vec<u8>,
     },
 }
 

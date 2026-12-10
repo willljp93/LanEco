@@ -3,6 +3,7 @@ pub mod config;
 pub mod crypto;
 pub mod debug_log;
 pub mod files;
+pub mod markdown;
 pub mod net;
 pub mod protocol;
 pub mod storage;

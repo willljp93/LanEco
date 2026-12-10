@@ -1,9 +1,15 @@
 use anyhow::{Context, Result};
 use rusqlite::{Connection, params};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-#[derive(Debug, Clone)]
+pub const DELIVERY_QUEUED: u8 = 0;
+pub const DELIVERY_SENT: u8 = 1;
+pub const DELIVERY_ACKED: u8 = 2;
+
+#[derive(Debug, Clone, Default)]
 pub struct StoredMessage {
     pub id: i64,
     pub wire_msg_id: u64,
@@ -14,7 +20,48 @@ pub struct StoredMessage {
     pub body: String,
     pub is_system: bool,
     pub is_edited: bool,
+    pub is_pinned: bool,
+    pub delivery_status: u8,
     pub timestamp_unix_ms: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct PendingOutboxEntry {
+    pub id: i64,
+    pub target_peer_id: String,
+    pub wire_msg_id: u64,
+    pub body: String,
+    pub reply_to_msg_id: Option<u64>,
+    pub created_at_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReactionSummary {
+    pub emoji: String,
+    pub count: usize,
+    pub includes_self: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PollOptionRecord {
+    pub text: String,
+    pub votes: usize,
+    pub voted_by_self: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct PollRecord {
+    pub poll_id: String,
+    pub scope_type: String,
+    pub scope_name: String,
+    pub creator_peer_id: String,
+    pub creator_nick: String,
+    pub question: String,
+    pub options: Vec<PollOptionRecord>,
+    pub allow_multiple: bool,
+    pub closed: bool,
+    pub total_votes: usize,
+    pub created_at_ms: u64,
 }
 
 #[derive(Clone)]
@@ -72,24 +119,70 @@ impl HistoryStore {
                 is_system INTEGER NOT NULL,
                 timestamp_unix_ms INTEGER NOT NULL,
                 wire_msg_id INTEGER NOT NULL DEFAULT 0,
-                is_edited INTEGER NOT NULL DEFAULT 0
+                is_edited INTEGER NOT NULL DEFAULT 0,
+                is_pinned INTEGER NOT NULL DEFAULT 0,
+                delivery_status INTEGER NOT NULL DEFAULT 1
             );
             CREATE INDEX IF NOT EXISTS idx_messages_scope
                 ON messages (scope_type, scope_name, id);
+
+            CREATE TABLE IF NOT EXISTS pending_outbox (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                target_peer_id TEXT NOT NULL,
+                wire_msg_id INTEGER NOT NULL,
+                body TEXT NOT NULL,
+                reply_to_msg_id INTEGER,
+                created_at_ms INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_outbox_peer
+                ON pending_outbox (target_peer_id, id);
+
+            CREATE TABLE IF NOT EXISTS message_reactions (
+                scope_type TEXT NOT NULL,
+                scope_name TEXT NOT NULL,
+                wire_msg_id INTEGER NOT NULL,
+                sender_peer_id TEXT NOT NULL,
+                emoji TEXT NOT NULL,
+                PRIMARY KEY (scope_type, scope_name, wire_msg_id, sender_peer_id, emoji)
+            );
+
+            CREATE TABLE IF NOT EXISTS polls (
+                poll_id TEXT PRIMARY KEY,
+                scope_type TEXT NOT NULL,
+                scope_name TEXT NOT NULL,
+                creator_peer_id TEXT NOT NULL,
+                creator_nick TEXT NOT NULL,
+                question TEXT NOT NULL,
+                options_json TEXT NOT NULL,
+                allow_multiple INTEGER NOT NULL DEFAULT 0,
+                closed INTEGER NOT NULL DEFAULT 0,
+                created_at_ms INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS poll_votes (
+                poll_id TEXT NOT NULL,
+                voter_peer_id TEXT NOT NULL,
+                option_index INTEGER NOT NULL,
+                PRIMARY KEY (poll_id, voter_peer_id, option_index)
+            );
             ",
         )
         .context("Error inicializando esquema SQLite de historial")?;
 
         let mut has_wire = false;
         let mut has_edited = false;
+        let mut has_pinned = false;
+        let mut has_delivery = false;
         {
             let mut stmt = conn.prepare("PRAGMA table_info(messages)")?;
             let cols = stmt.query_map([], |row| row.get::<_, String>(1))?;
             for name in cols.flatten() {
-                if name == "wire_msg_id" {
-                    has_wire = true;
-                } else if name == "is_edited" {
-                    has_edited = true;
+                match name.as_str() {
+                    "wire_msg_id" => has_wire = true,
+                    "is_edited" => has_edited = true,
+                    "is_pinned" => has_pinned = true,
+                    "delivery_status" => has_delivery = true,
+                    _ => {}
                 }
             }
         }
@@ -105,11 +198,50 @@ impl HistoryStore {
                 [],
             )?;
         }
+        if !has_pinned {
+            conn.execute(
+                "ALTER TABLE messages ADD COLUMN is_pinned INTEGER NOT NULL DEFAULT 0",
+                [],
+            )?;
+        }
+        if !has_delivery {
+            conn.execute(
+                "ALTER TABLE messages ADD COLUMN delivery_status INTEGER NOT NULL DEFAULT 1",
+                [],
+            )?;
+        }
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_messages_wire ON messages (sender_peer_id, wire_msg_id)",
             [],
         )?;
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_messages_pinned ON messages (scope_type, scope_name, is_pinned)",
+            [],
+        )?;
         Ok(())
+    }
+
+    fn map_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<StoredMessage> {
+        let is_sys: i32 = row.get(6)?;
+        let ts: i64 = row.get(7)?;
+        let wire: i64 = row.get(8)?;
+        let edited: i32 = row.get(9)?;
+        let pinned: i32 = row.get(10)?;
+        let delivery: i32 = row.get(11)?;
+        Ok(StoredMessage {
+            id: row.get(0)?,
+            scope_type: row.get(1)?,
+            scope_name: row.get(2)?,
+            sender_peer_id: row.get(3)?,
+            sender_nick: row.get(4)?,
+            body: row.get(5)?,
+            is_system: is_sys != 0,
+            timestamp_unix_ms: ts.max(0) as u64,
+            wire_msg_id: wire.max(0) as u64,
+            is_edited: edited != 0,
+            is_pinned: pinned != 0,
+            delivery_status: delivery.clamp(0, 2) as u8,
+        })
     }
 
     pub fn insert_message(&self, msg: &StoredMessage) -> Result<i64> {
@@ -123,8 +255,9 @@ impl HistoryStore {
         guard.execute(
             "INSERT INTO messages (
                 scope_type, scope_name, sender_peer_id, sender_nick,
-                body, is_system, timestamp_unix_ms, wire_msg_id, is_edited
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                body, is_system, timestamp_unix_ms, wire_msg_id, is_edited,
+                is_pinned, delivery_status
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             params![
                 msg.scope_type,
                 msg.scope_name,
@@ -135,12 +268,14 @@ impl HistoryStore {
                 msg.timestamp_unix_ms as i64,
                 msg.wire_msg_id as i64,
                 i32::from(msg.is_edited),
+                i32::from(msg.is_pinned),
+                i32::from(msg.delivery_status),
             ],
         )?;
         let row_id = guard.last_insert_rowid();
 
         guard.execute(
-            "DELETE FROM messages WHERE id NOT IN (SELECT id FROM messages ORDER BY id DESC LIMIT ?1)",
+            "DELETE FROM messages WHERE is_pinned = 0 AND id NOT IN (SELECT id FROM messages ORDER BY id DESC LIMIT ?1)",
             params![self.max_messages as i64],
         )?;
         Ok(row_id)
@@ -161,7 +296,8 @@ impl HistoryStore {
 
         let mut stmt = guard.prepare(
             "SELECT id, scope_type, scope_name, sender_peer_id, sender_nick,
-                    body, is_system, timestamp_unix_ms, wire_msg_id, is_edited
+                    body, is_system, timestamp_unix_ms, wire_msg_id, is_edited,
+                    is_pinned, delivery_status
              FROM (
                  SELECT * FROM messages
                  WHERE scope_type = ?1 AND scope_name = ?2
@@ -171,30 +307,519 @@ impl HistoryStore {
              ORDER BY id ASC",
         )?;
 
-        let rows = stmt.query_map(params![scope_type, scope_name, limit as i64], |row| {
-            let is_sys: i32 = row.get(6)?;
-            let ts: i64 = row.get(7)?;
-            let wire: i64 = row.get(8)?;
-            let edited: i32 = row.get(9)?;
-            Ok(StoredMessage {
-                id: row.get(0)?,
-                scope_type: row.get(1)?,
-                scope_name: row.get(2)?,
-                sender_peer_id: row.get(3)?,
-                sender_nick: row.get(4)?,
-                body: row.get(5)?,
-                is_system: is_sys != 0,
-                timestamp_unix_ms: ts.max(0) as u64,
-                wire_msg_id: wire.max(0) as u64,
-                is_edited: edited != 0,
-            })
-        })?;
-
+        let rows = stmt.query_map(params![scope_type, scope_name, limit as i64], Self::map_row)?;
         let mut result = Vec::new();
         for item in rows {
             result.push(item?);
         }
         Ok(result)
+    }
+
+    pub fn search_messages(
+        &self,
+        query: &str,
+        scope_filter: Option<(&str, &str)>,
+        limit: usize,
+    ) -> Result<Vec<StoredMessage>> {
+        let Some(ref mutex) = self.conn else {
+            return Ok(Vec::new());
+        };
+        let q = query.trim().to_lowercase();
+        if q.is_empty() {
+            return Ok(Vec::new());
+        }
+        let pattern = format!("%{q}%");
+        let guard = mutex
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Mutex de SQLite envenenado"))?;
+
+        let mut result = Vec::new();
+        if let Some((stype, sname)) = scope_filter {
+            let mut stmt = guard.prepare(
+                "SELECT id, scope_type, scope_name, sender_peer_id, sender_nick,
+                        body, is_system, timestamp_unix_ms, wire_msg_id, is_edited,
+                        is_pinned, delivery_status
+                 FROM messages
+                 WHERE scope_type = ?1 AND scope_name = ?2 AND is_system = 0
+                   AND (LOWER(body) LIKE ?3 OR LOWER(sender_nick) LIKE ?3)
+                 ORDER BY id DESC
+                 LIMIT ?4",
+            )?;
+            let rows = stmt.query_map(
+                params![stype, sname, pattern, limit as i64],
+                Self::map_row,
+            )?;
+            for item in rows {
+                result.push(item?);
+            }
+        } else {
+            let mut stmt = guard.prepare(
+                "SELECT id, scope_type, scope_name, sender_peer_id, sender_nick,
+                        body, is_system, timestamp_unix_ms, wire_msg_id, is_edited,
+                        is_pinned, delivery_status
+                 FROM messages
+                 WHERE is_system = 0
+                   AND (LOWER(body) LIKE ?1 OR LOWER(sender_nick) LIKE ?1 OR LOWER(scope_name) LIKE ?1)
+                 ORDER BY id DESC
+                 LIMIT ?2",
+            )?;
+            let rows = stmt.query_map(params![pattern, limit as i64], Self::map_row)?;
+            for item in rows {
+                result.push(item?);
+            }
+        }
+        Ok(result)
+    }
+
+    pub fn set_message_pinned(&self, id: i64, pinned: bool) -> Result<()> {
+        let Some(ref mutex) = self.conn else {
+            return Ok(());
+        };
+        let guard = mutex
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Mutex de SQLite envenenado"))?;
+        guard.execute(
+            "UPDATE messages SET is_pinned = ?1 WHERE id = ?2",
+            params![i32::from(pinned), id],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_message_pinned_by_wire(
+        &self,
+        scope_type: &str,
+        scope_name: &str,
+        wire_msg_id: u64,
+        pinned: bool,
+    ) -> Result<()> {
+        let Some(ref mutex) = self.conn else {
+            return Ok(());
+        };
+        let guard = mutex
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Mutex de SQLite envenenado"))?;
+        guard.execute(
+            "UPDATE messages SET is_pinned = ?1
+             WHERE scope_type = ?2 AND scope_name = ?3 AND wire_msg_id = ?4",
+            params![i32::from(pinned), scope_type, scope_name, wire_msg_id as i64],
+        )?;
+        Ok(())
+    }
+
+    pub fn load_pinned(
+        &self,
+        scope_type: &str,
+        scope_name: &str,
+    ) -> Result<Vec<StoredMessage>> {
+        let Some(ref mutex) = self.conn else {
+            return Ok(Vec::new());
+        };
+        let guard = mutex
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Mutex de SQLite envenenado"))?;
+        let mut stmt = guard.prepare(
+            "SELECT id, scope_type, scope_name, sender_peer_id, sender_nick,
+                    body, is_system, timestamp_unix_ms, wire_msg_id, is_edited,
+                    is_pinned, delivery_status
+             FROM messages
+             WHERE scope_type = ?1 AND scope_name = ?2 AND is_pinned = 1
+             ORDER BY id DESC
+             LIMIT 25",
+        )?;
+        let rows = stmt.query_map(params![scope_type, scope_name], Self::map_row)?;
+        let mut result = Vec::new();
+        for item in rows {
+            result.push(item?);
+        }
+        Ok(result)
+    }
+
+    pub fn set_delivery_status_by_wire(
+        &self,
+        wire_msg_id: u64,
+        status: u8,
+    ) -> Result<()> {
+        let Some(ref mutex) = self.conn else {
+            return Ok(());
+        };
+        let guard = mutex
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Mutex de SQLite envenenado"))?;
+        guard.execute(
+            "UPDATE messages SET delivery_status = ?1 WHERE wire_msg_id = ?2",
+            params![i32::from(status), wire_msg_id as i64],
+        )?;
+        Ok(())
+    }
+
+    pub fn enqueue_outbox(
+        &self,
+        target_peer_id: &str,
+        wire_msg_id: u64,
+        body: &str,
+        reply_to_msg_id: Option<u64>,
+        created_at_ms: u64,
+    ) -> Result<()> {
+        let Some(ref mutex) = self.conn else {
+            return Ok(());
+        };
+        let guard = mutex
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Mutex de SQLite envenenado"))?;
+        guard.execute(
+            "INSERT INTO pending_outbox (
+                target_peer_id, wire_msg_id, body, reply_to_msg_id, created_at_ms
+             ) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                target_peer_id,
+                wire_msg_id as i64,
+                body,
+                reply_to_msg_id.map(|v| v as i64),
+                created_at_ms as i64,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn load_outbox_for_peer(&self, target_peer_id: &str) -> Result<Vec<PendingOutboxEntry>> {
+        let Some(ref mutex) = self.conn else {
+            return Ok(Vec::new());
+        };
+        let guard = mutex
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Mutex de SQLite envenenado"))?;
+        let mut stmt = guard.prepare(
+            "SELECT id, target_peer_id, wire_msg_id, body, reply_to_msg_id, created_at_ms
+             FROM pending_outbox
+             WHERE target_peer_id = ?1
+             ORDER BY id ASC",
+        )?;
+        let rows = stmt.query_map(params![target_peer_id], |row| {
+            let wire: i64 = row.get(2)?;
+            let reply: Option<i64> = row.get(4)?;
+            let created: i64 = row.get(5)?;
+            Ok(PendingOutboxEntry {
+                id: row.get(0)?,
+                target_peer_id: row.get(1)?,
+                wire_msg_id: wire.max(0) as u64,
+                body: row.get(3)?,
+                reply_to_msg_id: reply.map(|v| v.max(0) as u64),
+                created_at_ms: created.max(0) as u64,
+            })
+        })?;
+        let mut out = Vec::new();
+        for item in rows {
+            out.push(item?);
+        }
+        Ok(out)
+    }
+
+    pub fn remove_outbox_by_wire(&self, wire_msg_id: u64) -> Result<()> {
+        let Some(ref mutex) = self.conn else {
+            return Ok(());
+        };
+        let guard = mutex
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Mutex de SQLite envenenado"))?;
+        guard.execute(
+            "DELETE FROM pending_outbox WHERE wire_msg_id = ?1",
+            params![wire_msg_id as i64],
+        )?;
+        Ok(())
+    }
+
+    pub fn toggle_reaction(
+        &self,
+        scope_type: &str,
+        scope_name: &str,
+        wire_msg_id: u64,
+        sender_peer_id: &str,
+        emoji: &str,
+    ) -> Result<bool> {
+        let Some(ref mutex) = self.conn else {
+            return Ok(true);
+        };
+        let guard = mutex
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Mutex de SQLite envenenado"))?;
+        let exists: i64 = guard.query_row(
+            "SELECT COUNT(*) FROM message_reactions
+             WHERE scope_type = ?1 AND scope_name = ?2 AND wire_msg_id = ?3
+               AND sender_peer_id = ?4 AND emoji = ?5",
+            params![
+                scope_type,
+                scope_name,
+                wire_msg_id as i64,
+                sender_peer_id,
+                emoji
+            ],
+            |row| row.get(0),
+        )?;
+        if exists > 0 {
+            guard.execute(
+                "DELETE FROM message_reactions
+                 WHERE scope_type = ?1 AND scope_name = ?2 AND wire_msg_id = ?3
+                   AND sender_peer_id = ?4 AND emoji = ?5",
+                params![
+                    scope_type,
+                    scope_name,
+                    wire_msg_id as i64,
+                    sender_peer_id,
+                    emoji
+                ],
+            )?;
+            Ok(false)
+        } else {
+            guard.execute(
+                "INSERT INTO message_reactions (scope_type, scope_name, wire_msg_id, sender_peer_id, emoji)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![
+                    scope_type,
+                    scope_name,
+                    wire_msg_id as i64,
+                    sender_peer_id,
+                    emoji
+                ],
+            )?;
+            Ok(true)
+        }
+    }
+
+    pub fn load_reactions_for_scope(
+        &self,
+        scope_type: &str,
+        scope_name: &str,
+        self_peer_id: &str,
+    ) -> Result<HashMap<u64, Vec<ReactionSummary>>> {
+        let Some(ref mutex) = self.conn else {
+            return Ok(HashMap::new());
+        };
+        let guard = mutex
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Mutex de SQLite envenenado"))?;
+        let mut stmt = guard.prepare(
+            "SELECT wire_msg_id, emoji, sender_peer_id
+             FROM message_reactions
+             WHERE scope_type = ?1 AND scope_name = ?2
+             ORDER BY rowid ASC",
+        )?;
+        let mut grouped: HashMap<u64, Vec<(String, usize, bool)>> = HashMap::new();
+        let rows = stmt.query_map(params![scope_type, scope_name], |row| {
+            let wire: i64 = row.get(0)?;
+            let emoji: String = row.get(1)?;
+            let sender: String = row.get(2)?;
+            Ok((wire.max(0) as u64, emoji, sender))
+        })?;
+        for item in rows {
+            let (wire, emoji, sender) = item?;
+            let list = grouped.entry(wire).or_default();
+            if let Some(found) = list.iter_mut().find(|(e, _, _)| e == &emoji) {
+                found.1 += 1;
+                if sender == self_peer_id {
+                    found.2 = true;
+                }
+            } else {
+                list.push((emoji, 1, sender == self_peer_id));
+            }
+        }
+        Ok(grouped
+            .into_iter()
+            .map(|(k, v)| {
+                (
+                    k,
+                    v.into_iter()
+                        .map(|(emoji, count, includes_self)| ReactionSummary {
+                            emoji,
+                            count,
+                            includes_self,
+                        })
+                        .collect(),
+                )
+            })
+            .collect())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_poll(
+        &self,
+        poll_id: &str,
+        scope_type: &str,
+        scope_name: &str,
+        creator_peer_id: &str,
+        creator_nick: &str,
+        question: &str,
+        options: &[String],
+        allow_multiple: bool,
+        created_at_ms: u64,
+    ) -> Result<()> {
+        let Some(ref mutex) = self.conn else {
+            return Ok(());
+        };
+        let opts_json = serde_json::to_string(options)?;
+        let guard = mutex
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Mutex de SQLite envenenado"))?;
+        guard.execute(
+            "INSERT OR IGNORE INTO polls (
+                poll_id, scope_type, scope_name, creator_peer_id, creator_nick,
+                question, options_json, allow_multiple, closed, created_at_ms
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, ?9)",
+            params![
+                poll_id,
+                scope_type,
+                scope_name,
+                creator_peer_id,
+                creator_nick,
+                question,
+                opts_json,
+                i32::from(allow_multiple),
+                created_at_ms as i64,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn cast_poll_vote(
+        &self,
+        poll_id: &str,
+        voter_peer_id: &str,
+        option_index: u32,
+    ) -> Result<()> {
+        let Some(ref mutex) = self.conn else {
+            return Ok(());
+        };
+        let guard = mutex
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Mutex de SQLite envenenado"))?;
+        let allow_multiple: i32 = guard
+            .query_row(
+                "SELECT allow_multiple FROM polls WHERE poll_id = ?1",
+                params![poll_id],
+                |row| row.get(0),
+            )
+            .unwrap_or(0);
+
+        let already: i64 = guard.query_row(
+            "SELECT COUNT(*) FROM poll_votes
+             WHERE poll_id = ?1 AND voter_peer_id = ?2 AND option_index = ?3",
+            params![poll_id, voter_peer_id, option_index as i64],
+            |row| row.get(0),
+        )?;
+
+        if already > 0 {
+            guard.execute(
+                "DELETE FROM poll_votes
+                 WHERE poll_id = ?1 AND voter_peer_id = ?2 AND option_index = ?3",
+                params![poll_id, voter_peer_id, option_index as i64],
+            )?;
+            return Ok(());
+        }
+
+        if allow_multiple == 0 {
+            guard.execute(
+                "DELETE FROM poll_votes WHERE poll_id = ?1 AND voter_peer_id = ?2",
+                params![poll_id, voter_peer_id],
+            )?;
+        }
+
+        guard.execute(
+            "INSERT OR IGNORE INTO poll_votes (poll_id, voter_peer_id, option_index)
+             VALUES (?1, ?2, ?3)",
+            params![poll_id, voter_peer_id, option_index as i64],
+        )?;
+        Ok(())
+    }
+
+    pub fn load_poll(
+        &self,
+        poll_id: &str,
+        self_peer_id: &str,
+    ) -> Result<Option<PollRecord>> {
+        let Some(ref mutex) = self.conn else {
+            return Ok(None);
+        };
+        let guard = mutex
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Mutex de SQLite envenenado"))?;
+        let row_opt = guard.query_row(
+            "SELECT poll_id, scope_type, scope_name, creator_peer_id, creator_nick,
+                    question, options_json, allow_multiple, closed, created_at_ms
+             FROM polls WHERE poll_id = ?1",
+            params![poll_id],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, String>(5)?,
+                    row.get::<_, String>(6)?,
+                    row.get::<_, i32>(7)? != 0,
+                    row.get::<_, i32>(8)? != 0,
+                    row.get::<_, i64>(9)?.max(0) as u64,
+                ))
+            },
+        );
+        let Ok((
+            pid,
+            scope_type,
+            scope_name,
+            creator_peer_id,
+            creator_nick,
+            question,
+            options_json,
+            allow_multiple,
+            closed,
+            created_at_ms,
+        )) = row_opt
+        else {
+            return Ok(None);
+        };
+
+        let raw_opts: Vec<String> = serde_json::from_str(&options_json).unwrap_or_default();
+        let mut options: Vec<PollOptionRecord> = raw_opts
+            .into_iter()
+            .map(|text| PollOptionRecord {
+                text,
+                votes: 0,
+                voted_by_self: false,
+            })
+            .collect();
+
+        let mut stmt = guard.prepare(
+            "SELECT option_index, voter_peer_id FROM poll_votes WHERE poll_id = ?1",
+        )?;
+        let votes = stmt.query_map(params![&pid], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+        })?;
+        let mut total_votes = 0usize;
+        for v in votes {
+            let (idx, voter) = v?;
+            if let Ok(u) = usize::try_from(idx)
+                && let Some(opt) = options.get_mut(u)
+            {
+                opt.votes += 1;
+                total_votes += 1;
+                if voter == self_peer_id {
+                    opt.voted_by_self = true;
+                }
+            }
+        }
+
+        Ok(Some(PollRecord {
+            poll_id: pid,
+            scope_type,
+            scope_name,
+            creator_peer_id,
+            creator_nick,
+            question,
+            options,
+            allow_multiple,
+            closed,
+            total_votes,
+            created_at_ms,
+        }))
     }
 
     pub fn update_message_body(&self, id: i64, new_body: &str) -> Result<()> {
@@ -290,6 +915,8 @@ mod tests {
                     body: format!("msg {i}"),
                     is_system: false,
                     is_edited: false,
+                    is_pinned: false,
+                    delivery_status: DELIVERY_SENT,
                     timestamp_unix_ms: i,
                 })
                 .expect("insert");
@@ -307,5 +934,63 @@ mod tests {
         assert_eq!(after.len(), 2);
         assert_eq!(after[0].body, "msg 3 editado");
         assert!(after[0].is_edited);
+    }
+
+    #[test]
+    fn supports_search_pins_reactions_outbox_and_polls() {
+        let store = HistoryStore::open_in_memory(100).expect("db");
+        let id = store
+            .insert_message(&StoredMessage {
+                wire_msg_id: 501,
+                scope_type: "channel".to_string(),
+                scope_name: "#Main".to_string(),
+                sender_peer_id: "peer1".to_string(),
+                sender_nick: "William".to_string(),
+                body: "Reunión de arquitectura LAN".to_string(),
+                delivery_status: DELIVERY_QUEUED,
+                timestamp_unix_ms: 1000,
+                ..Default::default()
+            })
+            .expect("insert");
+
+        let hits = store.search_messages("arquitectura", None, 10).expect("search");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].id, id);
+
+        store.set_message_pinned(id, true).expect("pin");
+        let pinned = store.load_pinned("channel", "#Main").expect("pinned");
+        assert_eq!(pinned.len(), 1);
+
+        assert!(store.toggle_reaction("channel", "#Main", 501, "peer1", "👍").expect("react"));
+        let map = store
+            .load_reactions_for_scope("channel", "#Main", "peer1")
+            .expect("load react");
+        assert_eq!(map.get(&501).map(|v| v[0].count), Some(1));
+
+        store
+            .enqueue_outbox("peer2", 501, "Hola offline", None, 1000)
+            .expect("enqueue");
+        assert_eq!(store.load_outbox_for_peer("peer2").expect("outbox").len(), 1);
+        store.remove_outbox_by_wire(501).expect("remove");
+        assert_eq!(store.load_outbox_for_peer("peer2").expect("outbox").len(), 0);
+
+        store
+            .create_poll(
+                "poll_1",
+                "channel",
+                "#Main",
+                "peer1",
+                "William",
+                "¿Hora de reunión?",
+                &["10:00".to_string(), "16:00".to_string()],
+                false,
+                1000,
+            )
+            .expect("poll");
+        store.cast_poll_vote("poll_1", "peer1", 1).expect("vote");
+        let poll = store.load_poll("poll_1", "peer1").expect("load poll").unwrap();
+        assert_eq!(poll.total_votes, 1);
+        assert_eq!(poll.options[1].votes, 1);
+        assert!(poll.options[1].voted_by_self);
     }
 }

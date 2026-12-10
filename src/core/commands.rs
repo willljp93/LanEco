@@ -33,6 +33,18 @@ pub enum IrcCommand {
     Mass {
         text: String,
     },
+    Poll {
+        question: String,
+        options: Vec<String>,
+    },
+    Dnd {
+        minutes: Option<u32>,
+    },
+    Call,
+    Search {
+        query: String,
+    },
+    ClipboardShare,
     Help,
 }
 
@@ -41,6 +53,50 @@ pub enum ParsedInput {
     Message(String),
     Command(IrcCommand),
     InvalidCommand(String),
+}
+
+fn parse_quoted_tokens(input: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut in_quotes = false;
+    let mut saw_quote = false;
+    for ch in input.chars() {
+        if ch == '"' {
+            in_quotes = !in_quotes;
+            saw_quote = true;
+            if !in_quotes {
+                let t = cur.trim().to_string();
+                if !t.is_empty() {
+                    out.push(t);
+                }
+                cur.clear();
+            }
+        } else if !in_quotes && ch == '|' {
+            let t = cur.trim().to_string();
+            if !t.is_empty() {
+                out.push(t);
+            }
+            cur.clear();
+        } else {
+            cur.push(ch);
+        }
+    }
+    let tail = cur.trim().to_string();
+    if !tail.is_empty() {
+        out.push(tail);
+    }
+    if !saw_quote && out.len() <= 1 {
+        // Permite separar por ';' como alternativa rápida sin comillas
+        let semi: Vec<String> = input
+            .split(';')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        if semi.len() >= 3 {
+            return semi;
+        }
+    }
+    out
 }
 
 pub fn parse_chat_input(raw: &str) -> ParsedInput {
@@ -146,6 +202,34 @@ pub fn parse_chat_input(raw: &str) -> ParsedInput {
                 })
             }
         }
+        "/poll" => {
+            let tokens = parse_quoted_tokens(rest);
+            if tokens.len() < 3 {
+                ParsedInput::InvalidCommand(
+                    "Uso: /poll \"Pregunta\" \"Opción 1\" \"Opción 2\" (o separa con ';')"
+                        .to_string(),
+                )
+            } else {
+                let question = tokens[0].clone();
+                let options: Vec<String> = tokens[1..].iter().take(4).cloned().collect();
+                ParsedInput::Command(IrcCommand::Poll { question, options })
+            }
+        }
+        "/dnd" => {
+            let mins = rest.split_whitespace().next().and_then(|s| s.parse::<u32>().ok());
+            ParsedInput::Command(IrcCommand::Dnd { minutes: mins })
+        }
+        "/call" => ParsedInput::Command(IrcCommand::Call),
+        "/search" => {
+            if rest.is_empty() {
+                ParsedInput::InvalidCommand("Uso: /search <texto>".to_string())
+            } else {
+                ParsedInput::Command(IrcCommand::Search {
+                    query: rest.to_string(),
+                })
+            }
+        }
+        "/clipboard" | "/clip" => ParsedInput::Command(IrcCommand::ClipboardShare),
         "/help" => ParsedInput::Command(IrcCommand::Help),
         other => ParsedInput::InvalidCommand(format!(
             "Comando desconocido '{other}'. Usa /help para ver comandos."
@@ -191,6 +275,13 @@ mod tests {
             ParsedInput::Command(IrcCommand::PrivateMsg {
                 target: "Nodo2".to_string(),
                 text: "Hola en privado".to_string(),
+            })
+        );
+        assert_eq!(
+            parse_chat_input("/poll \"¿Almorzamos?\" \"Pizza\" \"Tacos\""),
+            ParsedInput::Command(IrcCommand::Poll {
+                question: "¿Almorzamos?".to_string(),
+                options: vec!["Pizza".to_string(), "Tacos".to_string()],
             })
         );
         assert!(matches!(

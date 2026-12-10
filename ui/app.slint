@@ -12,6 +12,8 @@ import {
     ChatTabItem,
     TransferItem,
     SettingsData,
+    DropzoneItem,
+    SearchResultItem,
     Theme,
     FluentIcon,
     IconButton,
@@ -19,7 +21,7 @@ import {
     SurfaceCard,
     TooltipBar,
 } from "./theme.slint";
-export { PeerItem, ChatMessageItem, ChatTabItem, TransferItem, SettingsData }
+export { PeerItem, ChatMessageItem, ChatTabItem, TransferItem, SettingsData, DropzoneItem, SearchResultItem }
 import { Sidebar } from "./Sidebar.slint";
 import { ChatView } from "./ChatView.slint";
 import { TransferPanel } from "./TransferPanel.slint";
@@ -66,6 +68,29 @@ export component MainWindow inherits Window {
     in property <[ChatTabItem]> chat-tabs: [];
     in property <[ChatMessageItem]> messages: [];
     in property <[TransferItem]> transfers: [];
+    in property <[DropzoneItem]> dropzone-items: [];
+    in property <string> shared-clipboard-text: "";
+    in property <string> shared-clipboard-sender: "";
+    in-out property <bool> show-global-search: false;
+    in-out property <string> global-search-query: "";
+    in property <[SearchResultItem]> search-results: [];
+    in-out property <bool> show-in-chat-search: false;
+    in-out property <string> in-chat-search-query: "";
+    in property <int> in-chat-match-count: 0;
+    in property <string> pinned-banner-text: "";
+    in property <int> pinned-banner-count: 0;
+    in property <int> pinned-banner-db-id: 0;
+    in property <string> pinned-banner-wire-id: "";
+    in property <int> offline-queue-count: 0;
+    in property <bool> dnd-auto-active: false;
+    in property <int> voice-call-state: 0;
+    in property <string> voice-call-peer-nick: "";
+    in property <string> voice-call-timer: "0:00";
+    in-out property <bool> voice-call-muted: false;
+    in-out property <bool> voice-call-ptt-mode: false;
+    in-out property <bool> voice-call-ptt-held: false;
+    in property <bool> voice-peer-speaking: false;
+    in property <string> ptt-hotkey-label: "F9";
     in-out property <SettingsData> settings;
     in-out property <bool> show-settings: false;
     in-out property <int> settings-tab: 0;
@@ -126,6 +151,25 @@ export component MainWindow inherits Window {
     callback clear-trusted-clicked();
     callback clear-blocked-clicked();
     callback open-settings-requested();
+    callback global-search-changed(string);
+    callback search-result-clicked(string, string, int);
+    callback in-chat-search-changed(string);
+    callback react-message-clicked(int, string, string);
+    callback pin-message-clicked(int, string, bool);
+    callback create-poll-clicked(string, string, string, string, bool);
+    callback vote-poll-clicked(string, int);
+    callback start-voice-call-clicked(string);
+    callback accept-voice-call-clicked();
+    callback reject-voice-call-clicked();
+    callback hangup-voice-call-clicked();
+    callback toggle-voice-mute-clicked();
+    callback toggle-voice-ptt-mode-clicked();
+    callback set-voice-ptt-held(bool);
+    callback dropzone-add-clicked();
+    callback dropzone-remove-clicked(string);
+    callback dropzone-download-clicked(string, string);
+    callback share-clipboard-clicked();
+    callback copy-shared-clipboard-clicked();
 
     property <int> scroll-seq: 0;
 
@@ -201,6 +245,7 @@ export component MainWindow inherits Window {
     property <string> context-msg-url: "";
     property <bool> context-msg-is-own: false;
     property <bool> context-msg-has-att: false;
+    property <bool> context-msg-is-pinned: false;
     property <bool> show-forward-modal: false;
     property <string> forward-text: "";
     property <string> forward-sender: "";
@@ -251,6 +296,37 @@ export component MainWindow inherits Window {
     preferred-height: 760px;
     min-width: 600px;
     min-height: 480px;
+
+    key-scope := FocusScope {
+        width: 100%;
+        height: 100%;
+        key-pressed(ev) => {
+            if (ev.modifiers.control && (ev.text == "k" || ev.text == "K")) {
+                if (!root.show-settings) {
+                    root.show-global-search = !root.show-global-search;
+                    if (root.show-global-search) {
+                        root.global-search-changed(root.global-search-query);
+                    }
+                }
+                return EventResult.accept;
+            }
+            if (ev.modifiers.control && (ev.text == "f" || ev.text == "F")) {
+                if (!root.show-settings) {
+                    root.show-in-chat-search = !root.show-in-chat-search;
+                }
+                return EventResult.accept;
+            }
+            if (ev.text == Key.Escape) {
+                root.show-global-search = false;
+                root.show-msg-context = false;
+                root.show-forward-modal = false;
+                root.context-peer-id = "";
+                root.context-transfer-id = -1;
+                return EventResult.accept;
+            }
+            return EventResult.reject;
+        }
+    }
 
     // Vista Principal (3 columnas Fluent con ambos paneles laterales auto-ocultables en ventanas estrechas)
     if !root.show-settings: HorizontalLayout {
@@ -312,6 +388,10 @@ export component MainWindow inherits Window {
                 root.context-peer-nick = pnick;
             }
             rediscover-clicked => { root.rediscover-clicked(); }
+            open-global-search-clicked => {
+                root.show-global-search = true;
+                root.global-search-changed(root.global-search-query);
+            }
             open-settings-clicked => {
                 root.open-settings-requested();
                 root.show-settings = true;
@@ -349,6 +429,23 @@ export component MainWindow inherits Window {
             draft-text <=> root.draft-text;
             is-recording: root.is-recording;
             recording-duration: root.recording-duration;
+            show-in-chat-search <=> root.show-in-chat-search;
+            in-chat-search-query <=> root.in-chat-search-query;
+            in-chat-match-count: root.in-chat-match-count;
+            pinned-banner-text: root.pinned-banner-text;
+            pinned-banner-count: root.pinned-banner-count;
+            pinned-banner-db-id: root.pinned-banner-db-id;
+            pinned-banner-wire-id: root.pinned-banner-wire-id;
+            offline-queue-count: root.offline-queue-count;
+            dnd-auto-active: root.dnd-auto-active;
+            voice-call-state: root.voice-call-state;
+            voice-call-peer-nick: root.voice-call-peer-nick;
+            voice-call-timer: root.voice-call-timer;
+            voice-call-muted <=> root.voice-call-muted;
+            voice-call-ptt-mode <=> root.voice-call-ptt-mode;
+            voice-call-ptt-held <=> root.voice-call-ptt-held;
+            voice-peer-speaking: root.voice-peer-speaking;
+            ptt-hotkey-label: root.ptt-hotkey-label;
 
             send-input(txt) => { root.send-input(txt); }
             typing-edited(txt) => { root.typing-edited(txt); }
@@ -390,6 +487,24 @@ export component MainWindow inherits Window {
             delete-message-clicked(db-id, wire-id, is-own) => {
                 root.delete-message-clicked(db-id, wire-id, is-own);
             }
+            in-chat-search-changed(q) => { root.in-chat-search-changed(q); }
+            unpin-banner-clicked(did, wid) => { root.pin-message-clicked(did, wid, false); }
+            open-global-search-clicked => {
+                root.show-global-search = true;
+                root.global-search-changed(root.global-search-query);
+            }
+            start-voice-call-clicked(pid) => { root.start-voice-call-clicked(pid); }
+            accept-voice-call-clicked => { root.accept-voice-call-clicked(); }
+            reject-voice-call-clicked => { root.reject-voice-call-clicked(); }
+            hangup-voice-call-clicked => { root.hangup-voice-call-clicked(); }
+            toggle-voice-mute-clicked => { root.toggle-voice-mute-clicked(); }
+            toggle-voice-ptt-mode-clicked => { root.toggle-voice-ptt-mode-clicked(); }
+            set-voice-ptt-held(h) => { root.set-voice-ptt-held(h); }
+            react-message-clicked(did, wid, em) => { root.react-message-clicked(did, wid, em); }
+            pin-message-clicked(did, wid, pin) => { root.pin-message-clicked(did, wid, pin); }
+            create-poll-clicked(q, o1, o2, o3, multi) => { root.create-poll-clicked(q, o1, o2, o3, multi); }
+            vote-poll-clicked(pid, oidx) => { root.vote-poll-clicked(pid, oidx); }
+            share-clipboard-clicked => { root.share-clipboard-clicked(); }
             open-url-clicked(url) => { root.open-url-clicked(url); }
             reveal-path-clicked(path) => { root.reveal-path-clicked(path); }
             attach-images-clicked(pid) => { root.attach-images-clicked(pid); }
@@ -401,7 +516,7 @@ export component MainWindow inherits Window {
             stop-voice-record => { root.stop-voice-record(); }
             cancel-voice-record => { root.cancel-voice-record(); }
             toggle-audio-clicked(path) => { root.toggle-audio-clicked(path); }
-            message-context-requested(mid, did, wid, snd, txt, url, is-own, has-att) => {
+            message-context-requested(mid, did, wid, snd, txt, url, is-own, has-att, is-pinned) => {
                 root.context-msg-id = mid;
                 root.context-msg-db-id = did;
                 root.context-msg-wire-id = wid;
@@ -410,6 +525,7 @@ export component MainWindow inherits Window {
                 root.context-msg-url = url;
                 root.context-msg-is-own = is-own;
                 root.context-msg-has-att = has-att;
+                root.context-msg-is-pinned = is-pinned;
                 root.show-msg-context = true;
             }
             fix-firewall-clicked => { root.fix-firewall-clicked(); }
@@ -444,6 +560,11 @@ export component MainWindow inherits Window {
             is-open: root.effective-show-details;
             active-tab <=> root.details-tab;
             transfers: root.transfers;
+            dropzone-items: root.dropzone-items;
+            shared-clipboard-text: root.shared-clipboard-text;
+            shared-clipboard-sender: root.shared-clipboard-sender;
+            enable-shared-dropzone: root.settings.enable-shared-dropzone;
+            enable-shared-clipboard: root.settings.enable-shared-clipboard;
             peers: root.peers;
             selected-peer-id: root.selected-peer-id;
             private-target-id: root.private-target-id;
@@ -478,6 +599,11 @@ export component MainWindow inherits Window {
             remove-transfer-clicked(id) => { root.remove-transfer-clicked(id); }
             open-transfer-path(path) => { root.open-url-clicked(path); }
             reveal-transfer-path(path) => { root.reveal-path-clicked(path); }
+            dropzone-add-clicked => { root.dropzone-add-clicked(); }
+            dropzone-remove-clicked(iid) => { root.dropzone-remove-clicked(iid); }
+            dropzone-download-clicked(oid, iid) => { root.dropzone-download-clicked(oid, iid); }
+            share-clipboard-clicked => { root.share-clipboard-clicked(); }
+            copy-shared-clipboard-clicked => { root.copy-shared-clipboard-clicked(); }
             transfer-context-requested(tid, title, saved-path, is-folder, is-active) => {
                 root.context-transfer-id = tid;
                 root.context-transfer-title = title;
@@ -1079,6 +1205,35 @@ export component MainWindow inherits Window {
                     width: 100%;
                     height: 32px;
                     border-radius: Theme.radius-sm;
+                    background: mc-pin.has-hover ? Theme.bg-hover : transparent;
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        spacing: 8px;
+                        VerticalLayout {
+                            alignment: center;
+                            FluentIcon { width: 15px; height: 15px; icon-name: "pin"; icon-color: Theme.accent-ink; }
+                        }
+                        Text {
+                            text: root.context-msg-is-pinned ? "Desfijar mensaje" : "Fijar mensaje";
+                            color: Theme.text-primary;
+                            font-size: 12px;
+                            vertical-alignment: center;
+                        }
+                    }
+                    mc-pin := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.pin-message-clicked(root.context-msg-db-id, root.context-msg-wire-id, !root.context-msg-is-pinned);
+                            root.show-msg-context = false;
+                        }
+                    }
+                }
+
+                if root.context-msg-db-id > 0 || root.context-msg-wire-id != "": Rectangle {
+                    width: 100%;
+                    height: 32px;
+                    border-radius: Theme.radius-sm;
                     background: mc-del.has-hover ? Theme.danger-bg : transparent;
                     HorizontalLayout {
                         padding-left: 8px;
@@ -1095,6 +1250,133 @@ export component MainWindow inherits Window {
                         clicked => {
                             root.delete-message-clicked(root.context-msg-db-id, root.context-msg-wire-id, root.context-msg-is-own);
                             root.show-msg-context = false;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Modal de Búsqueda Global (Ctrl+K)
+    if !root.show-settings && root.show-global-search: Rectangle {
+        width: 100%;
+        height: 100%;
+        background: Theme.modal-scrim;
+
+        TouchArea {
+            clicked => { root.show-global-search = false; }
+        }
+
+        Rectangle {
+            width: Math.min(540px, root.width - 32px);
+            height: Math.min(480px, root.height - 48px);
+            x: (root.width - self.width) / 2;
+            y: (root.height - self.height) / 2;
+            border-radius: Theme.radius-xl;
+            background: Theme.glass-base;
+            backdrop-blur: Theme.blur-lg;
+            border-width: 1px;
+            border-color: Theme.glass-border;
+            drop-shadow-color: Theme.glass-shadow;
+            drop-shadow-blur: 24px;
+            drop-shadow-offset-y: 8px;
+
+            TouchArea {}
+
+            VerticalLayout {
+                padding: Theme.space-4;
+                spacing: Theme.space-3;
+
+                HorizontalLayout {
+                    vertical-stretch: 0;
+                    spacing: Theme.space-2;
+                    VerticalLayout {
+                        alignment: center;
+                        FluentIcon { width: 16px; height: 16px; icon-name: "search"; icon-color: Theme.accent-ink; }
+                    }
+                    Text {
+                        text: "Búsqueda global en historial SQLite (Ctrl+K)";
+                        color: Theme.text-primary;
+                        font-size: 15px;
+                        font-weight: 700;
+                        horizontal-stretch: 1;
+                        vertical-alignment: center;
+                    }
+                    IconButton {
+                        width: 28px;
+                        height: 28px;
+                        icon-size: 14px;
+                        icon-name: "close";
+                        tooltip: "Cerrar búsqueda global";
+                        clicked => { root.show-global-search = false; }
+                    }
+                }
+
+                LineEdit {
+                    placeholder-text: "Buscar por texto, código, autor o canal...";
+                    text <=> root.global-search-query;
+                    edited(val) => { root.global-search-changed(val); }
+                }
+
+                srch-scroll := ScrollView {
+                    vertical-stretch: 1;
+                    VerticalLayout {
+                        width: srch-scroll.visible-width;
+                        spacing: Theme.space-1;
+                        alignment: start;
+
+                        if root.search-results.length == 0: Text {
+                            text: root.global-search-query == ""
+                                ? "Escribe para buscar mensajes en canales y chats privados guardados."
+                                : "No se encontraron coincidencias para '" + root.global-search-query + "'.";
+                            color: Theme.text-muted;
+                            font-size: Theme.type-secondary;
+                            wrap: word-wrap;
+                        }
+
+                        for res in root.search-results: Rectangle {
+                            border-radius: Theme.radius-md;
+                            background: sr-t.has-hover ? Theme.bg-hover : Theme.surface-med;
+                            border-width: 1px;
+                            border-color: sr-t.has-hover ? Theme.accent-ink : Theme.border-subtle;
+                            VerticalLayout {
+                                padding: Theme.space-2 + 2px;
+                                spacing: 3px;
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    Text {
+                                        text: res.scope-title;
+                                        color: Theme.accent-ink;
+                                        font-size: Theme.type-caption;
+                                        font-weight: 700;
+                                    }
+                                    Text {
+                                        text: "· " + res.sender;
+                                        color: Theme.text-primary;
+                                        font-size: Theme.type-caption;
+                                        font-weight: 600;
+                                    }
+                                    Rectangle { horizontal-stretch: 1; }
+                                    Text {
+                                        text: res.timestamp;
+                                        color: Theme.text-muted;
+                                        font-size: Theme.type-micro;
+                                    }
+                                }
+                                Text {
+                                    text: res.snippet;
+                                    color: Theme.text-secondary;
+                                    font-size: Theme.type-secondary;
+                                    wrap: word-wrap;
+                                }
+                            }
+                            sr-t := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    root.search-result-clicked(res.scope-kind, res.scope-id, res.db-id);
+                                    root.show-global-search = false;
+                                }
+                            }
                         }
                     }
                 }
@@ -1588,6 +1870,23 @@ export component MainWindow inherits Window {
                                     }
                                     LineEdit { text <=> root.settings.global-hotkey; horizontal-stretch: 1; }
                                 }
+                                HorizontalLayout {
+                                    spacing: Theme.space-3;
+                                    Text {
+                                        text: "Atajo Push-to-Talk (voz):";
+                                        color: Theme.text-primary;
+                                        font-size: Theme.type-body;
+                                        font-weight: 600;
+                                        width: root.width < 860px ? 155px : 210px;
+                                        wrap: word-wrap;
+                                        vertical-alignment: center;
+                                    }
+                                    LineEdit {
+                                        text <=> root.settings.ptt-hotkey;
+                                        placeholder-text: "Ej: F9, F8, Alt+V";
+                                        horizontal-stretch: 1;
+                                    }
+                                }
                             }
                         }
 
@@ -1796,6 +2095,23 @@ export component MainWindow inherits Window {
                                 CheckBox { text: "Mostrar vista previa del mensaje en la alerta"; checked <=> root.settings.toast-show-preview; }
                                 CheckBox { text: "Mostrar nombre del canal (#canal) en la alerta"; checked <=> root.settings.toast-show-channel; }
                                 CheckBox { text: "Respetar No Molestar (DND)"; checked <=> root.settings.respect-dnd; }
+                                CheckBox { text: "DND automático cuando haya app/juego en pantalla completa"; checked <=> root.settings.dnd-auto-fullscreen; }
+                                CheckBox { text: "Permitir alertas urgentes de contactos verificados (TOFU) en DND"; checked <=> root.settings.dnd-allow-trusted-urgent; }
+                                CheckBox { text: "Activar horario programado de No Molestar"; checked <=> root.settings.dnd-schedule-enabled; }
+                                if root.settings.dnd-schedule-enabled: HorizontalLayout {
+                                    spacing: Theme.space-3;
+                                    Text {
+                                        text: "Horario DND (Inicio - Fin h):";
+                                        color: Theme.text-primary;
+                                        font-size: Theme.type-body;
+                                        font-weight: 600;
+                                        width: root.width < 860px ? 155px : 210px;
+                                        wrap: word-wrap;
+                                        vertical-alignment: center;
+                                    }
+                                    LineEdit { text <=> root.settings.dnd-start-hour; placeholder-text: "22"; horizontal-stretch: 1; }
+                                    LineEdit { text <=> root.settings.dnd-end-hour; placeholder-text: "8"; horizontal-stretch: 1; }
+                                }
                                 CheckBox { text: "Permitir popups de mensajes masivos"; checked <=> root.settings.allow-mass-popups; }
                                 CheckBox { text: "Silenciar todos los sonidos"; checked <=> root.settings.mute-all; }
                                 HorizontalLayout {
@@ -2020,6 +2336,22 @@ export component MainWindow inherits Window {
                                         model: ["Renombrar automáticamente", "Sobrescribir", "Omitir"];
                                         current-index <=> root.settings.conflict-policy-index;
                                     }
+                                }
+                                Rectangle { height: 1px; background: Theme.divider; }
+                                CheckBox { text: "Habilitar Buzón compartido LAN (Dropzone bajo demanda)"; checked <=> root.settings.enable-shared-dropzone; }
+                                CheckBox { text: "Habilitar Portapapeles compartido con pares verificados (TOFU)"; checked <=> root.settings.enable-shared-clipboard; }
+                                HorizontalLayout {
+                                    spacing: Theme.space-3;
+                                    Text {
+                                        text: "Límite por archivo en Buzón (MB):";
+                                        color: Theme.text-primary;
+                                        font-size: Theme.type-body;
+                                        font-weight: 600;
+                                        width: root.width < 860px ? 155px : 210px;
+                                        wrap: word-wrap;
+                                        vertical-alignment: center;
+                                    }
+                                    LineEdit { text <=> root.settings.dropzone-max-mb; horizontal-stretch: 1; }
                                 }
                             }
                         }

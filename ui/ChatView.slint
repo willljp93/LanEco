@@ -32,6 +32,24 @@ export component ChatView inherits Rectangle {
     in-out property <string> draft-text: "";
     in property <bool> is-recording: false;
     in property <string> recording-duration: "0:00";
+    in-out property <bool> show-in-chat-search: false;
+    in-out property <string> in-chat-search-query: "";
+    in property <int> in-chat-match-count: 0;
+    in property <string> pinned-banner-text: "";
+    in property <int> pinned-banner-count: 0;
+    in property <int> pinned-banner-db-id: 0;
+    in property <string> pinned-banner-wire-id: "";
+    in property <int> offline-queue-count: 0;
+    in property <bool> dnd-auto-active: false;
+    in property <int> voice-call-state: 0; // 0=Idle, 1=RingingOut, 2=RingingIn, 3=Active
+    in property <string> voice-call-peer-nick: "";
+    in property <string> voice-call-timer: "0:00";
+    in-out property <bool> voice-call-muted: false;
+    in-out property <bool> voice-call-ptt-mode: false;
+    in-out property <bool> voice-call-ptt-held: false;
+    in property <bool> voice-peer-speaking: false;
+    in property <string> ptt-hotkey-label: "F9";
+    in-out property <bool> show-poll-composer: false;
 
     callback send-input(string);
     callback typing-edited(string);
@@ -64,7 +82,22 @@ export component ChatView inherits Rectangle {
     callback forward-message-clicked(string, string, string);
     callback edit-message-submitted(int, string, string);
     callback delete-message-clicked(int, string, bool);
-    callback message-context-requested(int, int, string, string, string, string, bool, bool);
+    callback in-chat-search-changed(string);
+    callback unpin-banner-clicked(int, string);
+    callback open-global-search-clicked();
+    callback start-voice-call-clicked(string);
+    callback accept-voice-call-clicked();
+    callback reject-voice-call-clicked();
+    callback hangup-voice-call-clicked();
+    callback toggle-voice-mute-clicked();
+    callback toggle-voice-ptt-mode-clicked();
+    callback set-voice-ptt-held(bool);
+    callback react-message-clicked(int, string, string);
+    callback pin-message-clicked(int, string, bool);
+    callback create-poll-clicked(string, string, string, string, bool);
+    callback vote-poll-clicked(string, int);
+    callback share-clipboard-clicked();
+    callback message-context-requested(int, int, string, string, string, string, bool, bool, bool);
 
     changed scroll-seq => {
         chat-scroll.content-y = Math.min(0px, chat-scroll.visible-height - chat-scroll.content-height);
@@ -77,12 +110,18 @@ export component ChatView inherits Rectangle {
     property <string> join-channel-name: "#equipo";
     property <string> join-channel-pass: "";
     property <string> mass-draft: "";
+    property <string> poll-question-draft: "";
+    property <string> poll-opt-1-draft: "";
+    property <string> poll-opt-2-draft: "";
+    property <string> poll-opt-3-draft: "";
+    property <bool> poll-allow-multi-draft: false;
     property <bool> show-emoji-picker: false;
     property <int> emoji-category: 0;
     property <bool> show-attach-menu: false;
     property <bool> is-private-scope: root.private-target-id != "";
     property <bool> is-main-scope: !root.is-private-scope && root.active-channel == "#Main";
     property <bool> is-editing: root.editing-db-id > 0 || root.editing-wire-id != "";
+    property <string> callable-peer-id: root.private-target-id != "" ? root.private-target-id : root.selected-peer-id;
 
     background: Theme.bg-canvas;
     min-width: 0px;
@@ -197,6 +236,25 @@ export component ChatView inherits Rectangle {
                     HorizontalLayout {
                         spacing: Theme.space-1;
 
+                        if root.callable-peer-id != "" && root.voice-call-state == 0: IconButton {
+                            icon-name: "phone";
+                            icon-size: 16px;
+                            tooltip: "Iniciar llamada de voz P2P / Push-to-Talk";
+                            clicked => { root.start-voice-call-clicked(root.callable-peer-id); }
+                        }
+                        IconButton {
+                            icon-name: "search";
+                            icon-size: 16px;
+                            active: root.show-in-chat-search;
+                            tooltip: "Buscar mensajes en este chat (Ctrl+F)";
+                            clicked => {
+                                root.show-in-chat-search = !root.show-in-chat-search;
+                                if (!root.show-in-chat-search && root.in-chat-search-query != "") {
+                                    root.in-chat-search-query = "";
+                                    root.in-chat-search-changed("");
+                                }
+                            }
+                        }
                         if !root.is-private-scope && !root.is-main-scope: IconButton {
                             icon-name: "leave";
                             icon-size: 16px;
@@ -213,7 +271,10 @@ export component ChatView inherits Rectangle {
                         IconButton {
                             icon-name: "bell";
                             icon-size: 17px;
-                            tooltip: "Enviar zumbido de atención";
+                            active: root.dnd-auto-active;
+                            tooltip: root.dnd-auto-active
+                                ? "No Molestar inteligente activo · Clic para enviar zumbido"
+                                : "Enviar zumbido de atención";
                             clicked => { root.nudge-clicked(); }
                         }
                         IconButton {
@@ -477,6 +538,208 @@ export component ChatView inherits Rectangle {
                 width: parent.width;
                 height: 1px;
                 background: Theme.divider;
+            }
+        }
+
+        // 1.7) Barra de búsqueda en el chat (Ctrl+F)
+        if root.show-in-chat-search: HorizontalLayout {
+            vertical-stretch: 0;
+            padding-left: Theme.space-3;
+            padding-right: Theme.space-3;
+            padding-top: Theme.space-2;
+            Rectangle {
+                horizontal-stretch: 1;
+                border-radius: Theme.radius-md;
+                background: Theme.surface-med;
+                border-width: 1px;
+                border-color: Theme.border-subtle;
+                HorizontalLayout {
+                    padding: Theme.space-2;
+                    padding-left: Theme.space-3;
+                    spacing: Theme.space-2;
+                    VerticalLayout {
+                        alignment: center;
+                        FluentIcon { icon-name: "search"; icon-color: Theme.accent-ink; width: 15px; height: 15px; }
+                    }
+                    LineEdit {
+                        horizontal-stretch: 1;
+                        placeholder-text: "Filtrar mensajes en esta conversación...";
+                        text <=> root.in-chat-search-query;
+                        edited(val) => { root.in-chat-search-changed(val); }
+                    }
+                    if root.in-chat-search-query != "": Text {
+                        text: root.in-chat-match-count + " coincidencia(s)";
+                        color: Theme.text-muted;
+                        font-size: Theme.type-caption;
+                        vertical-alignment: center;
+                    }
+                    Button {
+                        text: "Global (Ctrl+K)";
+                        clicked => { root.open-global-search-clicked(); }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        IconButton {
+                            width: 28px;
+                            height: 28px;
+                            icon-size: 14px;
+                            icon-name: "close";
+                            tooltip: "Cerrar búsqueda en chat";
+                            clicked => {
+                                root.show-in-chat-search = false;
+                                root.in-chat-search-query = "";
+                                root.in-chat-search-changed("");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 1.8) Banner de mensaje fijado en la conversación
+        if root.pinned-banner-text != "": HorizontalLayout {
+            vertical-stretch: 0;
+            padding-left: Theme.space-3;
+            padding-right: Theme.space-3;
+            padding-top: Theme.space-2;
+            Rectangle {
+                horizontal-stretch: 1;
+                height: 36px;
+                border-radius: Theme.radius-md;
+                background: Theme.info-bg;
+                border-width: 1px;
+                border-color: Theme.accent-ink.transparentize(0.5);
+                HorizontalLayout {
+                    padding-left: Theme.space-3;
+                    padding-right: Theme.space-2;
+                    spacing: Theme.space-2;
+                    VerticalLayout {
+                        alignment: center;
+                        FluentIcon { width: 14px; height: 14px; icon-name: "pin"; icon-color: Theme.accent-ink; }
+                    }
+                    Text {
+                        text: root.pinned-banner-count > 1 ? ("Fijado (" + root.pinned-banner-count + "):") : "Fijado:";
+                        color: Theme.accent-ink;
+                        font-size: Theme.type-caption;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: root.pinned-banner-text;
+                        color: Theme.text-primary;
+                        font-size: Theme.type-secondary;
+                        overflow: elide;
+                        min-width: 0px;
+                        horizontal-stretch: 1;
+                        vertical-alignment: center;
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        IconButton {
+                            width: 24px;
+                            height: 24px;
+                            icon-size: 12px;
+                            icon-name: "close";
+                            tooltip: "Desfijar mensaje destacado";
+                            clicked => { root.unpin-banner-clicked(root.pinned-banner-db-id, root.pinned-banner-wire-id); }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 1.9) Creador rápido de encuesta en chat
+        if root.show-poll-composer: HorizontalLayout {
+            vertical-stretch: 0;
+            padding-left: Theme.space-3;
+            padding-right: Theme.space-3;
+            padding-top: Theme.space-2;
+            Rectangle {
+                horizontal-stretch: 1;
+                border-radius: Theme.radius-md;
+                background: Theme.surface-med;
+                border-width: 1px;
+                border-color: Theme.border-subtle;
+                VerticalLayout {
+                    padding: Theme.space-3;
+                    spacing: Theme.space-2;
+                    HorizontalLayout {
+                        spacing: Theme.space-2;
+                        FluentIcon { width: 15px; height: 15px; icon-name: "poll"; icon-color: Theme.accent-ink; }
+                        Text {
+                            text: "Nueva encuesta en el chat";
+                            color: Theme.text-primary;
+                            font-size: Theme.type-body;
+                            font-weight: 700;
+                            horizontal-stretch: 1;
+                        }
+                        IconButton {
+                            width: 24px;
+                            height: 24px;
+                            icon-size: 13px;
+                            icon-name: "close";
+                            tooltip: "Cerrar creador de encuesta";
+                            clicked => { root.show-poll-composer = false; }
+                        }
+                    }
+                    LineEdit {
+                        placeholder-text: "Pregunta de la encuesta (ej. ¿Almuerzo a las 13:00?)";
+                        text <=> root.poll-question-draft;
+                    }
+                    HorizontalLayout {
+                        spacing: Theme.space-2;
+                        LineEdit { horizontal-stretch: 1; placeholder-text: "Opción 1"; text <=> root.poll-opt-1-draft; }
+                        LineEdit { horizontal-stretch: 1; placeholder-text: "Opción 2"; text <=> root.poll-opt-2-draft; }
+                        LineEdit { horizontal-stretch: 1; placeholder-text: "Opción 3 (opc.)"; text <=> root.poll-opt-3-draft; }
+                    }
+                    HorizontalLayout {
+                        spacing: Theme.space-2;
+                        Rectangle {
+                            height: 28px;
+                            border-radius: Theme.radius-sm;
+                            background: root.poll-allow-multi-draft ? Theme.bg-selected : Theme.surface-low;
+                            border-width: 1px;
+                            border-color: root.poll-allow-multi-draft ? Theme.accent-ink : Theme.border-subtle;
+                            HorizontalLayout {
+                                padding-left: 8px;
+                                padding-right: 8px;
+                                spacing: 6px;
+                                Text {
+                                    text: root.poll-allow-multi-draft ? "✓ Selección múltiple" : "Opción única (clic para cambiar)";
+                                    color: root.poll-allow-multi-draft ? Theme.accent-ink : Theme.text-secondary;
+                                    font-size: Theme.type-caption;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.poll-allow-multi-draft = !root.poll-allow-multi-draft; }
+                            }
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                        Button {
+                            text: "Publicar encuesta";
+                            primary: true;
+                            enabled: root.poll-question-draft != "" && root.poll-opt-1-draft != "" && root.poll-opt-2-draft != "";
+                            clicked => {
+                                root.create-poll-clicked(
+                                    root.poll-question-draft,
+                                    root.poll-opt-1-draft,
+                                    root.poll-opt-2-draft,
+                                    root.poll-opt-3-draft,
+                                    root.poll-allow-multi-draft,
+                                );
+                                root.poll-question-draft = "";
+                                root.poll-opt-1-draft = "";
+                                root.poll-opt-2-draft = "";
+                                root.poll-opt-3-draft = "";
+                                root.poll-allow-multi-draft = false;
+                                root.show-poll-composer = false;
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -814,8 +1077,17 @@ export component ChatView inherits Rectangle {
                         toggle-audio-clicked(path) => {
                             root.toggle-audio-clicked(path);
                         }
-                        message-context-requested(mid, did, wid, snd, txt, url, is-own, has-att) => {
-                            root.message-context-requested(mid, did, wid, snd, txt, url, is-own, has-att);
+                        react-clicked(did, wid, emoji) => {
+                            root.react-message-clicked(did, wid, emoji);
+                        }
+                        pin-clicked(did, wid, pin) => {
+                            root.pin-message-clicked(did, wid, pin);
+                        }
+                        vote-poll-clicked(pid, oidx) => {
+                            root.vote-poll-clicked(pid, oidx);
+                        }
+                        message-context-requested(mid, did, wid, snd, txt, url, is-own, has-att, is-pinned) => {
+                            root.message-context-requested(mid, did, wid, snd, txt, url, is-own, has-att, is-pinned);
                         }
                     }
                 }
@@ -974,6 +1246,172 @@ export component ChatView inherits Rectangle {
                             root.reply-to-id = 0;
                             root.reply-to-preview = "";
                         }
+                    }
+                }
+            }
+        }
+
+        // 5.8) Aviso compacto de mensajes en cola offline
+        if root.offline-queue-count > 0 && root.is-private-scope: HorizontalLayout {
+            vertical-stretch: 0;
+            padding-left: Theme.space-4;
+            padding-right: Theme.space-4;
+            padding-bottom: 6px;
+            Rectangle {
+                horizontal-stretch: 1;
+                height: 30px;
+                border-radius: Theme.radius-md;
+                background: Theme.warning-bg;
+                border-width: 1px;
+                border-color: Theme.warning-border;
+                HorizontalLayout {
+                    padding-left: Theme.space-3;
+                    padding-right: Theme.space-3;
+                    spacing: Theme.space-2;
+                    VerticalLayout {
+                        alignment: center;
+                        FluentIcon { width: 13px; height: 13px; icon-name: "clock"; icon-color: Theme.warning-fg; }
+                    }
+                    Text {
+                        text: "Cola offline: " + root.offline-queue-count + " mensaje(s) se entregarán automáticamente cuando " + root.private-target-nick + " vuelva a conectarse.";
+                        color: Theme.text-primary;
+                        font-size: Theme.type-caption;
+                        font-weight: 600;
+                        overflow: elide;
+                        min-width: 0px;
+                        horizontal-stretch: 1;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+
+        // 6) Barra compacta de Llamada de Voz P2P / Push-to-Talk sobre el compositor
+        if root.voice-call-state > 0: HorizontalLayout {
+            vertical-stretch: 0;
+            padding-left: Theme.space-4;
+            padding-right: Theme.space-4;
+            padding-bottom: 6px;
+
+            Rectangle {
+                horizontal-stretch: 1;
+                height: 44px;
+                border-radius: Theme.radius-md;
+                background: root.voice-call-state == 3 ? Theme.channel-tint : Theme.info-bg;
+                border-width: 1px;
+                border-color: root.voice-call-state == 3 ? Theme.channel-accent : Theme.accent-ink;
+
+                HorizontalLayout {
+                    padding-left: Theme.space-3;
+                    padding-right: Theme.space-2;
+                    spacing: Theme.space-2;
+
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 10px;
+                            height: 10px;
+                            border-radius: 5px;
+                            background: root.voice-call-state == 3
+                                ? (root.voice-peer-speaking ? Theme.status-online : Theme.channel-accent)
+                                : Theme.warning-fg;
+                        }
+                    }
+
+                    Text {
+                        text: root.voice-call-state == 1 ? ("Llamando a " + root.voice-call-peer-nick + "...") :
+                              root.voice-call-state == 2 ? ("Llamada entrante de " + root.voice-call-peer-nick) :
+                              ("En llamada con " + root.voice-call-peer-nick + " · " + root.voice-call-timer);
+                        color: Theme.text-primary;
+                        font-size: Theme.type-secondary;
+                        font-weight: 700;
+                        overflow: elide;
+                        min-width: 0px;
+                        horizontal-stretch: 1;
+                        vertical-alignment: center;
+                    }
+
+                    if root.voice-call-state == 2: Button {
+                        text: "Aceptar";
+                        primary: true;
+                        clicked => { root.accept-voice-call-clicked(); }
+                    }
+                    if root.voice-call-state == 2: Button {
+                        text: "Rechazar";
+                        clicked => { root.reject-voice-call-clicked(); }
+                    }
+
+                    if root.voice-call-state == 3: IconButton {
+                        width: 30px;
+                        height: 30px;
+                        icon-size: 15px;
+                        icon-name: root.voice-call-muted ? "mic-off" : "mic";
+                        active: root.voice-call-muted;
+                        danger: root.voice-call-muted;
+                        tooltip: root.voice-call-muted ? "Activar micrófono" : "Silenciar micrófono";
+                        clicked => { root.toggle-voice-mute-clicked(); }
+                    }
+
+                    if root.voice-call-state == 3: Rectangle {
+                        height: 28px;
+                        border-radius: Theme.radius-sm;
+                        background: root.voice-call-ptt-mode ? Theme.bg-selected : Theme.surface-med;
+                        border-width: 1px;
+                        border-color: root.voice-call-ptt-mode ? Theme.accent-ink : Theme.border-subtle;
+                        HorizontalLayout {
+                            padding-left: 8px;
+                            padding-right: 8px;
+                            Text {
+                                text: root.voice-call-ptt-mode ? ("PTT (" + root.ptt-hotkey-label + ")") : "Mic libre";
+                                color: root.voice-call-ptt-mode ? Theme.accent-ink : Theme.text-primary;
+                                font-size: Theme.type-caption;
+                                font-weight: 700;
+                                vertical-alignment: center;
+                            }
+                        }
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.toggle-voice-ptt-mode-clicked(); }
+                        }
+                    }
+
+                    if root.voice-call-state == 3 && root.voice-call-ptt-mode: Rectangle {
+                        height: 28px;
+                        border-radius: Theme.radius-sm;
+                        background: root.voice-call-ptt-held ? Theme.accent : Theme.surface-high;
+                        border-width: 1px;
+                        border-color: Theme.accent-ink;
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            Text {
+                                text: root.voice-call-ptt-held ? "Hablando..." : "Mantener para hablar";
+                                color: root.voice-call-ptt-held ? Theme.accent-fg : Theme.accent-ink;
+                                font-size: Theme.type-caption;
+                                font-weight: 700;
+                                vertical-alignment: center;
+                            }
+                        }
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            pointer-event(ev) => {
+                                if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
+                                    root.set-voice-ptt-held(true);
+                                } else if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
+                                    root.set-voice-ptt-held(false);
+                                }
+                            }
+                        }
+                    }
+
+                    if root.voice-call-state == 1 || root.voice-call-state == 3: IconButton {
+                        width: 30px;
+                        height: 30px;
+                        icon-size: 15px;
+                        icon-name: "phone-off";
+                        danger: true;
+                        tooltip: "Colgar llamada";
+                        clicked => { root.hangup-voice-call-clicked(); }
                     }
                 }
             }
@@ -1507,6 +1945,77 @@ export component ChatView inherits Rectangle {
                     clicked => {
                         root.show-attach-menu = false;
                         root.paste-screenshot-clicked(root.private-target-id);
+                    }
+                }
+            }
+
+            Rectangle { height: 1px; background: Theme.divider; }
+
+            Rectangle {
+                height: 34px;
+                border-radius: Theme.radius-sm;
+                background: att-poll.has-hover ? Theme.bg-hover : transparent;
+                animate background { duration: Theme.dur-fast; }
+                HorizontalLayout {
+                    padding-left: Theme.space-2;
+                    padding-right: Theme.space-2;
+                    spacing: Theme.space-2;
+                    VerticalLayout {
+                        alignment: center;
+                        FluentIcon {
+                            width: 15px;
+                            height: 15px;
+                            icon-name: "poll";
+                            icon-color: Theme.accent-ink;
+                        }
+                    }
+                    Text {
+                        text: "Crear encuesta en chat...";
+                        color: Theme.text-primary;
+                        font-size: Theme.type-secondary;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                }
+                att-poll := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        root.show-attach-menu = false;
+                        root.show-poll-composer = true;
+                    }
+                }
+            }
+
+            Rectangle {
+                height: 34px;
+                border-radius: Theme.radius-sm;
+                background: att-clip.has-hover ? Theme.bg-hover : transparent;
+                animate background { duration: Theme.dur-fast; }
+                HorizontalLayout {
+                    padding-left: Theme.space-2;
+                    padding-right: Theme.space-2;
+                    spacing: Theme.space-2;
+                    VerticalLayout {
+                        alignment: center;
+                        FluentIcon {
+                            width: 15px;
+                            height: 15px;
+                            icon-name: "clipboard";
+                            icon-color: Theme.channel-accent;
+                        }
+                    }
+                    Text {
+                        text: "Compartir portapapeles (TOFU)";
+                        color: Theme.text-primary;
+                        font-size: Theme.type-secondary;
+                        vertical-alignment: center;
+                    }
+                }
+                att-clip := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        root.show-attach-menu = false;
+                        root.share-clipboard-clicked();
                     }
                 }
             }

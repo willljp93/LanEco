@@ -1,10 +1,15 @@
 import { ScrollView, Button } from "std-widgets.slint";
-import { PeerItem, TransferItem, Theme, FluentIcon, IconButton, SurfaceCard } from "./theme.slint";
+import { PeerItem, TransferItem, DropzoneItem, Theme, FluentIcon, IconButton, SurfaceCard } from "./theme.slint";
 
 export component TransferPanel inherits Rectangle {
     in property <bool> is-open: true;
-    in-out property <int> active-tab: 0; // 0 = Detalles, 1 = Transferencias
+    in-out property <int> active-tab: 0; // 0 = Detalles, 1 = Transferencias, 2 = Buzón LAN
     in property <[TransferItem]> transfers: [];
+    in property <[DropzoneItem]> dropzone-items: [];
+    in property <string> shared-clipboard-text: "";
+    in property <string> shared-clipboard-sender: "";
+    in property <bool> enable-shared-dropzone: true;
+    in property <bool> enable-shared-clipboard: true;
     in property <[PeerItem]> peers: [];
     in property <string> selected-peer-id: "";
     in property <string> private-target-id: "";
@@ -26,6 +31,11 @@ export component TransferPanel inherits Rectangle {
     callback remove-transfer-clicked(int);
     callback open-transfer-path(string);
     callback reveal-transfer-path(string);
+    callback dropzone-add-clicked();
+    callback dropzone-remove-clicked(string);
+    callback dropzone-download-clicked(string, string);
+    callback share-clipboard-clicked();
+    callback copy-shared-clipboard-clicked();
     callback transfer-context-requested(int, string, string, bool, bool);
 
     in property <length> panel-width: 296px;
@@ -106,7 +116,7 @@ export component TransferPanel inherits Rectangle {
                     }
 
                     Rectangle {
-                        horizontal-stretch: 1.35;
+                        horizontal-stretch: 1.15;
                         min-width: 0px;
                         border-radius: Theme.radius-sm;
                         background: root.active-tab == 1 ? Theme.surface-high : transparent;
@@ -114,12 +124,12 @@ export component TransferPanel inherits Rectangle {
                         border-color: Theme.border-subtle;
                         animate background { duration: Theme.dur-fast; }
                         HorizontalLayout {
-                            padding-left: 6px;
-                            padding-right: 6px;
-                            spacing: 5px;
+                            padding-left: 5px;
+                            padding-right: 5px;
+                            spacing: 4px;
                             alignment: center;
                             Text {
-                                text: "Transferencias";
+                                text: "Envíos";
                                 color: root.active-tab == 1 ? Theme.text-primary : Theme.text-secondary;
                                 font-size: Theme.type-secondary;
                                 font-weight: root.active-tab == 1 ? 600 : 500;
@@ -150,6 +160,54 @@ export component TransferPanel inherits Rectangle {
                         TouchArea {
                             mouse-cursor: pointer;
                             clicked => { root.active-tab = 1; }
+                        }
+                    }
+
+                    Rectangle {
+                        horizontal-stretch: 1.1;
+                        min-width: 0px;
+                        border-radius: Theme.radius-sm;
+                        background: root.active-tab == 2 ? Theme.surface-high : transparent;
+                        border-width: root.active-tab == 2 ? 1px : 0px;
+                        border-color: Theme.border-subtle;
+                        animate background { duration: Theme.dur-fast; }
+                        HorizontalLayout {
+                            padding-left: 5px;
+                            padding-right: 5px;
+                            spacing: 4px;
+                            alignment: center;
+                            Text {
+                                text: "Buzón";
+                                color: root.active-tab == 2 ? Theme.text-primary : Theme.text-secondary;
+                                font-size: Theme.type-secondary;
+                                font-weight: root.active-tab == 2 ? 600 : 500;
+                                overflow: elide;
+                                min-width: 0px;
+                                vertical-alignment: center;
+                            }
+                            if root.dropzone-items.length > 0: VerticalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    height: 16px;
+                                    border-radius: 8px;
+                                    background: root.active-tab == 2 ? Theme.accent : Theme.bg-selected;
+                                    HorizontalLayout {
+                                        padding-left: 5px;
+                                        padding-right: 5px;
+                                        Text {
+                                            text: "" + root.dropzone-items.length;
+                                            color: root.active-tab == 2 ? Theme.accent-fg : Theme.accent-ink;
+                                            font-size: Theme.type-micro;
+                                            font-weight: 700;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.active-tab = 2; }
                         }
                     }
                 }
@@ -765,6 +823,184 @@ export component TransferPanel inherits Rectangle {
                                         clicked => { root.reveal-transfer-path(tr.saved-path); }
                                     }
                                 }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Pestaña 2: Buzón compartido LAN (Dropzone) y Portapapeles TOFU
+        if root.active-tab == 2: dropzone-scroll := ScrollView {
+            vertical-stretch: 1;
+            min-height: 0px;
+
+            VerticalLayout {
+                width: Math.max(120px, dropzone-scroll.visible-width - 4px);
+                padding-left: 2px;
+                padding-right: 2px;
+                spacing: Theme.space-3;
+                alignment: start;
+
+                // Sección 1: Portapapeles compartido (TOFU)
+                SurfaceCard {
+                    card-bg: Theme.surface-med;
+                    card-border: Theme.border-subtle;
+                    card-radius: Theme.radius-lg;
+
+                    VerticalLayout {
+                        padding: Theme.space-3;
+                        spacing: Theme.space-2;
+
+                        HorizontalLayout {
+                            spacing: 6px;
+                            VerticalLayout {
+                                alignment: center;
+                                FluentIcon { width: 15px; height: 15px; icon-name: "clipboard"; icon-color: Theme.channel-accent; }
+                            }
+                            Text {
+                                text: "Portapapeles LAN (TOFU)";
+                                color: Theme.text-primary;
+                                font-size: Theme.type-body;
+                                font-weight: 700;
+                                horizontal-stretch: 1;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        Text {
+                            text: root.enable-shared-clipboard
+                                ? "Comparte texto del portapapeles únicamente con pares verificados."
+                                : "Portapapeles compartido desactivado en Configuración.";
+                            color: Theme.text-secondary;
+                            font-size: Theme.type-caption;
+                            wrap: word-wrap;
+                        }
+
+                        Button {
+                            text: "Enviar mi portapapeles";
+                            primary: true;
+                            enabled: root.enable-shared-clipboard;
+                            clicked => { root.share-clipboard-clicked(); }
+                        }
+
+                        if root.shared-clipboard-text != "": Rectangle {
+                            border-radius: Theme.radius-md;
+                            background: Theme.surface-low;
+                            border-width: 1px;
+                            border-color: Theme.border-subtle;
+                            VerticalLayout {
+                                padding: Theme.space-2;
+                                spacing: 4px;
+                                Text {
+                                    text: "Recibido de " + root.shared-clipboard-sender;
+                                    color: Theme.accent-ink;
+                                    font-size: Theme.type-micro;
+                                    font-weight: 700;
+                                }
+                                Text {
+                                    text: root.shared-clipboard-text;
+                                    color: Theme.text-primary;
+                                    font-size: Theme.type-secondary;
+                                    wrap: word-wrap;
+                                }
+                                Button {
+                                    text: "Copiar recibido";
+                                    clicked => { root.copy-shared-clipboard-clicked(); }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Sección 2: Buzón de archivos publicados en la LAN
+                HorizontalLayout {
+                    spacing: 6px;
+                    Text {
+                        text: "Buzón compartido (" + root.dropzone-items.length + ")";
+                        color: Theme.text-muted;
+                        font-size: Theme.type-caption;
+                        font-weight: 700;
+                        horizontal-stretch: 1;
+                        vertical-alignment: center;
+                    }
+                    Button {
+                        text: "+ Compartir archivo";
+                        enabled: root.enable-shared-dropzone;
+                        clicked => { root.dropzone-add-clicked(); }
+                    }
+                }
+
+                if root.dropzone-items.length == 0: SurfaceCard {
+                    card-bg: Theme.surface-med;
+                    card-border: Theme.border-subtle;
+                    card-radius: Theme.radius-lg;
+                    VerticalLayout {
+                        padding: Theme.space-4;
+                        spacing: Theme.space-2;
+                        Text {
+                            text: "Buzón LAN vacío";
+                            color: Theme.text-primary;
+                            font-size: Theme.type-body;
+                            font-weight: 700;
+                            horizontal-alignment: center;
+                        }
+                        Text {
+                            text: "Publica archivos locales aquí para que otros usuarios de tu red puedan descargarlos bajo demanda.";
+                            color: Theme.text-secondary;
+                            font-size: Theme.type-caption;
+                            wrap: word-wrap;
+                            horizontal-alignment: center;
+                        }
+                    }
+                }
+
+                for dz in root.dropzone-items: SurfaceCard {
+                    card-bg: Theme.surface-med;
+                    card-border: Theme.border-subtle;
+                    card-radius: Theme.radius-md;
+                    VerticalLayout {
+                        padding: Theme.space-2 + 2px;
+                        spacing: 6px;
+                        HorizontalLayout {
+                            spacing: Theme.space-2;
+                            VerticalLayout {
+                                alignment: center;
+                                FluentIcon {
+                                    width: 16px;
+                                    height: 16px;
+                                    icon-name: dz.is-folder ? "folder" : "file";
+                                    icon-color: dz.is-own ? Theme.channel-accent : Theme.accent-ink;
+                                }
+                            }
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                min-width: 0px;
+                                spacing: 2px;
+                                Text {
+                                    text: dz.file-name;
+                                    color: Theme.text-primary;
+                                    font-size: Theme.type-secondary;
+                                    font-weight: 600;
+                                    overflow: elide;
+                                    min-width: 0px;
+                                }
+                                Text {
+                                    text: (dz.is-own ? "Publicado por ti" : dz.owner-nick) + " · " + dz.size-text;
+                                    color: Theme.text-muted;
+                                    font-size: Theme.type-caption;
+                                    overflow: elide;
+                                    min-width: 0px;
+                                }
+                            }
+                            if dz.is-own: Button {
+                                text: "Quitar";
+                                clicked => { root.dropzone-remove-clicked(dz.item-id); }
+                            }
+                            if !dz.is-own: Button {
+                                text: "Bajar";
+                                primary: true;
+                                clicked => { root.dropzone-download-clicked(dz.owner-id, dz.item-id); }
                             }
                         }
                     }

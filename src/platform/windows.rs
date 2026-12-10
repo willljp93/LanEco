@@ -152,6 +152,14 @@ pub fn copy_text_to_clipboard(text: &str) -> Result<()> {
         .context("No se pudo copiar texto al portapapeles")
 }
 
+pub fn read_clipboard_text() -> Result<String> {
+    let mut clipboard =
+        arboard::Clipboard::new().context("No se pudo acceder al portapapeles de Windows")?;
+    clipboard
+        .get_text()
+        .context("No hay texto disponible en el portapapeles")
+}
+
 #[derive(Debug, Clone)]
 pub enum WinSystemEvent {
     HotkeyToggleWindow,
@@ -181,12 +189,13 @@ mod win32_impl {
         HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, REG_DWORD, REG_SZ, REG_VALUE_TYPE,
         RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
     };
-    use windows::Win32::System::SystemInformation::GetTickCount;
+    use windows::Win32::System::SystemInformation::{GetLocalTime, GetTickCount};
     use windows::Win32::System::Threading::CreateMutexW;
     use windows::Win32::UI::Input::KeyboardAndMouse::{
-        GetLastInputInfo, HOT_KEY_MODIFIERS, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS,
-        KEYBDINPUT, KEYEVENTF_KEYUP, LASTINPUTINFO, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT,
-        RegisterHotKey, SendInput, UnregisterHotKey, VIRTUAL_KEY, VK_LWIN, VK_OEM_PERIOD,
+        GetAsyncKeyState, GetLastInputInfo, HOT_KEY_MODIFIERS, INPUT, INPUT_0, INPUT_KEYBOARD,
+        KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, LASTINPUTINFO, MOD_ALT, MOD_CONTROL,
+        MOD_NOREPEAT, MOD_SHIFT, RegisterHotKey, SendInput, UnregisterHotKey, VIRTUAL_KEY,
+        VK_CONTROL, VK_LWIN, VK_MENU, VK_OEM_PERIOD, VK_SHIFT, VK_SPACE,
     };
     use windows::Win32::UI::Shell::{
         DragAcceptFiles, DragFinish, DragQueryFileW, HDROP,
@@ -194,8 +203,9 @@ mod win32_impl {
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         CallWindowProcW, CreateWindowExW, DefWindowProcW, DispatchMessageW, FLASHW_TIMERNOFG,
-        FLASHW_TRAY, FLASHWINFO, FindWindowW, FlashWindowEx, GWLP_WNDPROC, GetMessageW,
-        GetWindowRect, MSG, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, RegisterClassExW,
+        FLASHW_TRAY, FLASHWINFO, FindWindowW, FlashWindowEx, GWLP_WNDPROC, GetForegroundWindow,
+        GetMessageW, GetSystemMetrics, GetWindowRect, MSG, PBT_APMRESUMEAUTOMATIC,
+        PBT_APMRESUMESUSPEND, RegisterClassExW, SM_CXSCREEN, SM_CYSCREEN,
         SPI_GETCLIENTAREAANIMATION, SW_HIDE, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOSIZE,
         SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos, SystemParametersInfoW, TranslateMessage,
         WM_DROPFILES, WM_HOTKEY, WM_POWERBROADCAST, WNDCLASSEXW, WNDPROC, WS_OVERLAPPEDWINDOW,
@@ -890,6 +900,259 @@ mod win32_impl {
     pub fn cancel_voice_recording() {
         let _ = voice_rec_sender().send(MciRecCmd::Cancel);
     }
+
+    pub fn local_hour_24() -> u8 {
+        // SAFETY: GetLocalTime inicializa SYSTEMTIME válido en pila.
+        let st = unsafe { GetLocalTime() };
+        (st.wHour % 24) as u8
+    }
+
+    pub fn is_fullscreen_app_active(own_title: &str) -> bool {
+        // SAFETY: Consulta dimensiones de pantalla y ventana en primer plano con Win32 estándar.
+        unsafe {
+            let fg = GetForegroundWindow();
+            if fg.0.is_null() {
+                return false;
+            }
+            let own_w = HSTRING::from(own_title);
+            if let Ok(own_hwnd) = FindWindowW(PCWSTR::null(), &own_w)
+                && own_hwnd == fg
+            {
+                return false;
+            }
+            let mut rect = RECT::default();
+            if GetWindowRect(fg, &mut rect).is_err() {
+                return false;
+            }
+            let sw = GetSystemMetrics(SM_CXSCREEN);
+            let sh = GetSystemMetrics(SM_CYSCREEN);
+            sw > 0
+                && sh > 0
+                && rect.left <= 0
+                && rect.top <= 0
+                && rect.right >= sw
+                && rect.bottom >= sh
+        }
+    }
+
+    pub fn is_ptt_hotkey_pressed(spec: &str) -> bool {
+        let mut need_ctrl = false;
+        let mut need_alt = false;
+        let mut need_shift = false;
+        let mut main_vk: i32 = i32::from(VK_SPACE.0);
+        for token in spec.split('+') {
+            let t = token.trim().to_ascii_uppercase();
+            match t.as_str() {
+                "CTRL" | "CONTROL" => need_ctrl = true,
+                "ALT" => need_alt = true,
+                "SHIFT" => need_shift = true,
+                "SPACE" | "ESPACIO" => main_vk = i32::from(VK_SPACE.0),
+                single if single.len() == 1 => {
+                    if let Some(b) = single.as_bytes().first() {
+                        main_vk = i32::from(*b);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let is_down = |vk: i32| -> bool {
+            // SAFETY: GetAsyncKeyState consulta el estado asíncrono de tecla virtual Win32.
+            (unsafe { GetAsyncKeyState(vk) } as u16 & 0x8000) != 0
+        };
+        if need_ctrl && !is_down(i32::from(VK_CONTROL.0)) {
+            return false;
+        }
+        if need_alt && !is_down(i32::from(VK_MENU.0)) {
+            return false;
+        }
+        if need_shift && !is_down(i32::from(VK_SHIFT.0)) {
+            return false;
+        }
+        is_down(main_vk)
+    }
+
+    #[repr(C, packed(1))]
+    #[derive(Clone, Copy)]
+    struct WaveFormatEx {
+        w_format_tag: u16,
+        n_channels: u16,
+        n_samples_per_sec: u32,
+        n_avg_bytes_per_sec: u32,
+        n_block_align: u16,
+        w_bits_per_sample: u16,
+        cb_size: u16,
+    }
+
+    #[repr(C)]
+    struct WaveHdr {
+        lp_data: *mut u8,
+        dw_buffer_length: u32,
+        dw_bytes_recorded: u32,
+        dw_user: usize,
+        dw_flags: u32,
+        dw_loops: u32,
+        lp_next: *mut WaveHdr,
+        reserved: usize,
+    }
+
+    type WaveInOpenFn =
+        unsafe extern "system" fn(*mut isize, u32, *const WaveFormatEx, usize, usize, u32) -> u32;
+    type WaveInPrepareFn = unsafe extern "system" fn(isize, *mut WaveHdr, u32) -> u32;
+    type WaveInHandleFn = unsafe extern "system" fn(isize) -> u32;
+
+    pub struct LiveMicCapture {
+        stop_flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    impl LiveMicCapture {
+        pub fn start<F>(mut on_frame: F) -> Result<Self>
+        where
+            F: FnMut(Vec<u8>) + Send + 'static,
+        {
+            let stop_flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let stop_clone = stop_flag.clone();
+            let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<Result<()>>(1);
+
+            std::thread::Builder::new()
+                .name("laneco-live-mic".to_string())
+                .spawn(move || unsafe {
+                    let Ok(hmod) = LoadLibraryW(w!("winmm.dll")) else {
+                        let _ = ready_tx.send(Err(anyhow!("No se pudo cargar winmm.dll")));
+                        return;
+                    };
+                    let Some(p_open) = GetProcAddress(hmod, s!("waveInOpen")) else {
+                        let _ = ready_tx.send(Err(anyhow!("Falta waveInOpen")));
+                        return;
+                    };
+                    let Some(p_prep) = GetProcAddress(hmod, s!("waveInPrepareHeader")) else {
+                        let _ = ready_tx.send(Err(anyhow!("Falta waveInPrepareHeader")));
+                        return;
+                    };
+                    let Some(p_unprep) = GetProcAddress(hmod, s!("waveInUnprepareHeader")) else {
+                        let _ = ready_tx.send(Err(anyhow!("Falta waveInUnprepareHeader")));
+                        return;
+                    };
+                    let Some(p_add) = GetProcAddress(hmod, s!("waveInAddBuffer")) else {
+                        let _ = ready_tx.send(Err(anyhow!("Falta waveInAddBuffer")));
+                        return;
+                    };
+                    let Some(p_start) = GetProcAddress(hmod, s!("waveInStart")) else {
+                        let _ = ready_tx.send(Err(anyhow!("Falta waveInStart")));
+                        return;
+                    };
+                    let Some(p_stop) = GetProcAddress(hmod, s!("waveInStop")) else {
+                        let _ = ready_tx.send(Err(anyhow!("Falta waveInStop")));
+                        return;
+                    };
+                    let Some(p_reset) = GetProcAddress(hmod, s!("waveInReset")) else {
+                        let _ = ready_tx.send(Err(anyhow!("Falta waveInReset")));
+                        return;
+                    };
+                    let Some(p_close) = GetProcAddress(hmod, s!("waveInClose")) else {
+                        let _ = ready_tx.send(Err(anyhow!("Falta waveInClose")));
+                        return;
+                    };
+
+                    let wave_in_open: WaveInOpenFn = std::mem::transmute(p_open);
+                    let wave_in_prepare: WaveInPrepareFn = std::mem::transmute(p_prep);
+                    let wave_in_unprepare: WaveInPrepareFn = std::mem::transmute(p_unprep);
+                    let wave_in_add: WaveInPrepareFn = std::mem::transmute(p_add);
+                    let wave_in_start: WaveInHandleFn = std::mem::transmute(p_start);
+                    let wave_in_stop: WaveInHandleFn = std::mem::transmute(p_stop);
+                    let wave_in_reset: WaveInHandleFn = std::mem::transmute(p_reset);
+                    let wave_in_close: WaveInHandleFn = std::mem::transmute(p_close);
+
+                    let wfx = WaveFormatEx {
+                        w_format_tag: 1,
+                        n_channels: 1,
+                        n_samples_per_sec: 16_000,
+                        n_avg_bytes_per_sec: 32_000,
+                        n_block_align: 2,
+                        w_bits_per_sample: 16,
+                        cb_size: 0,
+                    };
+
+                    let mut hwi: isize = 0;
+                    let err = wave_in_open(&mut hwi, 0xFFFF_FFFF, &wfx, 0, 0, 0);
+                    if err != 0 || hwi == 0 {
+                        let _ = ready_tx.send(Err(anyhow!("No hay micrófono disponible (#{err})")));
+                        return;
+                    }
+
+                    const FRAME_BYTES: usize = 640; // 20 ms a 16kHz mono 16-bit
+                    let mut buf_a = vec![0u8; FRAME_BYTES];
+                    let mut buf_b = vec![0u8; FRAME_BYTES];
+                    let hdr_sz = size_of::<WaveHdr>() as u32;
+                    let mut hdr_a = WaveHdr {
+                        lp_data: buf_a.as_mut_ptr(),
+                        dw_buffer_length: FRAME_BYTES as u32,
+                        dw_bytes_recorded: 0,
+                        dw_user: 0,
+                        dw_flags: 0,
+                        dw_loops: 0,
+                        lp_next: std::ptr::null_mut(),
+                        reserved: 0,
+                    };
+                    let mut hdr_b = WaveHdr {
+                        lp_data: buf_b.as_mut_ptr(),
+                        dw_buffer_length: FRAME_BYTES as u32,
+                        dw_bytes_recorded: 0,
+                        dw_user: 0,
+                        dw_flags: 0,
+                        dw_loops: 0,
+                        lp_next: std::ptr::null_mut(),
+                        reserved: 0,
+                    };
+
+                    let _ = wave_in_prepare(hwi, &mut hdr_a, hdr_sz);
+                    let _ = wave_in_prepare(hwi, &mut hdr_b, hdr_sz);
+                    let _ = wave_in_add(hwi, &mut hdr_a, hdr_sz);
+                    let _ = wave_in_add(hwi, &mut hdr_b, hdr_sz);
+                    let _ = wave_in_start(hwi);
+                    let _ = ready_tx.send(Ok(()));
+
+                    while !stop_clone.load(std::sync::atomic::Ordering::SeqCst) {
+                        for (hdr, buf) in [(&mut hdr_a, &mut buf_a), (&mut hdr_b, &mut buf_b)] {
+                            if (hdr.dw_flags & 1) != 0 {
+                                let n = (hdr.dw_bytes_recorded as usize).min(buf.len());
+                                if n > 0 {
+                                    on_frame(buf[..n].to_vec());
+                                }
+                                let _ = wave_in_unprepare(hwi, hdr, hdr_sz);
+                                hdr.dw_flags = 0;
+                                hdr.dw_bytes_recorded = 0;
+                                let _ = wave_in_prepare(hwi, hdr, hdr_sz);
+                                let _ = wave_in_add(hwi, hdr, hdr_sz);
+                            }
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(8));
+                    }
+
+                    let _ = wave_in_stop(hwi);
+                    let _ = wave_in_reset(hwi);
+                    let _ = wave_in_unprepare(hwi, &mut hdr_a, hdr_sz);
+                    let _ = wave_in_unprepare(hwi, &mut hdr_b, hdr_sz);
+                    let _ = wave_in_close(hwi);
+                })
+                .context("No se pudo iniciar captura de micrófono")?;
+
+            ready_rx
+                .recv()
+                .map_err(|_| anyhow!("El hilo de micrófono no respondió"))??;
+            Ok(Self { stop_flag })
+        }
+
+        pub fn stop(&self) {
+            self.stop_flag
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    impl Drop for LiveMicCapture {
+        fn drop(&mut self) {
+            self.stop();
+        }
+    }
 }
 
 #[cfg(not(windows))]
@@ -899,6 +1162,16 @@ mod win32_impl {
     use std::sync::mpsc::Sender;
 
     pub struct SingleInstanceGuard;
+    pub struct LiveMicCapture;
+    impl LiveMicCapture {
+        pub fn start<F>(_on_frame: F) -> Result<Self>
+        where
+            F: FnMut(Vec<u8>) + Send + 'static,
+        {
+            Ok(Self)
+        }
+        pub fn stop(&self) {}
+    }
     pub fn attach_or_alloc_console() {}
     pub fn acquire_profile_mutex(_profile: &str) -> Result<SingleInstanceGuard> {
         Ok(SingleInstanceGuard)
@@ -948,12 +1221,26 @@ mod win32_impl {
         ))
     }
     pub fn cancel_voice_recording() {}
+    pub fn is_fullscreen_app_active(_own_title: &str) -> bool {
+        false
+    }
+    pub fn is_ptt_hotkey_pressed(_spec: &str) -> bool {
+        false
+    }
+    pub fn local_hour_24() -> u8 {
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        ((secs / 3600) % 24) as u8
+    }
 }
 
 pub use win32_impl::{
-    acquire_profile_mutex, attach_or_alloc_console, cancel_voice_recording,
+    LiveMicCapture, acquire_profile_mutex, attach_or_alloc_console, cancel_voice_recording,
     enable_drag_drop_by_title, flash_taskbar_by_title, idle_seconds, is_firewall_rule_present,
-    is_windows_dark_mode, is_windows_reduced_motion, open_external_url, open_local_file,
+    is_fullscreen_app_active, is_ptt_hotkey_pressed, is_windows_dark_mode,
+    is_windows_reduced_motion, local_hour_24, open_external_url, open_local_file,
     open_native_emoji_picker, register_windows_toast_identity, request_firewall_rule_uac,
     reveal_in_explorer, set_windows_startup, shake_window_by_title, show_toast_notification,
     start_system_event_listener, start_voice_recording, stop_and_save_voice_recording,

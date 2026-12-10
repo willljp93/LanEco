@@ -28,6 +28,12 @@ pub struct GeneralConfig {
     pub language: AppLanguage,
     pub check_firewall_on_startup: bool,
     pub global_hotkey: String,
+    pub ptt_hotkey: String,
+    pub dnd_schedule_enabled: bool,
+    pub dnd_start_hour: u8,
+    pub dnd_end_hour: u8,
+    pub dnd_auto_fullscreen: bool,
+    pub dnd_allow_trusted_urgent: bool,
 }
 
 impl Default for GeneralConfig {
@@ -43,6 +49,12 @@ impl Default for GeneralConfig {
             language: AppLanguage::Es,
             check_firewall_on_startup: true,
             global_hotkey: "Ctrl+Alt+V".to_string(),
+            ptt_hotkey: "Ctrl+Space".to_string(),
+            dnd_schedule_enabled: false,
+            dnd_start_hour: 22,
+            dnd_end_hour: 8,
+            dnd_auto_fullscreen: true,
+            dnd_allow_trusted_urgent: true,
         }
     }
 }
@@ -202,6 +214,9 @@ pub struct TransfersConfig {
     pub auto_accept_max_mb: u64,
     pub bandwidth_limit_kbps: Option<u32>,
     pub conflict_policy: FileConflictPolicy,
+    pub enable_shared_dropzone: bool,
+    pub enable_shared_clipboard: bool,
+    pub dropzone_max_mb: u64,
 }
 
 impl Default for TransfersConfig {
@@ -212,6 +227,9 @@ impl Default for TransfersConfig {
             auto_accept_max_mb: 10,
             bandwidth_limit_kbps: None,
             conflict_policy: FileConflictPolicy::Rename,
+            enable_shared_dropzone: true,
+            enable_shared_clipboard: false,
+            dropzone_max_mb: 50,
         }
     }
 }
