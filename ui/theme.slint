@@ -112,14 +112,40 @@ export struct SettingsData {
     show-avatars-in-chat: bool,
     message-density: int,
     bubble-radius: int,
+    glass-effect: bool,
 }
 
 export global TooltipBar {
     in-out property <string> active-text: "";
+    in-out property <length> anchor-x: 0px;
+    in-out property <length> anchor-y: 0px;
+    in-out property <length> anchor-w: 0px;
+    in-out property <length> anchor-h: 0px;
+
+    public function show(txt: string, ax: length, ay: length, aw: length, ah: length) {
+        self.active-text = txt;
+        self.anchor-x = ax;
+        self.anchor-y = ay;
+        self.anchor-w = aw;
+        self.anchor-h = ah;
+    }
+
+    public function hide(txt: string) {
+        if (self.active-text == txt) {
+            self.active-text = "";
+        }
+    }
 }
 
 export global Theme {
     in-out property <int> accent-index: 0; // 0=Azul, 1=Esmeralda, 2=Violeta, 3=Ámbar, 4=Coral
+    in-out property <bool> system-is-dark: false;
+    in-out property <bool> glass-enabled: true;
+
+    out property <bool> is-dark:
+        Palette.color-scheme == ColorScheme.dark ||
+        (Palette.color-scheme == ColorScheme.unknown && root.system-is-dark);
+
     out property <color> custom-accent:
         root.accent-index == 1 ? #10B981 :
         root.accent-index == 2 ? #8B5CF6 :
@@ -132,7 +158,7 @@ export global Theme {
     out property <brush> bg-sidebar: Palette.alternate-background;
     out property <brush> bg-surface: Palette.control-background;
     out property <brush> bg-surface-alt: Palette.alternate-background;
-    out property <brush> bg-hover: #808080.transparentize(0.84);
+    out property <brush> bg-hover: root.is-dark ? #FFFFFF.transparentize(0.91) : #000000.transparentize(0.94);
     out property <brush> bg-selected: root.custom-accent.transparentize(0.82);
     out property <brush> bg-input: Palette.control-background;
     out property <brush> border-subtle: Palette.border;
@@ -140,36 +166,57 @@ export global Theme {
 
     out property <brush> text-primary: Palette.foreground;
     out property <brush> text-secondary: Palette.control-foreground;
-    out property <color> text-muted: #858590;
+    out property <color> text-muted: root.is-dark ? #9CA3AF : #6B7280;
 
     out property <brush> accent: root.accent-index == 0 ? Palette.accent-background : root.custom-accent;
     out property <brush> accent-fg: root.accent-index == 0 ? Palette.accent-foreground : #FFFFFF;
     out property <brush> own-bubble-bg: root.custom-accent.transparentize(0.84);
     out property <brush> own-bubble-border: root.custom-accent.transparentize(0.55);
 
+    // Paleta cristal / desenfoque (Acrylic / Frosted Glass)
+    out property <color> glass-base: root.glass-enabled
+        ? (root.is-dark ? #1E1E24.transparentize(0.24) : #FFFFFF.transparentize(0.20))
+        : (root.is-dark ? #202026 : #FFFFFF);
+    out property <color> glass-surface: root.glass-enabled
+        ? (root.is-dark ? #2A2A32.transparentize(0.26) : #F8FAFC.transparentize(0.20))
+        : (root.is-dark ? #2C2C32 : #F6F6F8);
+    out property <color> glass-tooltip-bg: root.glass-enabled
+        ? (root.is-dark ? #1A1A20.transparentize(0.18) : #FFFFFF.transparentize(0.14))
+        : (root.is-dark ? #1E1E24 : #FFFFFF);
+    out property <color> glass-border: root.glass-enabled
+        ? (root.is-dark ? #FFFFFF.transparentize(0.84) : #000000.transparentize(0.86))
+        : (root.is-dark ? #3E3E46 : #D4D4DC);
+    out property <color> glass-shadow: root.is-dark
+        ? #000000.transparentize(0.45)
+        : #000000.transparentize(0.82);
+    out property <length> blur-sm: root.glass-enabled ? 12px : 0px;
+    out property <length> blur-md: root.glass-enabled ? 18px : 0px;
+    out property <length> blur-lg: root.glass-enabled ? 24px : 0px;
+
     // Estados semánticos
     out property <color> status-online: #22C55E;
     out property <color> status-away: #F59E0B;
     out property <color> status-dnd: #EF4444;
     out property <color> status-offline: #71717A;
-    out property <brush> warning-bg: #F59E0B.transparentize(0.85);
+    out property <brush> warning-bg: #F59E0B.transparentize(0.84);
     out property <color> warning-border: #F59E0B;
     out property <brush> danger-bg: #EF4444.transparentize(0.84);
     out property <color> danger-fg: #EF4444;
-    out property <brush> info-bg: root.custom-accent.transparentize(0.86);
+    out property <brush> info-bg: root.custom-accent.transparentize(0.84);
     out property <color> channel-accent: #10B981;
-    out property <brush> channel-tint: #10B981.transparentize(0.86);
+    out property <brush> channel-tint: #10B981.transparentize(0.85);
     out property <color> private-accent: #A855F7;
     out property <brush> private-tint: #A855F7.transparentize(0.85);
 
-    // Paletas WhatsApp y Telegram sincronizadas con modo Claro / Oscuro
-    out property <bool> is-dark: Palette.color-scheme == ColorScheme.dark;
+    // Paletas WhatsApp y Telegram sincronizadas explícitamente con modo Claro / Oscuro
     out property <color> wa-chat-bg: root.is-dark ? #0B141A : #EFEAE2;
     out property <color> wa-own-bg: root.is-dark ? #005C4B : #D9FDD3;
     out property <color> wa-own-border: root.is-dark ? #027A66 : #B8E7B0;
     out property <color> wa-peer-bg: root.is-dark ? #202C33 : #FFFFFF;
     out property <color> wa-peer-border: root.is-dark ? #2A3942 : #E2E8F0;
     out property <color> wa-quote-bg: root.is-dark ? #000000.transparentize(0.74) : #000000.transparentize(0.94);
+    out property <color> wa-text: root.is-dark ? #E9EDEF : #111B21;
+    out property <color> wa-muted: root.is-dark ? #8696A0 : #667781;
     out property <color> wa-accent: #00A884;
     out property <color> wa-check: root.is-dark ? #53BDEB : #0284C7;
 
@@ -179,6 +226,8 @@ export global Theme {
     out property <color> tg-peer-bg: root.is-dark ? #182533 : #FFFFFF;
     out property <color> tg-peer-border: root.is-dark ? #223244 : #DCE3EA;
     out property <color> tg-quote-bg: root.is-dark ? #FFFFFF.transparentize(0.91) : #000000.transparentize(0.94);
+    out property <color> tg-text: root.is-dark ? #F5F5F5 : #111827;
+    out property <color> tg-muted: root.is-dark ? #7F91A4 : #708499;
     out property <color> tg-accent: #3390EC;
 
     // Espaciados y radios estándar Fluent
@@ -303,9 +352,15 @@ export component IconButton inherits Rectangle {
         changed has-hover => {
             if (root.tooltip != "") {
                 if (self.has-hover) {
-                    TooltipBar.active-text = root.tooltip;
-                } else if (TooltipBar.active-text == root.tooltip) {
-                    TooltipBar.active-text = "";
+                    TooltipBar.show(
+                        root.tooltip,
+                        root.absolute-position.x,
+                        root.absolute-position.y,
+                        root.width,
+                        root.height,
+                    );
+                } else {
+                    TooltipBar.hide(root.tooltip);
                 }
             }
         }

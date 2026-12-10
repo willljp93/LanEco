@@ -9,7 +9,7 @@ build = "build.rs"
 
 [dependencies]
 # UI nativa Windows (Fluent)
-slint = "1.15"
+slint = "1.19"
 
 # Runtime asíncrono y transporte QUIC
 tokio = { version = "1.44", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time", "fs"] }
@@ -69,7 +69,7 @@ windows = { version = "0.61", features = [
 ] }
 
 [build-dependencies]
-slint-build = "1.15"
+slint-build = "1.19"
 
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"

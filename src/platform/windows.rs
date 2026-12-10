@@ -178,8 +178,8 @@ mod win32_impl {
     use windows::Win32::System::Console::{ATTACH_PARENT_PROCESS, AllocConsole, AttachConsole};
     use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
     use windows::Win32::System::Registry::{
-        HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, REG_SZ, RegCloseKey, RegDeleteValueW,
-        RegOpenKeyExW, RegSetValueExW,
+        HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, REG_DWORD, REG_SZ, REG_VALUE_TYPE,
+        RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
     };
     use windows::Win32::System::SystemInformation::GetTickCount;
     use windows::Win32::System::Threading::CreateMutexW;
@@ -265,6 +265,31 @@ mod win32_impl {
         // SAFETY: GetTickCount usa aritmética modular a 49.7 días.
         let now = unsafe { GetTickCount() };
         u64::from(now.wrapping_sub(lii.dwTime) / 1000)
+    }
+
+    pub fn is_windows_dark_mode() -> bool {
+        let subkey = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
+        let mut hkey = HKEY::default();
+        let status =
+            unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, subkey, Some(0), KEY_READ, &mut hkey) };
+        if status != ERROR_SUCCESS {
+            return false;
+        }
+        let mut value_type = REG_VALUE_TYPE::default();
+        let mut data: u32 = 1;
+        let mut data_len = size_of::<u32>() as u32;
+        let query_res = unsafe {
+            RegQueryValueExW(
+                hkey,
+                w!("AppsUseLightTheme"),
+                None,
+                Some(&mut value_type),
+                Some((&mut data as *mut u32).cast::<u8>()),
+                Some(&mut data_len),
+            )
+        };
+        let _ = unsafe { RegCloseKey(hkey) };
+        query_res == ERROR_SUCCESS && value_type == REG_DWORD && data_len == 4 && data == 0
     }
 
     pub fn set_windows_startup(enabled: bool, profile: &str, start_minimized: bool) -> Result<()> {
@@ -867,6 +892,9 @@ mod win32_impl {
     pub fn idle_seconds() -> u64 {
         0
     }
+    pub fn is_windows_dark_mode() -> bool {
+        false
+    }
     pub fn set_windows_startup(_e: bool, _p: &str, _m: bool) -> Result<()> {
         Ok(())
     }
@@ -908,8 +936,8 @@ mod win32_impl {
 pub use win32_impl::{
     acquire_profile_mutex, attach_or_alloc_console, cancel_voice_recording,
     enable_drag_drop_by_title, flash_taskbar_by_title, idle_seconds, is_firewall_rule_present,
-    open_external_url, open_local_file, open_native_emoji_picker, register_windows_toast_identity,
-    request_firewall_rule_uac, reveal_in_explorer, set_windows_startup, shake_window_by_title,
-    show_toast_notification, start_system_event_listener, start_voice_recording,
-    stop_and_save_voice_recording,
+    is_windows_dark_mode, open_external_url, open_local_file, open_native_emoji_picker,
+    register_windows_toast_identity, request_firewall_rule_uac, reveal_in_explorer,
+    set_windows_startup, shake_window_by_title, show_toast_notification,
+    start_system_event_listener, start_voice_recording, stop_and_save_voice_recording,
 };

@@ -246,6 +246,7 @@ pub struct AppearanceConfig {
     pub show_avatars_in_chat: bool,
     pub message_density: u8,
     pub bubble_radius: u8,
+    pub glass_effect: bool,
 }
 
 impl Default for AppearanceConfig {
@@ -260,6 +261,7 @@ impl Default for AppearanceConfig {
             show_avatars_in_chat: true,
             message_density: 0,
             bubble_radius: 1,
+            glass_effect: true,
         }
     }
 }

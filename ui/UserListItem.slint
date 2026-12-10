@@ -134,7 +134,7 @@ export component UserListItem inherits Rectangle {
         // Botón contextual al pasar el cursor o seleccionar
         VerticalLayout {
             alignment: center;
-            Rectangle {
+            menu-btn := Rectangle {
                 width: 26px;
                 height: 26px;
                 border-radius: Theme.radius-sm;
@@ -161,9 +161,15 @@ export component UserListItem inherits Rectangle {
                     }
                     changed has-hover => {
                         if (self.has-hover) {
-                            TooltipBar.active-text = "Opciones del usuario: chat privado, detalles, TOFU o bloquear";
-                        } else if (TooltipBar.active-text == "Opciones del usuario: chat privado, detalles, TOFU o bloquear") {
-                            TooltipBar.active-text = "";
+                            TooltipBar.show(
+                                "Opciones del usuario: chat privado, detalles, TOFU o bloquear",
+                                menu-btn.absolute-position.x,
+                                menu-btn.absolute-position.y,
+                                menu-btn.width,
+                                menu-btn.height,
+                            );
+                        } else {
+                            TooltipBar.hide("Opciones del usuario: chat privado, detalles, TOFU o bloquear");
                         }
                     }
                 }

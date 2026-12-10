@@ -45,9 +45,15 @@ component MsgActionBtn inherits Rectangle {
             root.hover-changed(self.has-hover);
             if (root.tooltip != "") {
                 if (self.has-hover) {
-                    TooltipBar.active-text = root.tooltip;
-                } else if (TooltipBar.active-text == root.tooltip) {
-                    TooltipBar.active-text = "";
+                    TooltipBar.show(
+                        root.tooltip,
+                        root.absolute-position.x,
+                        root.absolute-position.y,
+                        root.width,
+                        root.height,
+                    );
+                } else {
+                    TooltipBar.hide(root.tooltip);
                 }
             }
         }
@@ -88,11 +94,11 @@ export component MessageBubble inherits VerticalLayout {
     property <bool> can-edit: !root.msg.is-system && root.msg.is-own && !root.has-attachment && root.msg.text != "";
     property <bool> can-delete: !root.msg.is-system && (root.msg.db-id > 0 || root.msg.wire-id != "");
     property <string> copy-payload: root.msg.text != "" ? root.msg.text : root.msg.link-url;
-    property <color> msg-text-color: (root.is-wa && Theme.is-dark) ? #E9EDEF :
-        (root.is-tg && Theme.is-dark) ? #F5F5F5 : Theme.text-primary;
-    property <color> msg-muted-color: (root.is-wa && Theme.is-dark) ? #8696A0 :
-        (root.is-tg && Theme.is-dark) ? #7F91A4 : Theme.text-muted;
-    property <color> reply-bar-color: root.is-wa ? (root.msg.is-own ? #06CF9C : #E91E63) :
+    property <brush> msg-text-color: root.is-wa ? Theme.wa-text :
+        root.is-tg ? Theme.tg-text : Theme.text-primary;
+    property <brush> msg-muted-color: root.is-wa ? Theme.wa-muted :
+        root.is-tg ? Theme.tg-muted : Theme.text-muted;
+    property <brush> reply-bar-color: root.is-wa ? (root.msg.is-own ? #06CF9C : #E91E63) :
         root.is-tg ? Theme.tg-accent : Theme.accent;
 
     width: 100%;
@@ -136,7 +142,8 @@ export component MessageBubble inherits VerticalLayout {
                 Text {
                     horizontal-stretch: 1;
                     text: root.msg.timestamp != "" ? root.msg.timestamp + " · " + root.msg.text : root.msg.text;
-                    color: Theme.text-secondary;
+                    color: root.is-wa ? Theme.wa-muted :
+                        root.is-tg ? Theme.tg-muted : Theme.text-secondary;
                     font-size: 12px;
                     wrap: word-wrap;
                     horizontal-alignment: center;
@@ -720,7 +727,7 @@ export component MessageBubble inherits VerticalLayout {
 
                         if root.msg.link-url != "": VerticalLayout {
                             alignment: center;
-                            Rectangle {
+                            aud-rev-btn := Rectangle {
                                 width: 26px;
                                 height: 26px;
                                 border-radius: 13px;
@@ -738,9 +745,15 @@ export component MessageBubble inherits VerticalLayout {
                                     clicked => { root.reveal-path-clicked(root.msg.link-url); }
                                     changed has-hover => {
                                         if (self.has-hover) {
-                                            TooltipBar.active-text = "Abrir ubicación del audio en el Explorador";
+                                            TooltipBar.show(
+                                                "Abrir ubicación del audio en el Explorador",
+                                                aud-rev-btn.absolute-position.x,
+                                                aud-rev-btn.absolute-position.y,
+                                                aud-rev-btn.width,
+                                                aud-rev-btn.height,
+                                            );
                                         } else {
-                                            TooltipBar.active-text = "";
+                                            TooltipBar.hide("Abrir ubicación del audio en el Explorador");
                                         }
                                     }
                                 }

@@ -161,6 +161,7 @@ interface SettingsState {
   showAvatarsInChat: boolean;
   messageDensity: number; // 0 = Normal, 1 = Compacta, 2 = Amplia
   bubbleRadius: number; // 0 = Recto, 1 = Medio, 2 = Redondeado
+  glassEffect: boolean;
 }
 
 function makeAvatarDataUri(initials: string, bg: string): string {
@@ -371,9 +372,8 @@ export default function App() {
   }, []);
 
   const [osDark, setOsDark] = useState<boolean>(() =>
-    typeof window !== 'undefined' &&
-    window.matchMedia?.('(prefers-color-scheme: dark)').matches
-      ? true
+    typeof window !== 'undefined'
+      ? Boolean(window.matchMedia?.('(prefers-color-scheme: dark)').matches)
       : true,
   );
 
@@ -452,6 +452,7 @@ export default function App() {
       showAvatarsInChat: true,
       messageDensity: 0,
       bubbleRadius: 1,
+      glassEffect: true,
     };
   });
 
@@ -526,7 +527,10 @@ export default function App() {
     title: string;
     body: string;
   } | null>(null);
-  const [hoverTooltip, setHoverTooltip] = useState('');
+  const [hoverTooltip, setHoverTooltip] = useState<{
+    text: string;
+    rect: { left: number; top: number; width: number; height: number };
+  } | null>(null);
   const [isShaking, setIsShaking] = useState(false);
   const [isRecordingVoice, setIsRecordingVoice] = useState(false);
   const [recordingSeconds, setRecordingSeconds] = useState(0);
@@ -620,6 +624,10 @@ export default function App() {
             tgOwnBorder: '#3B6D9C',
             tgOtherBg: '#182533',
             tgTick: '#64B5F6',
+            glassBase: 'rgba(30, 30, 36, 0.76)',
+            glassSurface: 'rgba(42, 42, 50, 0.74)',
+            glassTooltipBg: 'rgba(26, 26, 32, 0.84)',
+            glassBorder: 'rgba(255, 255, 255, 0.16)',
           }
         : {
             bgBase: '#F6F6F7',
@@ -657,6 +665,10 @@ export default function App() {
             tgOwnBorder: '#C7E7B0',
             tgOtherBg: '#FFFFFF',
             tgTick: '#1D9BF0',
+            glassBase: 'rgba(255, 255, 255, 0.80)',
+            glassSurface: 'rgba(248, 250, 252, 0.80)',
+            glassTooltipBg: 'rgba(255, 255, 255, 0.86)',
+            glassBorder: 'rgba(0, 0, 0, 0.14)',
           },
     [isDark, accentPreset],
   );
@@ -725,9 +737,15 @@ export default function App() {
   };
 
   const tipProps = (tooltip: string) => ({
-    title: tooltip,
-    onMouseEnter: () => setHoverTooltip(tooltip),
-    onMouseLeave: () => setHoverTooltip((curr) => (curr === tooltip ? '' : curr)),
+    onMouseEnter: (e: React.MouseEvent<HTMLElement>) => {
+      const r = e.currentTarget.getBoundingClientRect();
+      setHoverTooltip({
+        text: tooltip,
+        rect: { left: r.left, top: r.top, width: r.width, height: r.height },
+      });
+    },
+    onMouseLeave: () =>
+      setHoverTooltip((curr) => (curr?.text === tooltip ? null : curr)),
   });
 
   const triggerWindowsToastPreview = (appName: string, title: string, body: string) => {
@@ -1380,26 +1398,49 @@ export default function App() {
         </div>
       </div>
 
-      {/* Toast flotante no intrusivo + Tooltip HUD + Preview notificación Windows */}
-      {hoverTooltip && (
-        <div
-          className="fixed bottom-4 left-1/2 -translate-x-1/2 z-50 px-3 py-1.5 rounded-full text-[11px] font-semibold shadow-lg pointer-events-none flex items-center gap-1.5"
-          style={{
-            background: palette.bgSurface,
-            color: palette.textPrimary,
-            border: `1px solid ${palette.borderStrong}`,
-          }}
-        >
-          <Info className="w-3.5 h-3.5 shrink-0" style={{ color: palette.accent }} />
-          <span>{hoverTooltip}</span>
-        </div>
-      )}
+      {/* Toast flotante + Tooltip anclado arriba/abajo del botón + Preview notificación Windows */}
+      {hoverTooltip &&
+        (() => {
+          const preferAbove =
+            hoverTooltip.rect.top > windowSize.height * 0.52 ||
+            hoverTooltip.rect.top + hoverTooltip.rect.height + 44 > windowSize.height;
+          const centerX = hoverTooltip.rect.left + hoverTooltip.rect.width / 2;
+          const clampedX = Math.max(120, Math.min(windowSize.width - 120, centerX));
+          const topPos = Math.max(
+            8,
+            Math.min(
+              windowSize.height - 38,
+              preferAbove
+                ? hoverTooltip.rect.top - 38
+                : hoverTooltip.rect.top + hoverTooltip.rect.height + 8,
+            ),
+          );
+          return (
+            <div
+              className="fixed -translate-x-1/2 z-50 px-2.5 py-1.5 rounded-md text-[11px] font-semibold shadow-lg pointer-events-none flex items-center gap-1.5 max-w-[calc(100vw-16px)] whitespace-nowrap"
+              style={{
+                left: `${clampedX}px`,
+                top: `${topPos}px`,
+                background: activeSettings.glassEffect ? palette.glassTooltipBg : palette.bgSurface,
+                backdropFilter: activeSettings.glassEffect ? 'blur(14px)' : 'none',
+                WebkitBackdropFilter: activeSettings.glassEffect ? 'blur(14px)' : 'none',
+                color: palette.textPrimary,
+                border: `1px solid ${activeSettings.glassEffect ? palette.glassBorder : palette.borderStrong}`,
+              }}
+            >
+              <Info className="w-3.5 h-3.5 shrink-0" style={{ color: palette.accent }} />
+              <span className="truncate">{hoverTooltip.text}</span>
+            </div>
+          );
+        })()}
 
       {toastMsg && (
         <div
           className="fixed bottom-4 right-4 z-50 px-3.5 py-2 rounded-lg text-xs font-medium shadow-lg"
           style={{
-            background: palette.bgSurface,
+            background: activeSettings.glassEffect ? palette.glassTooltipBg : palette.bgSurface,
+            backdropFilter: activeSettings.glassEffect ? 'blur(16px)' : 'none',
+            WebkitBackdropFilter: activeSettings.glassEffect ? 'blur(16px)' : 'none',
             color: palette.textPrimary,
             border: `1px solid ${palette.accent}`,
           }}
@@ -1412,9 +1453,11 @@ export default function App() {
         <div
           className="fixed bottom-14 right-4 z-50 w-80 p-3 rounded-xl shadow-2xl flex flex-col gap-1.5"
           style={{
-            background: palette.bgSurface,
+            background: activeSettings.glassEffect ? palette.glassBase : palette.bgSurface,
+            backdropFilter: activeSettings.glassEffect ? 'blur(18px)' : 'none',
+            WebkitBackdropFilter: activeSettings.glassEffect ? 'blur(18px)' : 'none',
             color: palette.textPrimary,
-            border: `1px solid ${palette.borderStrong}`,
+            border: `1px solid ${activeSettings.glassEffect ? palette.glassBorder : palette.borderStrong}`,
           }}
         >
           <div className="flex items-center gap-2">
@@ -1484,14 +1527,19 @@ export default function App() {
                   onMouseEnter={(e) => {
                     e.currentTarget.style.background = palette.bgHover;
                     e.currentTarget.style.borderColor = palette.borderStrong;
-                    setHoverTooltip('Abrir configuración');
+                    const r = e.currentTarget.getBoundingClientRect();
+                    setHoverTooltip({
+                      text: 'Abrir configuración',
+                      rect: { left: r.left, top: r.top, width: r.width, height: r.height },
+                    });
                   }}
                   onMouseLeave={(e) => {
                     e.currentTarget.style.background = 'transparent';
                     e.currentTarget.style.borderColor = 'transparent';
-                    setHoverTooltip('');
+                    setHoverTooltip((curr) =>
+                      curr?.text === 'Abrir configuración' ? null : curr,
+                    );
                   }}
-                  title="Abrir configuración"
                 >
                   <Settings className="w-4 h-4" />
                 </button>
@@ -1854,7 +1902,7 @@ export default function App() {
 
           {/* 2) ÁREA CENTRAL DE CHAT */}
           <main
-            className="min-w-0 h-full flex flex-col overflow-hidden"
+            className="relative min-w-0 h-full flex flex-col overflow-hidden"
             style={{ background: palette.bgBase }}
           >
             {/* Cabecera del Chat */}
@@ -2966,9 +3014,11 @@ export default function App() {
                   {...tipProps('Ir al mensaje más reciente')}
                   className="absolute bottom-3.5 right-4 w-9.5 h-9.5 rounded-full flex items-center justify-center shadow-lg cursor-pointer transition-all duration-150 hover:scale-110"
                   style={{
-                    background: palette.bgSurface,
+                    background: activeSettings.glassEffect ? palette.glassSurface : palette.bgSurface,
+                    backdropFilter: activeSettings.glassEffect ? 'blur(12px)' : 'none',
+                    WebkitBackdropFilter: activeSettings.glassEffect ? 'blur(12px)' : 'none',
                     color: palette.accent,
-                    border: `1px solid ${palette.borderStrong}`,
+                    border: `1px solid ${activeSettings.glassEffect ? palette.glassBorder : palette.borderStrong}`,
                   }}
                 >
                   <ChevronDown className="w-5 h-5" />
@@ -3074,146 +3124,157 @@ export default function App() {
               }}
             />
 
-            {/* Popover Adjuntos */}
+            {/* Backdrop para cerrar popovers flotantes sin añadir fondo extra */}
+            {(showAttachMenu || showEmojiPicker) && (
+              <div
+                className="fixed inset-0 z-20"
+                onClick={() => {
+                  setShowAttachMenu(false);
+                  setShowEmojiPicker(false);
+                }}
+              />
+            )}
+
+            {/* Popover flotante Adjuntos (solo su propia área, efecto cristal) */}
             {showAttachMenu && (
-              <div className="px-4 pb-1.5">
-                <div
-                  className="w-72 p-1.5 rounded-lg flex flex-col gap-0.5 shadow-lg"
-                  style={{
-                    background: palette.bgSurface,
-                    border: `1px solid ${palette.borderStrong}`,
-                  }}
-                >
-                  <div className="px-2 py-1 text-[11px]" style={{ color: palette.textMuted }}>
-                    {privateTargetId
-                      ? `Destino: Privado · ${privateTargetNick}`
-                      : `Destino: ${activeChannel} (todos los conectados)`}
-                  </div>
-                  <div className="h-[1px] my-0.5" style={{ background: palette.borderSubtle }} />
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowAttachMenu(false);
-                      chatImageInputRef.current?.click();
-                    }}
-                    className="h-8 px-2 rounded flex items-center gap-2 text-xs font-semibold text-left cursor-pointer"
-                    style={{ color: palette.textPrimary }}
-                  >
-                    <ImageIcon className="w-3.5 h-3.5" style={{ color: palette.accent }} />
-                    <span>Enviar imagen al chat...</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowAttachMenu(false);
-                      chatAudioInputRef.current?.click();
-                    }}
-                    className="h-8 px-2 rounded flex items-center gap-2 text-xs text-left cursor-pointer"
-                    style={{ color: palette.textPrimary }}
-                  >
-                    <Volume2 className="w-3.5 h-3.5" style={{ color: palette.accent }} />
-                    <span>Enviar audio / nota (.wav, .mp3)...</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowAttachMenu(false);
-                      simulateSendFile('Reporte_Red_LAN.pdf');
-                    }}
-                    className="h-8 px-2 rounded flex items-center gap-2 text-xs text-left cursor-pointer"
-                    style={{ color: palette.textPrimary }}
-                  >
-                    <FileText className="w-3.5 h-3.5" />
-                    <span>Enviar archivo(s)...</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowAttachMenu(false);
-                      simulateSendFolder('Fondos', 8);
-                    }}
-                    className="h-8 px-2 rounded flex items-center gap-2 text-xs text-left cursor-pointer"
-                    style={{ color: palette.textPrimary }}
-                  >
-                    <Folder className="w-3.5 h-3.5" />
-                    <span>Enviar carpeta...</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowAttachMenu(false);
-                      simulateSendFile('Captura_Pantalla.bmp', '1.8 MB');
-                    }}
-                    className="h-8 px-2 rounded flex items-center gap-2 text-xs text-left cursor-pointer"
-                    style={{ color: palette.textPrimary }}
-                  >
-                    <Camera className="w-3.5 h-3.5" />
-                    <span>Pegar captura (Portapapeles)</span>
-                  </button>
+              <div
+                className="absolute bottom-[68px] left-4 z-30 w-72 p-1.5 rounded-lg flex flex-col gap-0.5 shadow-xl"
+                style={{
+                  background: activeSettings.glassEffect ? palette.glassBase : palette.bgSurface,
+                  backdropFilter: activeSettings.glassEffect ? 'blur(18px)' : 'none',
+                  WebkitBackdropFilter: activeSettings.glassEffect ? 'blur(18px)' : 'none',
+                  border: `1px solid ${activeSettings.glassEffect ? palette.glassBorder : palette.borderStrong}`,
+                }}
+              >
+                <div className="px-2 py-1 text-[11px]" style={{ color: palette.textMuted }}>
+                  {privateTargetId
+                    ? `Destino: Privado · ${privateTargetNick}`
+                    : `Destino: ${activeChannel} (todos los conectados)`}
                 </div>
+                <div className="h-[1px] my-0.5" style={{ background: palette.borderSubtle }} />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowAttachMenu(false);
+                    chatImageInputRef.current?.click();
+                  }}
+                  className="h-8 px-2 rounded flex items-center gap-2 text-xs font-semibold text-left cursor-pointer hover:bg-black/5 dark:hover:bg-white/5"
+                  style={{ color: palette.textPrimary }}
+                >
+                  <ImageIcon className="w-3.5 h-3.5" style={{ color: palette.accent }} />
+                  <span>Enviar imagen al chat...</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowAttachMenu(false);
+                    chatAudioInputRef.current?.click();
+                  }}
+                  className="h-8 px-2 rounded flex items-center gap-2 text-xs text-left cursor-pointer hover:bg-black/5 dark:hover:bg-white/5"
+                  style={{ color: palette.textPrimary }}
+                >
+                  <Volume2 className="w-3.5 h-3.5" style={{ color: palette.accent }} />
+                  <span>Enviar audio / nota (.wav, .mp3)...</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowAttachMenu(false);
+                    simulateSendFile('Reporte_Red_LAN.pdf');
+                  }}
+                  className="h-8 px-2 rounded flex items-center gap-2 text-xs text-left cursor-pointer hover:bg-black/5 dark:hover:bg-white/5"
+                  style={{ color: palette.textPrimary }}
+                >
+                  <FileText className="w-3.5 h-3.5" />
+                  <span>Enviar archivo(s)...</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowAttachMenu(false);
+                    simulateSendFolder('Fondos', 8);
+                  }}
+                  className="h-8 px-2 rounded flex items-center gap-2 text-xs text-left cursor-pointer hover:bg-black/5 dark:hover:bg-white/5"
+                  style={{ color: palette.textPrimary }}
+                >
+                  <Folder className="w-3.5 h-3.5" />
+                  <span>Enviar carpeta...</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowAttachMenu(false);
+                    simulateSendFile('Captura_Pantalla.bmp', '1.8 MB');
+                  }}
+                  className="h-8 px-2 rounded flex items-center gap-2 text-xs text-left cursor-pointer hover:bg-black/5 dark:hover:bg-white/5"
+                  style={{ color: palette.textPrimary }}
+                >
+                  <Camera className="w-3.5 h-3.5" />
+                  <span>Pegar captura (Portapapeles)</span>
+                </button>
               </div>
             )}
 
-            {/* Popover Emojis Categorizado + botón Win+. */}
+            {/* Popover flotante Emojis Categorizado + botón Win+. */}
             {showEmojiPicker && (
-              <div className="px-4 pb-1.5">
-                <div
-                  className="w-[340px] max-w-full p-2 rounded-lg flex flex-col gap-2 shadow-lg"
-                  style={{
-                    background: palette.bgSurface,
-                    border: `1px solid ${palette.borderStrong}`,
-                  }}
-                >
-                  <div className="flex items-center gap-1">
-                    {EMOJI_CATEGORIES.map((cat, idx) => (
-                      <button
-                        key={cat.icon}
-                        type="button"
-                        onClick={() => setEmojiCategory(idx)}
-                        className="w-7.5 h-6.5 rounded flex items-center justify-center text-sm cursor-pointer"
-                        style={{
-                          background: emojiCategory === idx ? palette.bgSelected : 'transparent',
-                        }}
-                      >
-                        {cat.icon}
-                      </button>
-                    ))}
-                    <span className="flex-1" />
+              <div
+                className="absolute bottom-[68px] left-4 z-30 w-[340px] max-w-[calc(100%-32px)] p-2 rounded-lg flex flex-col gap-2 shadow-xl"
+                style={{
+                  background: activeSettings.glassEffect ? palette.glassBase : palette.bgSurface,
+                  backdropFilter: activeSettings.glassEffect ? 'blur(18px)' : 'none',
+                  WebkitBackdropFilter: activeSettings.glassEffect ? 'blur(18px)' : 'none',
+                  border: `1px solid ${activeSettings.glassEffect ? palette.glassBorder : palette.borderStrong}`,
+                }}
+              >
+                <div className="flex items-center gap-1">
+                  {EMOJI_CATEGORIES.map((cat, idx) => (
                     <button
+                      key={cat.icon}
                       type="button"
-                      onClick={() => {
-                        setShowEmojiPicker(false);
-                        composerRef.current?.focus();
-                        showNotice('En Windows nativo abre el panel con Win + . directamente sobre el campo de texto.');
-                      }}
-                      className="h-6.5 px-2 rounded text-[11px] font-semibold cursor-pointer"
+                      onClick={() => setEmojiCategory(idx)}
+                      className="w-7.5 h-6.5 rounded flex items-center justify-center text-sm cursor-pointer"
                       style={{
-                        background: palette.bgControl,
-                        color: palette.accent,
-                        border: `1px solid ${palette.borderSubtle}`,
+                        background: emojiCategory === idx ? palette.bgSelected : 'transparent',
                       }}
                     >
-                      Windows (Win+.)
+                      {cat.icon}
                     </button>
-                  </div>
-                  <div className="h-[1px]" style={{ background: palette.borderSubtle }} />
-                  <div className="grid grid-cols-8 gap-1">
-                    {EMOJI_CATEGORIES[emojiCategory].items.map((em) => (
-                      <button
-                        key={em}
-                        type="button"
-                        onClick={() => {
-                          setDraftText((t) => t + em);
-                          setShowEmojiPicker(false);
-                          composerRef.current?.focus();
-                        }}
-                        className="h-8 rounded flex items-center justify-center text-[17px] cursor-pointer hover:opacity-80"
-                        style={{ background: 'transparent' }}
-                      >
-                        {em}
-                      </button>
-                    ))}
-                  </div>
+                  ))}
+                  <span className="flex-1" />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowEmojiPicker(false);
+                      composerRef.current?.focus();
+                      showNotice('En Windows nativo abre el panel con Win + . directamente sobre el campo de texto.');
+                    }}
+                    className="h-6.5 px-2 rounded text-[11px] font-semibold cursor-pointer"
+                    style={{
+                      background: palette.bgControl,
+                      color: palette.accent,
+                      border: `1px solid ${palette.borderSubtle}`,
+                    }}
+                  >
+                    Windows (Win+.)
+                  </button>
+                </div>
+                <div className="h-[1px]" style={{ background: palette.borderSubtle }} />
+                <div className="grid grid-cols-8 gap-1">
+                  {EMOJI_CATEGORIES[emojiCategory].items.map((em) => (
+                    <button
+                      key={em}
+                      type="button"
+                      onClick={() => {
+                        setDraftText((t) => t + em);
+                        setShowEmojiPicker(false);
+                        composerRef.current?.focus();
+                      }}
+                      className="h-8 rounded flex items-center justify-center text-[17px] cursor-pointer hover:opacity-80"
+                      style={{ background: 'transparent' }}
+                    >
+                      {em}
+                    </button>
+                  ))}
                 </div>
               </div>
             )}
@@ -3990,8 +4051,10 @@ export default function App() {
                 style={{
                   left: `${Math.min(windowSize.width - 236, effectiveShowSidebar ? (windowSize.width < 940 ? 212 : 240) : 16)}px`,
                   top: `${Math.max(56, Math.min(windowSize.height - 220, contextPeer.y - 20))}px`,
-                  background: palette.bgBase,
-                  border: `1px solid ${palette.borderStrong}`,
+                  background: activeSettings.glassEffect ? palette.glassBase : palette.bgBase,
+                  backdropFilter: activeSettings.glassEffect ? 'blur(18px)' : 'none',
+                  WebkitBackdropFilter: activeSettings.glassEffect ? 'blur(18px)' : 'none',
+                  border: `1px solid ${activeSettings.glassEffect ? palette.glassBorder : palette.borderStrong}`,
                 }}
               >
                 <div
@@ -4075,8 +4138,10 @@ export default function App() {
                 style={{
                   left: `${Math.max(12, Math.min(windowSize.width - 236, contextTransfer.x))}px`,
                   top: `${Math.max(50, Math.min(windowSize.height - 190, contextTransfer.y))}px`,
-                  background: palette.bgBase,
-                  border: `1px solid ${palette.borderStrong}`,
+                  background: activeSettings.glassEffect ? palette.glassBase : palette.bgBase,
+                  backdropFilter: activeSettings.glassEffect ? 'blur(18px)' : 'none',
+                  WebkitBackdropFilter: activeSettings.glassEffect ? 'blur(18px)' : 'none',
+                  border: `1px solid ${activeSettings.glassEffect ? palette.glassBorder : palette.borderStrong}`,
                 }}
               >
                 <div
@@ -4159,8 +4224,10 @@ export default function App() {
                 style={{
                   left: `${Math.max(12, Math.min(windowSize.width - 220, contextMessage.x))}px`,
                   top: `${Math.max(50, Math.min(windowSize.height - 230, contextMessage.y))}px`,
-                  background: palette.bgBase,
-                  border: `1px solid ${palette.borderStrong}`,
+                  background: activeSettings.glassEffect ? palette.glassBase : palette.bgBase,
+                  backdropFilter: activeSettings.glassEffect ? 'blur(18px)' : 'none',
+                  WebkitBackdropFilter: activeSettings.glassEffect ? 'blur(18px)' : 'none',
+                  border: `1px solid ${activeSettings.glassEffect ? palette.glassBorder : palette.borderStrong}`,
                 }}
               >
                 <div
@@ -4294,8 +4361,10 @@ export default function App() {
                 onClick={(e) => e.stopPropagation()}
                 className="w-full max-w-sm rounded-xl p-4 flex flex-col gap-3 shadow-2xl"
                 style={{
-                  background: palette.bgBase,
-                  border: `1px solid ${palette.borderStrong}`,
+                  background: activeSettings.glassEffect ? palette.glassBase : palette.bgBase,
+                  backdropFilter: activeSettings.glassEffect ? 'blur(22px)' : 'none',
+                  WebkitBackdropFilter: activeSettings.glassEffect ? 'blur(22px)' : 'none',
+                  border: `1px solid ${activeSettings.glassEffect ? palette.glassBorder : palette.borderStrong}`,
                   maxHeight: '80vh',
                 }}
               >
@@ -5208,6 +5277,12 @@ export default function App() {
                     checked={draftSettings.shortTimestamps}
                     onChange={(v) => setDraftSettings((s) => ({ ...s, shortTimestamps: v }))}
                     label="Formato corto de hora (HH:MM sin segundos)"
+                    palette={palette}
+                  />
+                  <FluentCheckbox
+                    checked={draftSettings.glassEffect}
+                    onChange={(v) => setDraftSettings((s) => ({ ...s, glassEffect: v }))}
+                    label="Transparencia con desenfoque en ventanas flotantes y tooltips (Efecto cristal)"
                     palette={palette}
                   />
                 </>

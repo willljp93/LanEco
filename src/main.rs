@@ -28,7 +28,8 @@ use platform::tray::{TrayAction, TrayController};
 use platform::windows::{
     WinSystemEvent, acquire_profile_mutex, attach_or_alloc_console, cancel_voice_recording,
     copy_text_to_clipboard, enable_drag_drop_by_title, flash_taskbar_by_title, idle_seconds,
-    is_firewall_rule_present, open_external_url, open_local_file, open_native_emoji_picker,
+    is_firewall_rule_present, is_windows_dark_mode, open_external_url, open_local_file,
+    open_native_emoji_picker,
     register_windows_toast_identity, request_firewall_rule_uac, resolve_profile_paths,
     reveal_in_explorer, save_clipboard_image_to_temp, set_windows_startup, shake_window_by_title,
     show_toast_notification, start_system_event_listener, start_voice_recording,
@@ -937,6 +938,7 @@ fn to_settings_data(
         show_avatars_in_chat: cfg.appearance.show_avatars_in_chat,
         message_density: i32::from(cfg.appearance.message_density),
         bubble_radius: i32::from(cfg.appearance.bubble_radius),
+        glass_effect: cfg.appearance.glass_effect,
     }
 }
 
@@ -1533,16 +1535,19 @@ fn run() -> Result<()> {
         config.appearance.show_avatars_in_chat,
         i32::from(config.appearance.message_density),
         i32::from(config.appearance.bubble_radius),
+        config.appearance.glass_effect,
     );
     main_window.set_settings(to_settings_data(
         &config,
         &paths.downloads_dir,
         init_nic_index,
     ));
+    let init_os_dark = is_windows_dark_mode();
+    main_window.invoke_set_os_dark_mode(init_os_dark);
     match config.appearance.theme {
         ThemeMode::Light => main_window.invoke_apply_theme_mode(1),
         ThemeMode::Dark => main_window.invoke_apply_theme_mode(2),
-        ThemeMode::System => {}
+        ThemeMode::System => main_window.invoke_apply_theme_mode(0),
     }
 
     if config.general.check_firewall_on_startup && !is_firewall_rule_present() {
@@ -1867,9 +1872,32 @@ fn run() -> Result<()> {
         let ui_weak_away = main_window.as_weak();
         rt.spawn(async move {
             let mut auto_away_active = false;
-            let mut tick = tokio::time::interval(Duration::from_secs(15));
+            let mut last_os_dark = is_windows_dark_mode();
+            let mut sub_ticks: u32 = 0;
+            let mut tick = tokio::time::interval(Duration::from_secs(4));
             loop {
                 tick.tick().await;
+                sub_ticks = sub_ticks.wrapping_add(1);
+                let cur_os_dark = is_windows_dark_mode();
+                let theme_mode = cfg_away
+                    .lock()
+                    .map(|c| c.appearance.theme)
+                    .unwrap_or(ThemeMode::System);
+                if cur_os_dark != last_os_dark {
+                    last_os_dark = cur_os_dark;
+                    if theme_mode == ThemeMode::System {
+                        let ui_w = ui_weak_away.clone();
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(ui) = ui_w.upgrade() {
+                                ui.invoke_set_os_dark_mode(cur_os_dark);
+                                ui.invoke_apply_theme_mode(0);
+                            }
+                        });
+                    }
+                }
+                if !sub_ticks.is_multiple_of(3) {
+                    continue;
+                }
                 let (minutes, nick, saved_status_msg) = cfg_away
                     .lock()
                     .map(|c| {
@@ -3643,6 +3671,7 @@ fn run() -> Result<()> {
                 cfg.appearance.show_avatars_in_chat = s.show_avatars_in_chat;
                 cfg.appearance.message_density = s.message_density.clamp(0, 2) as u8;
                 cfg.appearance.bubble_radius = s.bubble_radius.clamp(0, 2) as u8;
+                cfg.appearance.glass_effect = s.glass_effect;
 
                 register_windows_toast_identity(&cfg.notifications.toast_app_name);
                 if let Err(err) = set_windows_startup(
@@ -3662,6 +3691,13 @@ fn run() -> Result<()> {
                 let show_av = cfg.appearance.show_avatars_in_chat;
                 let density = i32::from(cfg.appearance.message_density);
                 let radius = i32::from(cfg.appearance.bubble_radius);
+                let glass_on = cfg.appearance.glass_effect;
+                let os_dark_now = is_windows_dark_mode();
+                let theme_idx_save = match cfg.appearance.theme {
+                    ThemeMode::System => 0,
+                    ThemeMode::Light => 1,
+                    ThemeMode::Dark => 2,
+                };
                 let status_now = st_save
                     .lock()
                     .map(|g| *g)
@@ -3684,12 +3720,15 @@ fn run() -> Result<()> {
                     ui.set_settings(saved_settings);
                     ui.set_nickname(new_nick.clone().into());
                     ui.set_chat_font_px(font_px);
+                    ui.invoke_set_os_dark_mode(os_dark_now);
+                    ui.invoke_apply_theme_mode(theme_idx_save);
                     ui.invoke_apply_appearance(
                         accent_idx,
                         s.layout_index,
                         show_av,
                         density,
                         radius,
+                        glass_on,
                     );
                     show_ui_toast(&ui, &ts_save, "Configuración guardada.");
                     status_msg = ui.get_status_message().to_string();

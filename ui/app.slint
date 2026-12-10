@@ -132,18 +132,31 @@ export component MainWindow inherits Window {
     }
 
     property <ColorScheme> os-color-scheme: ColorScheme.light;
+    property <int> current-theme-mode: 0;
 
     init => {
-        root.os-color-scheme = Palette.color-scheme;
+        if (Palette.color-scheme != ColorScheme.unknown) {
+            root.os-color-scheme = Palette.color-scheme;
+            Theme.system-is-dark = Palette.color-scheme == ColorScheme.dark;
+        }
+    }
+
+    public function set-os-dark-mode(dark: bool) {
+        Theme.system-is-dark = dark;
+        root.os-color-scheme = dark ? ColorScheme.dark : ColorScheme.light;
+        if (root.current-theme-mode == 0) {
+            Palette.color-scheme = root.os-color-scheme;
+        }
     }
 
     public function apply-theme-mode(mode-idx: int) {
+        root.current-theme-mode = mode-idx;
         if (mode-idx == 1) {
             Palette.color-scheme = ColorScheme.light;
         } else if (mode-idx == 2) {
             Palette.color-scheme = ColorScheme.dark;
         } else {
-            Palette.color-scheme = root.os-color-scheme;
+            Palette.color-scheme = Theme.system-is-dark ? ColorScheme.dark : ColorScheme.light;
         }
     }
 
@@ -153,12 +166,14 @@ export component MainWindow inherits Window {
         show-avatars: bool,
         density: int,
         radius: int,
+        glass: bool,
     ) {
         Theme.accent-index = accent;
         root.layout-style = layout;
         root.show-avatars-in-chat = show-avatars;
         root.message-density = density;
         root.bubble-radius = radius;
+        Theme.glass-enabled = glass;
     }
 
     property <string> draft-text: "";
@@ -433,11 +448,14 @@ export component MainWindow inherits Window {
             y: Math.max(60px, Math.min(root.height - ctx-col.preferred-height - 16px, 230px));
             width: 224px;
             height: ctx-col.preferred-height;
-            clip: true;
             border-radius: Theme.radius-lg;
-            background: Theme.bg-base;
+            background: Theme.glass-base;
+            backdrop-blur: Theme.blur-md;
             border-width: 1px;
-            border-color: Theme.border-strong;
+            border-color: Theme.glass-border;
+            drop-shadow-color: Theme.glass-shadow;
+            drop-shadow-blur: 20px;
+            drop-shadow-offset-y: 6px;
 
             ctx-col := VerticalLayout {
                 width: 100%;
@@ -622,11 +640,14 @@ export component MainWindow inherits Window {
             y: Math.max(68px, Math.min(root.height - tr-ctx-col.preferred-height - 16px, 210px));
             width: 236px;
             height: tr-ctx-col.preferred-height;
-            clip: true;
             border-radius: Theme.radius-lg;
-            background: Theme.bg-base;
+            background: Theme.glass-base;
+            backdrop-blur: Theme.blur-md;
             border-width: 1px;
-            border-color: Theme.border-strong;
+            border-color: Theme.glass-border;
+            drop-shadow-color: Theme.glass-shadow;
+            drop-shadow-blur: 20px;
+            drop-shadow-offset-y: 6px;
 
             tr-ctx-col := VerticalLayout {
                 width: 100%;
@@ -804,11 +825,14 @@ export component MainWindow inherits Window {
             y: Math.max(60px, (root.height - msg-ctx-col.preferred-height) / 2);
             width: 236px;
             height: msg-ctx-col.preferred-height;
-            clip: true;
             border-radius: Theme.radius-lg;
-            background: Theme.bg-base;
+            background: Theme.glass-base;
+            backdrop-blur: Theme.blur-md;
             border-width: 1px;
-            border-color: Theme.border-strong;
+            border-color: Theme.glass-border;
+            drop-shadow-color: Theme.glass-shadow;
+            drop-shadow-blur: 20px;
+            drop-shadow-offset-y: 6px;
 
             msg-ctx-col := VerticalLayout {
                 width: 100%;
@@ -1031,9 +1055,13 @@ export component MainWindow inherits Window {
             x: (root.width - self.width) / 2;
             y: (root.height - self.height) / 2;
             border-radius: Theme.radius-lg;
-            background: Theme.bg-base;
+            background: Theme.glass-base;
+            backdrop-blur: Theme.blur-lg;
             border-width: 1px;
-            border-color: Theme.border-strong;
+            border-color: Theme.glass-border;
+            drop-shadow-color: Theme.glass-shadow;
+            drop-shadow-blur: 24px;
+            drop-shadow-offset-y: 8px;
 
             TouchArea {} // Absorbe clics dentro del modal
 
@@ -1279,6 +1307,7 @@ export component MainWindow inherits Window {
                                 root.settings.show-avatars-in-chat,
                                 root.settings.message-density,
                                 root.settings.bubble-radius,
+                                root.settings.glass-effect,
                             );
                             root.show-settings = false;
                         }
@@ -2016,6 +2045,7 @@ export component MainWindow inherits Window {
                                 CheckBox { text: "Mostrar avatares junto a los mensajes"; checked <=> root.settings.show-avatars-in-chat; }
                                 CheckBox { text: "Mostrar marcas de tiempo en chat"; checked <=> root.settings.show-timestamps; }
                                 CheckBox { text: "Formato corto de hora (HH:MM sin segundos)"; checked <=> root.settings.short-timestamps; }
+                                CheckBox { text: "Transparencia con desenfoque en ventanas flotantes y tooltips (Efecto cristal)"; checked <=> root.settings.glass-effect; }
                             }
                         }
                     }
@@ -2024,26 +2054,36 @@ export component MainWindow inherits Window {
         }
     }
 
-    // Ventanita flotante de información al pasar el mouse por los iconos (Tooltip HUD)
+    // Tooltip flotante anclado arriba o abajo del botón (sin tapar la interfaz, con efecto cristal)
     if TooltipBar.active-text != "": Rectangle {
-        x: Math.max(12px, (root.width - tip-row.preferred-width) / 2);
-        y: 10px;
-        width: Math.min(root.width - 24px, tip-row.preferred-width);
+        property <bool> prefer-above:
+            TooltipBar.anchor-y > root.height * 0.52 ||
+            (TooltipBar.anchor-y + TooltipBar.anchor-h + 44px) > root.height;
+        width: Math.min(root.width - 16px, tip-row.preferred-width);
         height: 30px;
-        border-radius: 15px;
-        background: Theme.bg-base;
+        x: Math.max(8px, Math.min(root.width - self.width - 8px, TooltipBar.anchor-x + (TooltipBar.anchor-w - self.width) / 2));
+        y: Math.max(8px, Math.min(
+            root.height - self.height - 8px,
+            prefer-above ? (TooltipBar.anchor-y - self.height - 8px) : (TooltipBar.anchor-y + TooltipBar.anchor-h + 8px),
+        ));
+        border-radius: Theme.radius-md;
+        background: Theme.glass-tooltip-bg;
+        backdrop-blur: Theme.blur-sm;
         border-width: 1px;
-        border-color: Theme.accent;
+        border-color: Theme.glass-border;
+        drop-shadow-color: Theme.glass-shadow;
+        drop-shadow-blur: 14px;
+        drop-shadow-offset-y: 3px;
 
         tip-row := HorizontalLayout {
-            padding-left: 12px;
-            padding-right: 12px;
+            padding-left: 11px;
+            padding-right: 11px;
             spacing: 6px;
             VerticalLayout {
                 alignment: center;
                 FluentIcon {
-                    width: 14px;
-                    height: 14px;
+                    width: 13px;
+                    height: 13px;
                     icon-name: "info";
                     icon-color: Theme.accent;
                 }
@@ -2059,16 +2099,20 @@ export component MainWindow inherits Window {
         }
     }
 
-    // Notificación flotante dentro de la app (confirmación de guardado, copia, etc.)
+    // Notificación flotante dentro de la app con efecto cristal
     if root.toast-text != "": Rectangle {
         x: Math.max(12px, root.width - toast-row.preferred-width - 16px);
         y: 58px;
         width: Math.min(root.width - 24px, toast-row.preferred-width);
         height: 34px;
         border-radius: Theme.radius-md;
-        background: Theme.bg-base;
+        background: Theme.glass-tooltip-bg;
+        backdrop-blur: Theme.blur-md;
         border-width: 1px;
         border-color: Theme.status-online;
+        drop-shadow-color: Theme.glass-shadow;
+        drop-shadow-blur: 16px;
+        drop-shadow-offset-y: 4px;
 
         toast-row := HorizontalLayout {
             padding-left: 12px;

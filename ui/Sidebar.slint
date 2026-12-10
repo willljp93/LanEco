@@ -110,7 +110,7 @@ export component Sidebar inherits Rectangle {
                         // Avatar seleccionable + indicador de estado propio
                         VerticalLayout {
                             alignment: center;
-                            Rectangle {
+                            avatar-box := Rectangle {
                                 width: 36px;
                                 height: 36px;
 
@@ -119,9 +119,15 @@ export component Sidebar inherits Rectangle {
                                     clicked => { root.select-avatar-clicked(); }
                                     changed has-hover => {
                                         if (self.has-hover) {
-                                            TooltipBar.active-text = "Cambiar tu foto de perfil";
-                                        } else if (TooltipBar.active-text == "Cambiar tu foto de perfil") {
-                                            TooltipBar.active-text = "";
+                                            TooltipBar.show(
+                                                "Cambiar tu foto de perfil",
+                                                avatar-box.absolute-position.x,
+                                                avatar-box.absolute-position.y,
+                                                avatar-box.width,
+                                                avatar-box.height,
+                                            );
+                                        } else {
+                                            TooltipBar.hide("Cambiar tu foto de perfil");
                                         }
                                     }
                                 }
