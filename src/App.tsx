@@ -506,7 +506,8 @@ export default function App() {
 
   const [messages, setMessages] = useState<ChatMessageItem[]>(INITIAL_MESSAGES);
   const [transfers, setTransfers] = useState<TransferItem[]>(INITIAL_TRANSFERS);
-  const [showDetailsPanel, setShowDetailsPanel] = useState(true);
+  const [userHidDetails, setUserHidDetails] = useState(false);
+  const [detailsForcedOpen, setDetailsForcedOpen] = useState(false);
   const [detailsTab, setDetailsTab] = useState<0 | 1>(0);
 
   const [showFirewallBanner, setShowFirewallBanner] = useState(false);
@@ -597,8 +598,10 @@ export default function App() {
 
   const effectiveShowSidebar =
     windowSize.width < 840 ? sidebarForcedOpen : !userHidSidebar;
-  const sidebarWidth = windowSize.width < 940 ? 236 : 264;
-  const panelWidth = windowSize.width < 960 ? 256 : 304;
+  const effectiveShowDetails =
+    windowSize.width < 960 ? detailsForcedOpen : !userHidDetails;
+  const sidebarWidth = 264;
+  const panelWidth = 304;
   const labelWidth = windowSize.width < 860 ? 160 : 216;
 
   const accentPreset = ACCENT_PRESETS[activeSettings.accentIndex] ?? ACCENT_PRESETS[0];
@@ -1518,7 +1521,7 @@ export default function App() {
           className={`flex-1 min-h-0 overflow-hidden ${isShaking && !reducedMotion ? 'animate-pulse' : ''}`}
           style={{
             display: 'grid',
-            gridTemplateColumns: `${effectiveShowSidebar ? sidebarWidth : 0}px minmax(0, 1fr) ${showDetailsPanel ? panelWidth : 0}px`,
+            gridTemplateColumns: `${effectiveShowSidebar ? sidebarWidth : 0}px minmax(0, 1fr) ${effectiveShowDetails ? panelWidth : 0}px`,
             transition: reducedMotion ? 'none' : 'grid-template-columns 0.18s cubic-bezier(0.2, 0.8, 0.2, 1)',
           }}
         >
@@ -1845,7 +1848,14 @@ export default function App() {
                           onClick={() => {
                             setSelectedPeerId(peer.peerId);
                             setDetailsTab(0);
-                            setShowDetailsPanel(true);
+                            if (windowSize.width < 960) {
+                              setDetailsForcedOpen(true);
+                            } else {
+                              setUserHidDetails(false);
+                            }
+                            if (windowSize.width < 840) {
+                              setSidebarForcedOpen(false);
+                            }
                           }}
                           onDoubleClick={() => {
                             setSelectedPeerId(peer.peerId);
@@ -1961,7 +1971,11 @@ export default function App() {
                 type="button"
                 onClick={() => {
                   if (windowSize.width < 840) {
-                    setSidebarForcedOpen((v) => !v);
+                    setSidebarForcedOpen((v) => {
+                      const next = !v;
+                      if (next) setDetailsForcedOpen(false);
+                      return next;
+                    });
                   } else {
                     setUserHidSidebar((v) => !v);
                   }
@@ -2097,13 +2111,23 @@ export default function App() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => setShowDetailsPanel((v) => !v)}
+                  onClick={() => {
+                    if (windowSize.width < 960) {
+                      setDetailsForcedOpen((v) => {
+                        const next = !v;
+                        if (next && windowSize.width < 840) setSidebarForcedOpen(false);
+                        return next;
+                      });
+                    } else {
+                      setUserHidDetails((v) => !v);
+                    }
+                  }}
                   {...tipProps('Mostrar u ocultar detalles y transferencias')}
                   className="h-8.5 px-2.5 rounded-lg flex items-center justify-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap transition-all duration-150"
                   style={{
-                    background: showDetailsPanel ? palette.bgSelected : 'transparent',
-                    color: showDetailsPanel ? palette.accent : palette.textPrimary,
-                    border: showDetailsPanel ? `1px solid ${palette.borderStrong}` : '1px solid transparent',
+                    background: effectiveShowDetails ? palette.bgSelected : 'transparent',
+                    color: effectiveShowDetails ? palette.accent : palette.textPrimary,
+                    border: effectiveShowDetails ? `1px solid ${palette.borderStrong}` : '1px solid transparent',
                   }}
                 >
                   <PanelRight className="w-4 h-4 shrink-0" />
@@ -3542,7 +3566,7 @@ export default function App() {
           </main>
 
           {/* 3) PANEL DERECHO (DETALLES / TRANSFERENCIAS) */}
-          {showDetailsPanel && (
+          {effectiveShowDetails && (
             <aside
               className="h-full shrink-0 flex flex-col p-3 gap-3 overflow-hidden"
               style={{
@@ -3599,7 +3623,13 @@ export default function App() {
                 </div>
                 <button
                   type="button"
-                  onClick={() => setShowDetailsPanel(false)}
+                  onClick={() => {
+                    if (windowSize.width < 960) {
+                      setDetailsForcedOpen(false);
+                    } else {
+                      setUserHidDetails(true);
+                    }
+                  }}
                   className="w-8.5 h-8.5 rounded-md flex items-center justify-center cursor-pointer shrink-0"
                   style={{ color: palette.textPrimary }}
                 >
@@ -4136,7 +4166,11 @@ export default function App() {
                   onClick={() => {
                     setSelectedPeerId(contextPeer.id);
                     setDetailsTab(0);
-                    setShowDetailsPanel(true);
+                    if (windowSize.width < 960) {
+                      setDetailsForcedOpen(true);
+                    } else {
+                      setUserHidDetails(false);
+                    }
                     setContextPeer(null);
                   }}
                   className="h-8 px-2 rounded flex items-center gap-2 text-xs cursor-pointer hover:opacity-90"

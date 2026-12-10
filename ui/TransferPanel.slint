@@ -28,7 +28,7 @@ export component TransferPanel inherits Rectangle {
     callback reveal-transfer-path(string);
     callback transfer-context-requested(int, string, string, bool, bool);
 
-    in property <length> panel-width: 300px;
+    in property <length> panel-width: 296px;
 
     clip: true;
     background: Theme.bg-sidebar;
@@ -71,6 +71,7 @@ export component TransferPanel inherits Rectangle {
 
             Rectangle {
                 horizontal-stretch: 1;
+                min-width: 0px;
                 height: Theme.ctrl-md + 2px;
                 border-radius: Theme.radius-md;
                 background: Theme.surface-low;
@@ -83,6 +84,7 @@ export component TransferPanel inherits Rectangle {
 
                     Rectangle {
                         horizontal-stretch: 1;
+                        min-width: 0px;
                         border-radius: Theme.radius-sm;
                         background: root.active-tab == 0 ? Theme.surface-high : transparent;
                         border-width: root.active-tab == 0 ? 1px : 0px;
@@ -93,6 +95,7 @@ export component TransferPanel inherits Rectangle {
                             color: root.active-tab == 0 ? Theme.text-primary : Theme.text-secondary;
                             font-size: Theme.type-secondary;
                             font-weight: root.active-tab == 0 ? 600 : 500;
+                            overflow: elide;
                             horizontal-alignment: center;
                             vertical-alignment: center;
                         }
@@ -103,7 +106,7 @@ export component TransferPanel inherits Rectangle {
                     }
 
                     Rectangle {
-                        horizontal-stretch: 1;
+                        horizontal-stretch: 1.35;
                         min-width: 0px;
                         border-radius: Theme.radius-sm;
                         background: root.active-tab == 1 ? Theme.surface-high : transparent;

@@ -1,0 +1,24 @@
+name: Sugerir una mejora (Feature)
+description: Propón una nueva funcionalidad, ajuste de UX/UI o mejora técnica para LanEco.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Qué necesidad o problema resuelve
+      description: Describe el escenario de uso en red LAN/VLAN o en la interfaz Windows.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Solución propuesta
+      description: Explica cómo te gustaría que funcionara la nueva característica.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternativas o referencias adicionales (opcional)
+      description: Otras formas de resolverlo, capturas de referencia o detalles técnicos.

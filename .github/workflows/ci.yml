@@ -55,6 +55,8 @@ jobs:
           Copy-Item "target/release/laneco.exe" "dist/laneco.exe"
           Copy-Item "scripts/PROBAR_DOS_NODOS.bat" "dist/PROBAR_DOS_NODOS.bat"
           Copy-Item "README.md" "dist/README.md"
+          Copy-Item "CHANGELOG.md" "dist/CHANGELOG.md"
+          Copy-Item "LICENSE" "dist/LICENSE"
           New-Item -ItemType File -Force -Path "dist/portable.flag" | Out-Null
 
       - name: Upload test artifact

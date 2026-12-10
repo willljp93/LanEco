@@ -63,6 +63,8 @@ jobs:
           Copy-Item "target/release/laneco.exe" "dist/portable/laneco.exe"
           Copy-Item "scripts/PROBAR_DOS_NODOS.bat" "dist/portable/PROBAR_DOS_NODOS.bat"
           Copy-Item "README.md" "dist/portable/README.md"
+          Copy-Item "CHANGELOG.md" "dist/portable/CHANGELOG.md"
+          Copy-Item "LICENSE" "dist/portable/LICENSE"
           New-Item -ItemType File -Force -Path "dist/portable/portable.flag" | Out-Null
 
           $zipPath = "dist/release/LanEco-$version-win64-portable.zip"

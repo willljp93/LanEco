@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Documentación y comandos
+    url: https://github.com/willljp93/LanEco#readme
+    about: Consulta la guía de uso, comandos de chat y opciones CLI antes de abrir un issue.
+  - name: Reportar vulnerabilidad de seguridad
+    url: https://github.com/willljp93/LanEco/security/advisories/new
+    about: Usa un reporte privado para vulnerabilidades en cifrado, TOFU o transporte QUIC.

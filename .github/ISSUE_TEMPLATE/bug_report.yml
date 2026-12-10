@@ -1,0 +1,47 @@
+name: Reportar un error (Bug)
+description: Reporta un fallo reproducible en LanEco (UI, red P2P, transferencias o Windows).
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Gracias por ayudar a mejorar **LanEco**. Completa los siguientes campos para ayudarnos a reproducir el fallo rápidamente.
+  - type: input
+    id: version
+    attributes:
+      label: Versión o commit de LanEco
+      description: Ejemplo: v0.1.0 o hash del commit de GitHub Actions
+      placeholder: v0.1.0
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Sistema operativo
+      description: Ejemplo: Windows 11 24H2 x64 / Windows 10 22H2
+      placeholder: Windows 11 x64
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: Descripción del problema
+      description: Explica qué ocurrió y qué esperabas que sucediera.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Pasos para reproducir
+      value: |
+        1. Abrir LanEco con...
+        2. Ir a...
+        3. Observar el error...
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs o capturas (opcional)
+      description: Pega líneas relevantes de `laneco-debug.log` o adjunta capturas de pantalla.

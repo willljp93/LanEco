@@ -208,6 +208,40 @@ export component MainWindow inherits Window {
     property <bool> user-hid-sidebar: false;
     property <bool> sidebar-forced-open: false;
     property <bool> effective-show-sidebar: root.width < 840px ? root.sidebar-forced-open : !root.user-hid-sidebar;
+    property <bool> user-hid-details: false;
+    property <bool> details-forced-open: false;
+    property <bool> effective-show-details: root.width < 960px ? root.details-forced-open : !root.user-hid-details;
+
+    changed width => {
+        if (self.width < 960px) {
+            if (!self.details-forced-open && self.show-details-panel) {
+                self.show-details-panel = false;
+            }
+        } else {
+            if (!self.user-hid-details && !self.show-details-panel) {
+                self.show-details-panel = true;
+            }
+        }
+    }
+
+    changed show-details-panel => {
+        if (self.show-details-panel) {
+            if (self.width < 960px) {
+                self.details-forced-open = true;
+                if (self.width < 840px) {
+                    self.sidebar-forced-open = false;
+                }
+            } else {
+                self.user-hid-details = false;
+            }
+        } else {
+            if (self.width < 960px) {
+                self.details-forced-open = false;
+            } else {
+                self.user-hid-details = true;
+            }
+        }
+    }
 
     title: root.window-title-text;
     icon: @image-url("../assets/icon.png");
@@ -218,10 +252,10 @@ export component MainWindow inherits Window {
     min-width: 600px;
     min-height: 480px;
 
-    // Vista Principal (3 columnas Fluent con sidebar auto-ocultable y panel derecho colapsable)
+    // Vista Principal (3 columnas Fluent con ambos paneles laterales auto-ocultables en ventanas estrechas)
     if !root.show-settings: HorizontalLayout {
         if root.effective-show-sidebar: Sidebar {
-            sidebar-width: root.width < 940px ? 226px : 254px;
+            sidebar-width: 254px;
             nickname: root.nickname;
             status-index <=> root.status-index;
             status-message <=> root.status-message;
@@ -253,6 +287,11 @@ export component MainWindow inherits Window {
                 root.selected-peer-id = pid;
                 root.selected-peer-nick = pnick;
                 root.details-tab = 0;
+                if (root.width < 960px) {
+                    root.details-forced-open = true;
+                } else {
+                    root.user-hid-details = false;
+                }
                 root.show-details-panel = true;
                 if (root.width < 840px) {
                     root.sidebar-forced-open = false;
@@ -298,7 +337,7 @@ export component MainWindow inherits Window {
             show-firewall-banner: root.show-firewall-banner;
             show-mass-compose <=> root.show-mass-compose;
             show-channel-join <=> root.show-channel-join;
-            show-details-panel: root.show-details-panel;
+            show-details-panel: root.effective-show-details;
             show-sidebar: root.effective-show-sidebar;
             transfers-count: root.transfers.length;
             reply-to-id <=> root.reply-to-id;
@@ -377,15 +416,21 @@ export component MainWindow inherits Window {
             dismiss-firewall-banner => { root.dismiss-firewall-banner(); }
             dismiss-mass-banner => { root.dismiss-mass-banner(); }
             toggle-details-panel => {
-                root.show-details-panel = !root.show-details-panel;
-                if (root.width < 840px && root.show-details-panel) {
-                    root.sidebar-forced-open = false;
+                if (root.width < 960px) {
+                    root.details-forced-open = !root.details-forced-open;
+                    if (root.details-forced-open && root.width < 840px) {
+                        root.sidebar-forced-open = false;
+                    }
+                } else {
+                    root.user-hid-details = !root.user-hid-details;
                 }
+                root.show-details-panel = root.effective-show-details;
             }
             toggle-sidebar => {
                 if (root.width < 840px) {
                     root.sidebar-forced-open = !root.sidebar-forced-open;
                     if (root.sidebar-forced-open) {
+                        root.details-forced-open = false;
                         root.show-details-panel = false;
                     }
                 } else {
@@ -395,8 +440,8 @@ export component MainWindow inherits Window {
         }
 
         TransferPanel {
-            panel-width: root.width < 960px ? 248px : 296px;
-            is-open: root.show-details-panel;
+            panel-width: 296px;
+            is-open: root.effective-show-details;
             active-tab <=> root.details-tab;
             transfers: root.transfers;
             peers: root.peers;
@@ -407,7 +452,14 @@ export component MainWindow inherits Window {
             quic-port: root.quic-port;
             active-profile: root.active-profile;
 
-            close-requested => { root.show-details-panel = false; }
+            close-requested => {
+                if (root.width < 960px) {
+                    root.details-forced-open = false;
+                } else {
+                    root.user-hid-details = true;
+                }
+                root.show-details-panel = false;
+            }
             toggle-private(pid, pnick) => {
                 if (root.private-target-id == pid) {
                     root.select-chat-tab-clicked(root.active-channel, root.active-channel == "#Main" ? "main" : "channel");
@@ -450,7 +502,7 @@ export component MainWindow inherits Window {
         }
 
         Rectangle {
-            x: Math.max(8px, Math.min(root.width - 236px, root.effective-show-sidebar ? (root.width < 940px ? 212px : 240px) : 16px));
+            x: Math.max(8px, Math.min(root.width - 236px, root.effective-show-sidebar ? 240px : 16px));
             y: Math.max(60px, Math.min(root.height - ctx-col.preferred-height - 16px, 230px));
             width: 224px;
             height: ctx-col.preferred-height;
@@ -552,6 +604,11 @@ export component MainWindow inherits Window {
                         mouse-cursor: pointer;
                         clicked => {
                             root.details-tab = 0;
+                            if (root.width < 960px) {
+                                root.details-forced-open = true;
+                            } else {
+                                root.user-hid-details = false;
+                            }
                             root.show-details-panel = true;
                             root.context-peer-id = "";
                         }

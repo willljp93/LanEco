@@ -5,6 +5,11 @@ edition = "2024"
 rust-version = "1.96"
 authors = ["LanEco Contributors"]
 description = "Cliente de mensajería y transferencia de archivos P2P para LAN/VLAN en Windows"
+license = "MIT"
+readme = "README.md"
+repository = "https://github.com/willljp93/LanEco"
+keywords = ["p2p", "lan", "chat", "quic", "slint"]
+categories = ["network-programming", "gui"]
 build = "build.rs"
 
 [dependencies]
