@@ -650,7 +650,7 @@ impl HistoryStore {
         let Some(ref mutex) = self.conn else {
             return Ok(());
         };
-        let opts_json = serde_json::to_string(options)?;
+        let opts_json = encode_string_list_json(options);
         let guard = mutex
             .lock()
             .map_err(|_| anyhow::anyhow!("Mutex de SQLite envenenado"))?;
@@ -768,7 +768,7 @@ impl HistoryStore {
             return Ok(None);
         };
 
-        let raw_opts: Vec<String> = serde_json::from_str(&options_json).unwrap_or_default();
+        let raw_opts = decode_string_list_json(&options_json);
         let mut options: Vec<PollOptionRecord> = raw_opts
             .into_iter()
             .map(|text| PollOptionRecord {
@@ -886,6 +886,94 @@ impl HistoryStore {
     }
 }
 
+fn encode_string_list_json(items: &[String]) -> String {
+    let mut out = String::from("[");
+    for (idx, item) in items.iter().enumerate() {
+        if idx > 0 {
+            out.push(',');
+        }
+        out.push('"');
+        for ch in item.chars() {
+            match ch {
+                '"' => out.push_str("\\\""),
+                '\\' => out.push_str("\\\\"),
+                '\n' => out.push_str("\\n"),
+                '\r' => out.push_str("\\r"),
+                '\t' => out.push_str("\\t"),
+                c if c.is_control() => {
+                    let code = c as u32;
+                    let _ = std::fmt::Write::write_fmt(&mut out, format_args!("\\u{code:04x}"));
+                }
+                c => out.push(c),
+            }
+        }
+        out.push('"');
+    }
+    out.push(']');
+    out
+}
+
+fn decode_string_list_json(raw: &str) -> Vec<String> {
+    let trimmed = raw.trim();
+    if !trimmed.starts_with('[') || !trimmed.ends_with(']') {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut chars = trimmed[1..trimmed.len() - 1].chars().peekable();
+    while let Some(&c) = chars.peek() {
+        if c.is_whitespace() || c == ',' {
+            chars.next();
+            continue;
+        }
+        if c != '"' {
+            return Vec::new();
+        }
+        chars.next();
+        let mut item = String::new();
+        let mut closed = false;
+        while let Some(ch) = chars.next() {
+            match ch {
+                '"' => {
+                    closed = true;
+                    break;
+                }
+                '\\' => match chars.next() {
+                    Some('"') => item.push('"'),
+                    Some('\\') => item.push('\\'),
+                    Some('/') => item.push('/'),
+                    Some('n') => item.push('\n'),
+                    Some('r') => item.push('\r'),
+                    Some('t') => item.push('\t'),
+                    Some('b') => item.push('\u{0008}'),
+                    Some('f') => item.push('\u{000c}'),
+                    Some('u') => {
+                        let mut hex = String::with_capacity(4);
+                        for _ in 0..4 {
+                            if let Some(h) = chars.next() {
+                                hex.push(h);
+                            }
+                        }
+                        if hex.len() == 4
+                            && let Ok(code) = u32::from_str_radix(&hex, 16)
+                            && let Some(decoded) = char::from_u32(code)
+                        {
+                            item.push(decoded);
+                        }
+                    }
+                    Some(other) => item.push(other),
+                    None => return Vec::new(),
+                },
+                other => item.push(other),
+            }
+        }
+        if !closed {
+            return Vec::new();
+        }
+        out.push(item);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -997,5 +1085,8 @@ mod tests {
         assert_eq!(poll.total_votes, 1);
         assert_eq!(poll.options[1].votes, 1);
         assert!(poll.options[1].voted_by_self);
+
+        let sample = vec!["Opción \"A\" \\ B".to_string(), "Línea 1\nLínea 2".to_string()];
+        assert_eq!(decode_string_list_json(&encode_string_list_json(&sample)), sample);
     }
 }

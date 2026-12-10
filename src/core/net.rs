@@ -989,7 +989,9 @@ impl P2pEngine {
                                     let guard = state.peers.read().await;
                                     guard
                                         .values()
-                                        .filter(|p| matches!(p.info.trust, TofuDecision::Trusted))
+                                        .filter(|p| {
+                                            matches!(p.info.trust, TofuDecision::VerifiedPinned)
+                                        })
                                         .map(|p| p.outbound_tx.clone())
                                         .collect()
                                 };
@@ -2339,7 +2341,7 @@ async fn run_peer_session(
                                     .await;
                             }
                             WirePayload::DropzoneClipboard { text } => {
-                                let is_trusted = matches!(peer_trust, TofuDecision::Trusted);
+                                let is_trusted = matches!(peer_trust, TofuDecision::VerifiedPinned);
                                 if is_trusted && text.len() <= 64 * 1024 {
                                     state
                                         .emit(NetEvent::DropzoneClipboardReceived {

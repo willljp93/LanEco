@@ -227,7 +227,7 @@ export component MainWindow inherits Window {
     }
 
     property <string> draft-text: "";
-    property <string> selected-peer-id: "";
+    in-out property <string> selected-peer-id: "";
     property <string> selected-peer-nick: "";
     property <string> context-peer-id: "";
     property <string> context-peer-nick: "";
