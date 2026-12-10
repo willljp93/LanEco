@@ -216,7 +216,10 @@ pub fn parse_chat_input(raw: &str) -> ParsedInput {
             }
         }
         "/dnd" => {
-            let mins = rest.split_whitespace().next().and_then(|s| s.parse::<u32>().ok());
+            let mins = rest
+                .split_whitespace()
+                .next()
+                .and_then(|s| s.parse::<u32>().ok());
             ParsedInput::Command(IrcCommand::Dnd { minutes: mins })
         }
         "/call" => ParsedInput::Command(IrcCommand::Call),

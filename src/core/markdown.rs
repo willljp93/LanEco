@@ -101,7 +101,8 @@ mod tests {
 
     #[test]
     fn extracts_code_block_and_prose() {
-        let raw = "Revisa **esta función**:\n```rust\nfn hola() { println!(\"LanEco\"); }\n```\nListo.";
+        let raw =
+            "Revisa **esta función**:\n```rust\nfn hola() { println!(\"LanEco\"); }\n```\nListo.";
         let parsed = parse_markdown_message(raw);
         assert!(parsed.has_code_block);
         assert_eq!(parsed.code_lang, "rust");
@@ -114,6 +115,9 @@ mod tests {
         let raw = "> Nota importante\n- Punto uno\n- Punto dos";
         let parsed = parse_markdown_message(raw);
         assert!(!parsed.has_code_block);
-        assert_eq!(parsed.prose_text, "│ Nota importante\n• Punto uno\n• Punto dos");
+        assert_eq!(
+            parsed.prose_text,
+            "│ Nota importante\n• Punto uno\n• Punto dos"
+        );
     }
 }

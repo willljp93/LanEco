@@ -345,10 +345,8 @@ impl HistoryStore {
                  ORDER BY id DESC
                  LIMIT ?4",
             )?;
-            let rows = stmt.query_map(
-                params![stype, sname, pattern, limit as i64],
-                Self::map_row,
-            )?;
+            let rows =
+                stmt.query_map(params![stype, sname, pattern, limit as i64], Self::map_row)?;
             for item in rows {
                 result.push(item?);
             }
@@ -401,16 +399,17 @@ impl HistoryStore {
         guard.execute(
             "UPDATE messages SET is_pinned = ?1
              WHERE scope_type = ?2 AND scope_name = ?3 AND wire_msg_id = ?4",
-            params![i32::from(pinned), scope_type, scope_name, wire_msg_id as i64],
+            params![
+                i32::from(pinned),
+                scope_type,
+                scope_name,
+                wire_msg_id as i64
+            ],
         )?;
         Ok(())
     }
 
-    pub fn load_pinned(
-        &self,
-        scope_type: &str,
-        scope_name: &str,
-    ) -> Result<Vec<StoredMessage>> {
+    pub fn load_pinned(&self, scope_type: &str, scope_name: &str) -> Result<Vec<StoredMessage>> {
         let Some(ref mutex) = self.conn else {
             return Ok(Vec::new());
         };
@@ -434,11 +433,7 @@ impl HistoryStore {
         Ok(result)
     }
 
-    pub fn set_delivery_status_by_wire(
-        &self,
-        wire_msg_id: u64,
-        status: u8,
-    ) -> Result<()> {
+    pub fn set_delivery_status_by_wire(&self, wire_msg_id: u64, status: u8) -> Result<()> {
         let Some(ref mutex) = self.conn else {
             return Ok(());
         };
@@ -730,11 +725,7 @@ impl HistoryStore {
         Ok(())
     }
 
-    pub fn load_poll(
-        &self,
-        poll_id: &str,
-        self_peer_id: &str,
-    ) -> Result<Option<PollRecord>> {
+    pub fn load_poll(&self, poll_id: &str, self_peer_id: &str) -> Result<Option<PollRecord>> {
         let Some(ref mutex) = self.conn else {
             return Ok(None);
         };
@@ -787,9 +778,8 @@ impl HistoryStore {
             })
             .collect();
 
-        let mut stmt = guard.prepare(
-            "SELECT option_index, voter_peer_id FROM poll_votes WHERE poll_id = ?1",
-        )?;
+        let mut stmt = guard
+            .prepare("SELECT option_index, voter_peer_id FROM poll_votes WHERE poll_id = ?1")?;
         let votes = stmt.query_map(params![&pid], |row| {
             Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
         })?;
@@ -953,7 +943,9 @@ mod tests {
             })
             .expect("insert");
 
-        let hits = store.search_messages("arquitectura", None, 10).expect("search");
+        let hits = store
+            .search_messages("arquitectura", None, 10)
+            .expect("search");
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].id, id);
 
@@ -961,7 +953,11 @@ mod tests {
         let pinned = store.load_pinned("channel", "#Main").expect("pinned");
         assert_eq!(pinned.len(), 1);
 
-        assert!(store.toggle_reaction("channel", "#Main", 501, "peer1", "👍").expect("react"));
+        assert!(
+            store
+                .toggle_reaction("channel", "#Main", 501, "peer1", "👍")
+                .expect("react")
+        );
         let map = store
             .load_reactions_for_scope("channel", "#Main", "peer1")
             .expect("load react");
@@ -970,9 +966,15 @@ mod tests {
         store
             .enqueue_outbox("peer2", 501, "Hola offline", None, 1000)
             .expect("enqueue");
-        assert_eq!(store.load_outbox_for_peer("peer2").expect("outbox").len(), 1);
+        assert_eq!(
+            store.load_outbox_for_peer("peer2").expect("outbox").len(),
+            1
+        );
         store.remove_outbox_by_wire(501).expect("remove");
-        assert_eq!(store.load_outbox_for_peer("peer2").expect("outbox").len(), 0);
+        assert_eq!(
+            store.load_outbox_for_peer("peer2").expect("outbox").len(),
+            0
+        );
 
         store
             .create_poll(
@@ -988,7 +990,10 @@ mod tests {
             )
             .expect("poll");
         store.cast_poll_vote("poll_1", "peer1", 1).expect("vote");
-        let poll = store.load_poll("poll_1", "peer1").expect("load poll").unwrap();
+        let poll = store
+            .load_poll("poll_1", "peer1")
+            .expect("load poll")
+            .unwrap();
         assert_eq!(poll.total_votes, 1);
         assert_eq!(poll.options[1].votes, 1);
         assert!(poll.options[1].voted_by_self);

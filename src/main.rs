@@ -1897,7 +1897,8 @@ fn run() -> Result<()> {
                     apply_reactions_to_item(&mut item, rlist);
                 }
                 if item.has_poll
-                    && let Ok(Some(poll)) = history.load_poll(item.poll_id.as_str(), &local_short_init)
+                    && let Ok(Some(poll)) =
+                        history.load_poll(item.poll_id.as_str(), &local_short_init)
                 {
                     apply_poll_to_item(&mut item, &poll);
                 }
