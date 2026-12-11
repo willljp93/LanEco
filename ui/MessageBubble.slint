@@ -157,7 +157,6 @@ export component MessageBubble inherits VerticalLayout {
 
         Rectangle {
             width: Math.min(Math.max(120px, root.row-width - root.h-pad * 2), Math.max(120px, sys-probe.preferred-width + (root.msg.link-url != "" ? 96px : 32px)));
-            min-width: 0px;
             clip: true;
             border-radius: Theme.radius-md;
             background: root.highlighted-active ? Theme.warning-bg :
@@ -171,7 +170,6 @@ export component MessageBubble inherits VerticalLayout {
 
             HorizontalLayout {
                 width: 100%;
-                min-width: 0px;
                 padding-left: Theme.space-3;
                 padding-right: Theme.space-3;
                 padding-top: 7px;
@@ -582,8 +580,9 @@ export component MessageBubble inherits VerticalLayout {
         height: row-layout.preferred-height;
 
         row-layout := HorizontalLayout {
-            width: 100%;
-            min-width: 0px;
+            x: 0px;
+            y: 0px;
+            width: parent.width;
             padding-top: root.pad-v;
             padding-bottom: root.pad-v;
             padding-left: root.h-pad;
@@ -901,7 +900,6 @@ export component MessageBubble inherits VerticalLayout {
                     // Reproductor de Nota de Voz / Audio en chat
                     if root.msg.has-audio: Rectangle {
                         width: Math.min(286px, root.inner-card-w);
-                        min-width: 0px;
                         border-radius: Theme.radius-md;
                         background: root.is-wa ? Theme.wa-quote-bg :
                             root.is-tg ? Theme.tg-quote-bg : Theme.surface-low;
@@ -943,20 +941,27 @@ export component MessageBubble inherits VerticalLayout {
                                 spacing: Theme.space-1;
                                 alignment: center;
 
-                                HorizontalLayout {
-                                    spacing: 3px;
+                                Rectangle {
                                     height: 16px;
-                                    alignment: start;
                                     clip: true;
-                                    for bh in [6px, 12px, 9px, 15px, 11px, 7px, 14px, 10px, 16px, 8px, 13px, 9px, 12px, 6px]: VerticalLayout {
-                                        alignment: center;
-                                        Rectangle {
-                                            width: 3px;
-                                            height: bh;
-                                            border-radius: 1.5px;
-                                            background: root.msg.audio-playing
-                                                ? (root.is-wa ? Theme.wa-accent : root.is-tg ? Theme.tg-accent : Theme.accent-ink)
-                                                : root.msg-muted-color;
+
+                                    HorizontalLayout {
+                                        x: 0px;
+                                        y: 0px;
+                                        width: parent.width;
+                                        height: 16px;
+                                        spacing: 3px;
+                                        alignment: start;
+                                        for bh in [6px, 12px, 9px, 15px, 11px, 7px, 14px, 10px, 16px, 8px, 13px, 9px, 12px, 6px]: VerticalLayout {
+                                            alignment: center;
+                                            Rectangle {
+                                                width: 3px;
+                                                height: bh;
+                                                border-radius: 1.5px;
+                                                background: root.msg.audio-playing
+                                                    ? (root.is-wa ? Theme.wa-accent : root.is-tg ? Theme.tg-accent : Theme.accent-ink)
+                                                    : root.msg-muted-color;
+                                            }
                                         }
                                     }
                                 }
@@ -1023,7 +1028,6 @@ export component MessageBubble inherits VerticalLayout {
                     // Tarjeta de Carpeta o Archivo
                     if root.msg.has-folder || root.msg.has-file: Rectangle {
                         width: Math.min(310px, root.inner-card-w);
-                        min-width: 0px;
                         border-radius: Theme.radius-md;
                         background: root.is-wa ? Theme.wa-quote-bg :
                             root.is-tg ? Theme.tg-quote-bg : Theme.surface-low;
@@ -1177,7 +1181,6 @@ export component MessageBubble inherits VerticalLayout {
                     // Bloque de código Markdown con botón copiar
                     if root.msg.has-code-block: Rectangle {
                         width: Math.min(480px, root.inner-card-w);
-                        min-width: 0px;
                         border-radius: Theme.radius-md;
                         background: Theme.code-bg;
                         border-width: 1px;
@@ -1255,7 +1258,6 @@ export component MessageBubble inherits VerticalLayout {
                     // Tarjeta interactiva de Encuesta
                     if root.msg.has-poll: Rectangle {
                         width: Math.min(340px, root.inner-card-w);
-                        min-width: 0px;
                         border-radius: Theme.radius-md;
                         background: root.is-wa ? Theme.wa-quote-bg :
                             root.is-tg ? Theme.tg-quote-bg : Theme.surface-low;

@@ -178,7 +178,9 @@ export component ChatView inherits Rectangle {
             min-width: 0px;
 
             header-col := VerticalLayout {
-                min-width: 0px;
+                x: 0px;
+                y: 0px;
+                width: parent.width;
 
                 HorizontalLayout {
                     min-height: root.compact-header ? 50px : 56px;
