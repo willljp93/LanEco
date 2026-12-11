@@ -19,8 +19,10 @@ export struct ChatMessageItem {
     sender: string,
     timestamp: string,
     text: string,
+    display-text: string,
     reply-sender: string,
     reply-text: string,
+    display-reply-text: string,
     link-url: string,
     image: image,
     has-image: bool,
@@ -36,10 +38,13 @@ export struct ChatMessageItem {
     is-own: bool,
     is-edited: bool,
     is-pinned: bool,
+    is-search-match: bool,
+    is-search-active: bool,
     delivery-status: int, // 0=QueuedOffline, 1=Sent, 2=DeliveredAck
     has-code-block: bool,
     code-lang: string,
     code-body: string,
+    display-code-body: string,
     react-0-emoji: string,
     react-0-count: int,
     react-0-mine: bool,
@@ -171,6 +176,8 @@ export struct SettingsData {
     message-density: int,
     bubble-radius: int,
     glass-effect: bool,
+    chat-bg-preset: int,
+    chat-bg-custom: string,
     ptt-hotkey: string,
     dnd-schedule-enabled: bool,
     dnd-start-hour: string,
@@ -209,6 +216,8 @@ export global Theme {
     in-out property <bool> system-is-dark: false;
     in-out property <bool> glass-enabled: true;
     in-out property <bool> reduced-motion: false;
+    in-out property <int> chat-bg-preset: 0; // 0=Auto, 1..4=Sólidos, 5..9=Degradados, 10=Personalizado
+    in-out property <color> chat-bg-custom-color: #1E293B;
 
     out property <bool> is-dark:
         Palette.color-scheme == ColorScheme.dark ||
@@ -269,28 +278,28 @@ export global Theme {
     out property <color> own-bubble-bg: root.accent-ink.transparentize(root.is-dark ? 0.83 : 0.88);
     out property <color> own-bubble-border: root.accent-ink.transparentize(root.is-dark ? 0.54 : 0.62);
 
-    // Materiales Acrylic / Mica para capas flotantes y popovers
+    // Materiales Acrylic / Mica calibrados para desenfoque real estilo Windows 11
     out property <color> glass-base: root.glass-enabled
-        ? (root.is-dark ? #1E2026.transparentize(0.20) : #FFFFFF.transparentize(0.16))
+        ? (root.is-dark ? #161821.transparentize(0.34) : #FFFFFF.transparentize(0.24))
         : (root.is-dark ? #22242A : #FFFFFF);
     out property <color> glass-surface: root.glass-enabled
-        ? (root.is-dark ? #262932.transparentize(0.22) : #F9FAFB.transparentize(0.16))
+        ? (root.is-dark ? #1D202A.transparentize(0.42) : #FFFFFF.transparentize(0.30))
         : (root.is-dark ? #2A2C34 : #FFFFFF);
     out property <color> glass-tooltip-bg: root.glass-enabled
-        ? (root.is-dark ? #181A20.transparentize(0.14) : #FFFFFF.transparentize(0.10))
+        ? (root.is-dark ? #14161E.transparentize(0.24) : #FFFFFF.transparentize(0.18))
         : (root.is-dark ? #1E2026 : #FFFFFF);
     out property <color> glass-border: root.glass-enabled
-        ? (root.is-dark ? #FFFFFF.transparentize(0.84) : #000000.transparentize(0.86))
+        ? (root.is-dark ? #FFFFFF.transparentize(0.78) : #000000.transparentize(0.84))
         : (root.is-dark ? #3E414C : #D4D7DF);
     out property <color> glass-shadow: root.is-dark
         ? #000000.transparentize(0.42)
         : #000000.transparentize(0.84);
-    out property <color> modal-scrim: root.is-dark ? #000000.transparentize(0.52) : #000000.transparentize(0.72);
+    out property <color> modal-scrim: root.is-dark ? #000000.transparentize(0.64) : #000000.transparentize(0.80);
     out property <color> menu-scrim: root.is-dark ? #000000.transparentize(0.86) : #000000.transparentize(0.92);
     out property <color> avatar-scrim: #000000.transparentize(0.45);
-    out property <length> blur-sm: root.glass-enabled ? 14px : 0px;
-    out property <length> blur-md: root.glass-enabled ? 20px : 0px;
-    out property <length> blur-lg: root.glass-enabled ? 28px : 0px;
+    out property <length> blur-sm: root.glass-enabled ? 16px : 0px;
+    out property <length> blur-md: root.glass-enabled ? 24px : 0px;
+    out property <length> blur-lg: root.glass-enabled ? 32px : 0px;
 
     // Estados de presencia y semánticos (Info / Éxito / Advertencia / Error)
     out property <color> status-online: #22C55E;
@@ -429,6 +438,7 @@ export component FluentIcon inherits Path {
         root.icon-name == "pause" ? "M6 19h4V5H6v14zm8-14v14h4V5h-4z" :
         root.icon-name == "stop" ? "M6 6h12v12H6z" :
         root.icon-name == "chevron-down" ? "M7.41 8.59L12 13.17l4.59-4.58L18 10l-6 6-6-6 1.41-1.41z" :
+        root.icon-name == "chevron-up" ? "M7.41 15.41L12 10.83l4.59 4.58L18 14l-6-6-6 6z" :
         root.icon-name == "folder-open" ? "M20 6h-8l-2-2H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2zm0 12H4V8h16v10z" :
         root.icon-name == "check-double" ? "M18 7l-1.41-1.41-6.34 6.34 1.41 1.41L18 7zm4.24-1.41L11.66 16.17 7.48 12l-1.41 1.41L11.66 19l12-12-1.42-1.41zM.41 13.41L6 19l1.41-1.41L1.83 12 .41 13.41z" :
         root.icon-name == "audio" ? "M12 3v10.55c-.59-.34-1.27-.55-2-.55-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4V7h4V3h-6z" :

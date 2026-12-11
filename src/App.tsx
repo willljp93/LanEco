@@ -8,6 +8,7 @@ import {
   Check,
   CheckCheck,
   ChevronDown,
+  ChevronUp,
   Clipboard,
   Clock,
   Code2,
@@ -211,7 +212,58 @@ interface SettingsState {
   messageDensity: number; // 0 = Normal, 1 = Compacta, 2 = Amplia
   bubbleRadius: number; // 0 = Recto, 1 = Medio, 2 = Redondeado
   glassEffect: boolean;
+  chatBgPreset: number; // 0=Auto, 1..4=Sólidos, 5..9=Degradados, 10=Personalizado
+  chatBgCustom: string;
 }
+
+const CHAT_BG_PRESETS: Array<{
+  id: number;
+  label: string;
+  kind: 'solid' | 'gradient';
+  dark: string;
+  light: string;
+}> = [
+  { id: 0, label: 'Auto', kind: 'solid', dark: '#18191D', light: '#F3F4F6' },
+  { id: 1, label: 'Grafito', kind: 'solid', dark: '#18191D', light: '#F3F4F6' },
+  { id: 2, label: 'Pizarra', kind: 'solid', dark: '#0F1117', light: '#E2E8F0' },
+  { id: 3, label: 'Azul Noche', kind: 'solid', dark: '#0F172A', light: '#EFF6FF' },
+  { id: 4, label: 'Bosque', kind: 'solid', dark: '#0D1F1A', light: '#F5F2EB' },
+  {
+    id: 5,
+    label: 'Aurora',
+    kind: 'gradient',
+    dark: 'linear-gradient(135deg, #0F172A 0%, #1E1B4B 50%, #0F292E 100%)',
+    light: 'linear-gradient(135deg, #E0F2FE 0%, #EDE9FE 52%, #DCFCE7 100%)',
+  },
+  {
+    id: 6,
+    label: 'Océano',
+    kind: 'gradient',
+    dark: 'linear-gradient(145deg, #091526 0%, #0F2B46 55%, #113C57 100%)',
+    light: 'linear-gradient(145deg, #DBEAFE 0%, #E0F2FE 55%, #CCFBF1 100%)',
+  },
+  {
+    id: 7,
+    label: 'Atardecer',
+    kind: 'gradient',
+    dark: 'linear-gradient(140deg, #1E1320 0%, #2D192B 52%, #2B1F1B 100%)',
+    light: 'linear-gradient(140deg, #FCE7F3 0%, #FFEDD5 55%, #FEF3C7 100%)',
+  },
+  {
+    id: 8,
+    label: 'Esmeralda',
+    kind: 'gradient',
+    dark: 'linear-gradient(140deg, #081C15 0%, #0F2922 52%, #132A2E 100%)',
+    light: 'linear-gradient(140deg, #D1FAE5 0%, #ECFDF5 55%, #E0F2FE 100%)',
+  },
+  {
+    id: 9,
+    label: 'Medianoche',
+    kind: 'gradient',
+    dark: 'linear-gradient(145deg, #140E26 0%, #241744 52%, #18233C 100%)',
+    light: 'linear-gradient(145deg, #EDE9FE 0%, #E0E7FF 55%, #F3E8FF 100%)',
+  },
+];
 
 function makeAvatarDataUri(initials: string, bg: string): string {
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="64" height="64" rx="32" fill="${bg}"/><text x="50%" y="54%" dominant-baseline="middle" text-anchor="middle" fill="#FFFFFF" font-family="Segoe UI, sans-serif" font-size="26" font-weight="700">${initials}</text></svg>`;
@@ -573,6 +625,8 @@ export default function App() {
       messageDensity: 0,
       bubbleRadius: 1,
       glassEffect: true,
+      chatBgPreset: 0,
+      chatBgCustom: '#1E293B',
     };
   });
 
@@ -621,6 +675,8 @@ export default function App() {
   const [globalSearchQuery, setGlobalSearchQuery] = useState('');
   const [showInChatSearch, setShowInChatSearch] = useState(false);
   const [inChatSearchQuery, setInChatSearchQuery] = useState('');
+  const [inChatMatchPos, setInChatMatchPos] = useState(0);
+  const [activeSearchMsgId, setActiveSearchMsgId] = useState<number | null>(null);
   const [showPollComposer, setShowPollComposer] = useState(false);
   const [pollQuestionDraft, setPollQuestionDraft] = useState('');
   const [pollOpt1Draft, setPollOpt1Draft] = useState('');
@@ -692,6 +748,7 @@ export default function App() {
 
   const chatScrollRef = useRef<HTMLDivElement>(null);
   const chatBottomRef = useRef<HTMLDivElement>(null);
+  const msgElementRefs = useRef<Record<number, HTMLDivElement | null>>({});
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const statusInputRef = useRef<HTMLInputElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -833,27 +890,49 @@ export default function App() {
   );
 
   const visibleMessages = useMemo(() => {
-    const scoped = privateTargetId
+    return privateTargetId
       ? messages.filter((m) => m.privatePeerId === privateTargetId)
       : messages.filter((m) => !m.privatePeerId && m.channel === activeChannel);
+  }, [messages, activeChannel, privateTargetId]);
+
+  const inChatMatchingIds = useMemo(() => {
     const q = inChatSearchQuery.trim().toLowerCase();
-    if (!q) return scoped;
-    return scoped.filter(
-      (m) =>
-        m.text.toLowerCase().includes(q) ||
-        m.sender.toLowerCase().includes(q) ||
-        (m.fileTitle || '').toLowerCase().includes(q) ||
-        (m.folderTitle || '').toLowerCase().includes(q) ||
-        (m.poll?.question || '').toLowerCase().includes(q),
-    );
-  }, [messages, activeChannel, privateTargetId, inChatSearchQuery]);
+    if (!q) return [] as number[];
+    return visibleMessages
+      .filter(
+        (m) =>
+          m.text.toLowerCase().includes(q) ||
+          m.sender.toLowerCase().includes(q) ||
+          (m.fileTitle || '').toLowerCase().includes(q) ||
+          (m.folderTitle || '').toLowerCase().includes(q) ||
+          (m.poll?.question || '').toLowerCase().includes(q),
+      )
+      .map((m) => m.msgId);
+  }, [visibleMessages, inChatSearchQuery]);
+
+  const chatCanvasBg = useMemo(() => {
+    const p = activeSettings.chatBgPreset;
+    if (p === 10) {
+      return /^#[0-9A-Fa-f]{6}$/.test(activeSettings.chatBgCustom.trim())
+        ? activeSettings.chatBgCustom.trim()
+        : isDark
+          ? '#1E293B'
+          : '#E2E8F0';
+    }
+    if (p > 0) {
+      const preset = CHAT_BG_PRESETS.find((x) => x.id === p);
+      if (preset) return isDark ? preset.dark : preset.light;
+    }
+    if (layoutStyle === 4) return palette.waChatBg;
+    if (layoutStyle === 5) return palette.tgChatBg;
+    return palette.bgBase;
+  }, [activeSettings.chatBgPreset, activeSettings.chatBgCustom, isDark, layoutStyle, palette]);
+
+  const hasCustomChatBg = activeSettings.chatBgPreset !== 0;
 
   const pinnedInScope = useMemo(() => {
-    const scoped = privateTargetId
-      ? messages.filter((m) => m.privatePeerId === privateTargetId)
-      : messages.filter((m) => !m.privatePeerId && m.channel === activeChannel);
-    return scoped.filter((m) => m.isPinned);
-  }, [messages, activeChannel, privateTargetId]);
+    return visibleMessages.filter((m) => m.isPinned);
+  }, [visibleMessages]);
 
   const queuedOutboxCount = useMemo(
     () => messages.filter((m) => m.isOwn && m.deliveryStatus === 0).length,
@@ -897,10 +976,48 @@ export default function App() {
     [peers, selectedPeerId],
   );
 
+  const jumpToMessageId = (targetId: number) => {
+    setActiveSearchMsgId(targetId);
+    const attemptScroll = () => {
+      const node = msgElementRefs.current[targetId];
+      if (node) {
+        node.scrollIntoView({
+          behavior: reducedMotion ? 'auto' : 'smooth',
+          block: 'center',
+        });
+      }
+    };
+    window.requestAnimationFrame(attemptScroll);
+    window.setTimeout(attemptScroll, 80);
+  };
+
   useEffect(() => {
+    if (inChatMatchingIds.length === 0) {
+      setInChatMatchPos(0);
+      if (!inChatSearchQuery.trim()) {
+        setActiveSearchMsgId((curr) => (curr !== null ? null : curr));
+      }
+      return;
+    }
+    const nextIdx = inChatMatchingIds.length - 1;
+    setInChatMatchPos(nextIdx);
+    jumpToMessageId(inChatMatchingIds[nextIdx]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [inChatSearchQuery, activeChannel, privateTargetId]);
+
+  const stepInChatSearch = (delta: -1 | 1) => {
+    if (inChatMatchingIds.length === 0) return;
+    const next =
+      (inChatMatchPos + delta + inChatMatchingIds.length) % inChatMatchingIds.length;
+    setInChatMatchPos(next);
+    jumpToMessageId(inChatMatchingIds[next]);
+  };
+
+  useEffect(() => {
+    if (activeSearchMsgId !== null) return;
     setShowScrollToBottom(false);
     chatBottomRef.current?.scrollIntoView({ behavior: reducedMotion ? 'auto' : 'smooth' });
-  }, [visibleMessages.length, activeChannel, privateTargetId, reducedMotion]);
+  }, [visibleMessages.length, activeChannel, privateTargetId, reducedMotion, activeSearchMsgId]);
 
   // Atajos de teclado globales (Ctrl+K, Ctrl+F, Escape, Push-to-Talk)
   useEffect(() => {
@@ -1606,7 +1723,7 @@ export default function App() {
                   </button>
                 </div>
                 <pre
-                  className="p-2.5 text-xs font-mono overflow-x-auto leading-relaxed"
+                  className="p-2.5 text-xs font-mono whitespace-pre-wrap [overflow-wrap:anywhere] leading-relaxed"
                   style={{ color: palette.textPrimary }}
                 >
                   <code>{part.content}</code>
@@ -1618,7 +1735,7 @@ export default function App() {
           return (
             <div
               key={`${msgKey}-t-${pIdx}`}
-              className="whitespace-pre-wrap break-words leading-snug"
+              className="whitespace-pre-wrap break-words [overflow-wrap:anywhere] min-w-0 leading-snug"
               style={{ fontSize: `${fontPx}px`, color: palette.textPrimary }}
             >
               {part.content.split('\n').map((line, lIdx, arr) => (
@@ -2608,11 +2725,12 @@ export default function App() {
             className="relative min-w-0 h-full flex flex-col overflow-hidden"
             style={{ background: palette.bgBase }}
           >
-            {/* Cabecera del Chat */}
+            {/* Cabecera del Chat (desborda acciones a 2da fila en ventanas estrechas) */}
             <header
-              className="h-14 px-3.5 flex items-center gap-2.5 shrink-0"
+              className="min-h-14 px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 shrink-0"
               style={{ borderBottom: `1px solid ${palette.divider}` }}
             >
+              <div className="flex items-center gap-2 min-w-0 flex-1 basis-[210px]">
               <button
                 type="button"
                 onClick={() => {
@@ -2670,7 +2788,7 @@ export default function App() {
                     </div>
 
                     <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex items-center gap-1.5 min-w-0">
                         <span
                           className="text-[15px] font-bold truncate"
                           style={{ color: palette.textPrimary }}
@@ -2700,8 +2818,9 @@ export default function App() {
                   </>
                 );
               })()}
+              </div>
 
-              <div className="flex items-center gap-1 shrink-0">
+              <div className="flex items-center flex-wrap gap-1 shrink-0 ml-auto">
                 {(privateTargetId || selectedPeerId) && voiceCallState === 0 && (
                   <button
                     type="button"
@@ -2711,7 +2830,7 @@ export default function App() {
                       if (p) startVoiceCall(p.peerId, p.nickname);
                     }}
                     {...tipProps('Iniciar llamada de voz P2P / Push-to-Talk')}
-                    className="w-8.5 h-8.5 rounded-md flex items-center justify-center cursor-pointer transition-all duration-150 hover:scale-105"
+                    className="w-8 h-8 rounded-md flex items-center justify-center cursor-pointer transition-all duration-150 hover:scale-105"
                     style={{ color: '#22C55E' }}
                   >
                     <Phone className="w-4 h-4" />
@@ -2721,12 +2840,15 @@ export default function App() {
                   type="button"
                   onClick={() => {
                     setShowInChatSearch((v) => {
-                      if (v && inChatSearchQuery) setInChatSearchQuery('');
+                      if (v) {
+                        setInChatSearchQuery('');
+                        setActiveSearchMsgId(null);
+                      }
                       return !v;
                     });
                   }}
                   {...tipProps('Buscar en este chat (Ctrl+F)')}
-                  className="w-8.5 h-8.5 rounded-md flex items-center justify-center cursor-pointer transition-all duration-150 hover:scale-105"
+                  className="w-8 h-8 rounded-md flex items-center justify-center cursor-pointer transition-all duration-150 hover:scale-105"
                   style={{
                     background: showInChatSearch ? palette.bgSelected : 'transparent',
                     color: showInChatSearch ? palette.accent : palette.textPrimary,
@@ -2739,7 +2861,7 @@ export default function App() {
                     type="button"
                     onClick={() => leaveChannel(activeChannel)}
                     {...tipProps(`Salir del grupo ${activeChannel}`)}
-                    className="w-8.5 h-8.5 rounded-md flex items-center justify-center cursor-pointer transition-all duration-150 hover:scale-105"
+                    className="w-8 h-8 rounded-md flex items-center justify-center cursor-pointer transition-all duration-150 hover:scale-105"
                     style={{ color: palette.dangerFg }}
                   >
                     <LogOut className="w-4 h-4" />
@@ -2749,7 +2871,7 @@ export default function App() {
                   type="button"
                   onClick={clearCurrentChat}
                   {...tipProps('Limpiar mensajes de este chat')}
-                  className="w-8.5 h-8.5 rounded-md flex items-center justify-center cursor-pointer transition-all duration-150 hover:scale-105"
+                  className="w-8 h-8 rounded-md flex items-center justify-center cursor-pointer transition-all duration-150 hover:scale-105"
                   style={{ color: palette.textPrimary }}
                 >
                   <Trash2 className="w-4 h-4" />
@@ -2762,7 +2884,7 @@ export default function App() {
                       ? 'No Molestar inteligente activo · Clic para zumbido'
                       : 'Enviar zumbido de atención',
                   )}
-                  className="w-8.5 h-8.5 rounded-md flex items-center justify-center cursor-pointer transition-all duration-150 hover:scale-105"
+                  className="w-8 h-8 rounded-md flex items-center justify-center cursor-pointer transition-all duration-150 hover:scale-105"
                   style={{
                     background: isDndActive ? palette.warningBg : 'transparent',
                     color: isDndActive ? '#F59E0B' : palette.textPrimary,
@@ -2774,7 +2896,7 @@ export default function App() {
                   type="button"
                   onClick={() => setShowMassCompose((v) => !v)}
                   {...tipProps('Enviar aviso masivo prioritario')}
-                  className="w-8.5 h-8.5 rounded-md flex items-center justify-center cursor-pointer transition-all duration-150 hover:scale-105"
+                  className="w-8 h-8 rounded-md flex items-center justify-center cursor-pointer transition-all duration-150 hover:scale-105"
                   style={{
                     background: showMassCompose ? palette.bgSelected : 'transparent',
                     color: showMassCompose ? palette.accent : palette.textPrimary,
@@ -2786,7 +2908,7 @@ export default function App() {
                   type="button"
                   onClick={() => setShowChannelJoin((v) => !v)}
                   {...tipProps('Unirse o crear canal / grupo')}
-                  className="w-8.5 h-8.5 rounded-md flex items-center justify-center cursor-pointer transition-all duration-150 hover:scale-105"
+                  className="w-8 h-8 rounded-md flex items-center justify-center cursor-pointer transition-all duration-150 hover:scale-105"
                   style={{
                     background: showChannelJoin ? palette.bgSelected : 'transparent',
                     color: showChannelJoin ? palette.accent : palette.textPrimary,
@@ -2808,7 +2930,7 @@ export default function App() {
                     }
                   }}
                   {...tipProps('Mostrar u ocultar detalles y transferencias')}
-                  className="h-8.5 px-2.5 rounded-lg flex items-center justify-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap transition-all duration-150"
+                  className="h-8 px-2 rounded-lg flex items-center justify-center gap-1.5 cursor-pointer shrink-0 whitespace-nowrap transition-all duration-150"
                   style={{
                     background: effectiveShowDetails ? palette.bgSelected : 'transparent',
                     color: effectiveShowDetails ? palette.accent : palette.textPrimary,
@@ -3002,61 +3124,7 @@ export default function App() {
               </div>
             )}
 
-            {showInChatSearch && (
-              <div
-                className="px-4 py-2 flex items-center gap-2 text-xs"
-                style={{
-                  background: palette.surfaceLow,
-                  borderBottom: `1px solid ${palette.borderSubtle}`,
-                }}
-              >
-                <Search className="w-3.5 h-3.5 shrink-0" style={{ color: palette.accent }} />
-                <input
-                  type="text"
-                  autoFocus
-                  value={inChatSearchQuery}
-                  onChange={(e) => setInChatSearchQuery(e.target.value)}
-                  placeholder="Filtrar mensajes en esta conversación..."
-                  className="flex-1 h-7.5 px-2.5 rounded text-xs outline-none"
-                  style={{
-                    background: palette.bgInput,
-                    color: palette.textPrimary,
-                    border: `1px solid ${palette.borderSubtle}`,
-                  }}
-                />
-                {inChatSearchQuery && (
-                  <span className="text-[11px] tabular-nums shrink-0" style={{ color: palette.textMuted }}>
-                    {visibleMessages.length} coincidencia(s)
-                  </span>
-                )}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setGlobalSearchQuery(inChatSearchQuery);
-                    setShowGlobalSearch(true);
-                  }}
-                  className="h-7.5 px-2.5 rounded text-[11px] font-semibold cursor-pointer shrink-0"
-                  style={{
-                    background: palette.bgControl,
-                    color: palette.accent,
-                    border: `1px solid ${palette.borderSubtle}`,
-                  }}
-                >
-                  Global (Ctrl+K)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowInChatSearch(false);
-                    setInChatSearchQuery('');
-                  }}
-                  className="p-1 cursor-pointer"
-                  style={{ color: palette.textPrimary }}
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            )}
+            {/* El buscador en chat ahora flota con desenfoque Acrylic dentro del lienzo del chat */}
 
             {pinnedInScope.length > 0 && (
               <div
@@ -3390,18 +3458,116 @@ export default function App() {
               </div>
             )}
 
-            {/* Historial de Mensajes (sin superposición + FAB desplazamiento) */}
+            {/* Historial de Mensajes (fondo configurable + Acrylic floating search + FAB desplazamiento) */}
             <div
               className="relative flex-1 min-h-0 flex flex-col overflow-hidden"
               style={{
-                background:
-                  layoutStyle === 4
-                    ? palette.waChatBg
-                    : layoutStyle === 5
-                      ? palette.tgChatBg
-                      : palette.bgBase,
+                background: chatCanvasBg,
               }}
             >
+              {showInChatSearch && (
+                <div className="absolute top-2.5 left-3 right-3 z-20 pointer-events-auto">
+                  <div
+                    className="px-3 py-2 rounded-xl flex flex-wrap items-center gap-1.5 text-xs shadow-xl"
+                    style={{
+                      background: activeSettings.glassEffect ? palette.glassBase : palette.bgSurface,
+                      backdropFilter: activeSettings.glassEffect ? 'blur(20px)' : 'none',
+                      WebkitBackdropFilter: activeSettings.glassEffect ? 'blur(20px)' : 'none',
+                      border: `1px solid ${activeSettings.glassEffect ? palette.glassBorder : palette.borderStrong}`,
+                    }}
+                  >
+                    <Search className="w-3.5 h-3.5 shrink-0" style={{ color: palette.accent }} />
+                    <input
+                      type="text"
+                      autoFocus
+                      value={inChatSearchQuery}
+                      onChange={(e) => setInChatSearchQuery(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          stepInChatSearch(e.shiftKey ? -1 : 1);
+                        } else if (e.key === 'Escape') {
+                          setShowInChatSearch(false);
+                          setInChatSearchQuery('');
+                          setActiveSearchMsgId(null);
+                        }
+                      }}
+                      placeholder="Buscar en esta conversación..."
+                      className="flex-1 min-w-[120px] h-7.5 px-2.5 rounded-md text-xs outline-none"
+                      style={{
+                        background: palette.bgInput,
+                        color: palette.textPrimary,
+                        border: `1px solid ${palette.borderSubtle}`,
+                      }}
+                    />
+                    {inChatSearchQuery && (
+                      <span
+                        className="text-[11px] font-bold tabular-nums shrink-0 px-1"
+                        style={{ color: inChatMatchingIds.length > 0 ? palette.accent : palette.textMuted }}
+                      >
+                        {inChatMatchingIds.length > 0
+                          ? `${inChatMatchPos + 1} / ${inChatMatchingIds.length}`
+                          : '0 / 0'}
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      disabled={inChatMatchingIds.length === 0}
+                      onClick={() => stepInChatSearch(-1)}
+                      {...tipProps('Coincidencia anterior')}
+                      className="w-7 h-7 rounded-md flex items-center justify-center cursor-pointer disabled:opacity-35"
+                      style={{
+                        background: palette.bgControl,
+                        color: palette.textPrimary,
+                        border: `1px solid ${palette.borderSubtle}`,
+                      }}
+                    >
+                      <ChevronUp className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={inChatMatchingIds.length === 0}
+                      onClick={() => stepInChatSearch(1)}
+                      {...tipProps('Siguiente coincidencia')}
+                      className="w-7 h-7 rounded-md flex items-center justify-center cursor-pointer disabled:opacity-35"
+                      style={{
+                        background: palette.bgControl,
+                        color: palette.textPrimary,
+                        border: `1px solid ${palette.borderSubtle}`,
+                      }}
+                    >
+                      <ChevronDown className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setGlobalSearchQuery(inChatSearchQuery);
+                        setShowGlobalSearch(true);
+                      }}
+                      className="h-7 px-2.5 rounded-md text-[11px] font-semibold cursor-pointer shrink-0"
+                      style={{
+                        background: palette.bgControl,
+                        color: palette.accent,
+                        border: `1px solid ${palette.borderSubtle}`,
+                      }}
+                    >
+                      Global (Ctrl+K)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowInChatSearch(false);
+                        setInChatSearchQuery('');
+                        setActiveSearchMsgId(null);
+                      }}
+                      className="w-7 h-7 rounded-md flex items-center justify-center cursor-pointer"
+                      style={{ color: palette.textPrimary }}
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              )}
               <div
                 ref={chatScrollRef}
                 onScroll={(e) => {
@@ -3409,7 +3575,7 @@ export default function App() {
                   const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
                   setShowScrollToBottom(distFromBottom > 120);
                 }}
-                className="flex-1 min-h-0 overflow-y-auto px-3 py-3 flex flex-col gap-1.5"
+                className={`flex-1 min-h-0 overflow-y-auto px-3 pb-3 flex flex-col gap-1.5 ${showInChatSearch ? 'pt-14' : 'pt-3'}`}
               >
               {visibleMessages.length === 0 ? (
                 <div className="m-auto text-center max-w-md px-6 py-10 flex flex-col items-center gap-2">
@@ -3435,14 +3601,22 @@ export default function App() {
                       : activeSettings.bubbleRadius === 2
                         ? '15px'
                         : '8px';
+                  const isSearchActive = activeSearchMsgId !== null && msg.msgId === activeSearchMsgId;
+                  const isSearchMatch = inChatMatchingIds.includes(msg.msgId) && !isSearchActive;
 
                   if (msg.isSystem) {
                     return (
-                      <div key={`${msg.timestamp}-${idx}`} className="flex justify-center py-1 px-4">
+                      <div
+                        key={`${msg.timestamp}-${idx}`}
+                        ref={(el) => {
+                          if (msg.msgId > 0) msgElementRefs.current[msg.msgId] = el;
+                        }}
+                        className="flex justify-center py-1 px-4"
+                      >
                         <div
-                          className="max-w-[82%] px-3.5 py-2 rounded-md text-xs text-center whitespace-pre-wrap break-words leading-relaxed"
+                          className="max-w-[86%] px-3.5 py-2 rounded-md text-xs text-center whitespace-pre-wrap break-words [overflow-wrap:anywhere] leading-relaxed"
                           style={{
-                            background: palette.bgSurfaceAlt,
+                            background: hasCustomChatBg ? palette.glassSurface : palette.bgSurfaceAlt,
                             color: palette.textSecondary,
                             border: `1px solid ${palette.borderSubtle}`,
                           }}
@@ -3920,11 +4094,22 @@ export default function App() {
                     return (
                       <div
                         key={`${msg.msgId}-${idx}`}
+                        ref={(el) => {
+                          if (msg.msgId > 0) msgElementRefs.current[msg.msgId] = el;
+                        }}
                         onContextMenu={(e) => {
                           e.preventDefault();
                           setContextMessage({ msg, x: e.clientX, y: e.clientY });
                         }}
-                        className={`group flex items-baseline gap-2 px-3 ${padPy} rounded hover:bg-white/5 transition`}
+                        className={`group relative flex flex-wrap items-baseline gap-x-2 gap-y-0.5 px-3 ${padPy} rounded hover:bg-white/5 transition min-w-0`}
+                        style={{
+                          background: isSearchActive
+                            ? palette.bgSelected
+                            : isSearchMatch
+                              ? palette.infoBg
+                              : undefined,
+                          boxShadow: isSearchActive ? `inset 0 0 0 1px ${palette.accent}` : undefined,
+                        }}
                       >
                         {msg.timestamp && (
                           <span className="text-[11px] font-mono shrink-0" style={{ color: palette.textMuted }}>
@@ -3938,7 +4123,7 @@ export default function App() {
                           &lt;{msg.sender}&gt;
                         </span>
                         <span
-                          className="flex-1 whitespace-pre-wrap break-words leading-snug"
+                          className="flex-1 min-w-0 whitespace-pre-wrap break-words [overflow-wrap:anywhere] leading-snug"
                           style={{ fontSize: `${fontPx}px`, color: palette.textPrimary }}
                         >
                           {msg.replyText ? `[Cita ${msg.replySender}: ${msg.replyText}] ` : ''}
@@ -3955,7 +4140,9 @@ export default function App() {
                             </span>
                           )}
                         </span>
-                        {actionToolbar}
+                        <div className="hidden group-hover:flex items-center px-1.5 py-0.5 rounded-md shadow-md" style={{ background: palette.glassBase, backdropFilter: 'blur(12px)', border: `1px solid ${palette.glassBorder}` }}>
+                          {actionToolbar}
+                        </div>
                       </div>
                     );
                   }
@@ -3964,21 +4151,36 @@ export default function App() {
                     return (
                       <div
                         key={`${msg.msgId}-${idx}`}
+                        ref={(el) => {
+                          if (msg.msgId > 0) msgElementRefs.current[msg.msgId] = el;
+                        }}
                         onContextMenu={(e) => {
                           e.preventDefault();
                           setContextMessage({ msg, x: e.clientX, y: e.clientY });
                         }}
-                        className={`px-2 ${padPy}`}
+                        className={`px-2 ${padPy} min-w-0`}
                       >
                         <div
-                          className="group w-full px-3.5 py-2.5 transition"
+                          className="group relative w-full min-w-0 px-3.5 py-2.5 transition"
                           style={{
                             borderRadius: radiusCss,
-                            background: msg.isOwn ? palette.ownBubbleBg : palette.bgSurface,
-                            border: `1px solid ${msg.isOwn ? palette.ownBubbleBorder : palette.borderSubtle}`,
+                            background: isSearchActive
+                              ? palette.bgSelected
+                              : msg.isOwn
+                                ? palette.ownBubbleBg
+                                : hasCustomChatBg
+                                  ? palette.glassSurface
+                                  : palette.bgSurface,
+                            border: `${isSearchActive ? '2px' : '1px'} solid ${
+                              isSearchActive || isSearchMatch
+                                ? palette.accent
+                                : msg.isOwn
+                                  ? palette.ownBubbleBorder
+                                  : palette.borderSubtle
+                            }`,
                           }}
                         >
-                          <div className="flex items-center gap-2 mb-1">
+                          <div className="flex items-center flex-wrap gap-2 mb-1 min-w-0">
                             {activeSettings.showAvatarsInChat && (
                               <div
                                 className="w-6 h-6 rounded-full flex items-center justify-center overflow-hidden shrink-0"
@@ -3996,22 +4198,30 @@ export default function App() {
                               </div>
                             )}
                             <span
-                              className="text-xs font-bold"
+                              className="text-xs font-bold truncate"
                               style={{ color: msg.isOwn ? palette.accent : palette.textPrimary }}
                             >
                               {msg.sender}
                             </span>
                             {msg.timestamp && (
-                              <span className="text-[11px]" style={{ color: palette.textMuted }}>
+                              <span className="text-[11px] shrink-0" style={{ color: palette.textMuted }}>
                                 {msg.timestamp}
                               </span>
                             )}
                             {msg.isEdited && (
-                              <span className="text-[10px] italic" style={{ color: palette.textMuted }}>
+                              <span className="text-[10px] italic shrink-0" style={{ color: palette.textMuted }}>
                                 (editado)
                               </span>
                             )}
-                            <span className="flex-1" />
+                          </div>
+                          <div
+                            className="hidden group-hover:flex absolute top-2 right-2.5 z-10 px-1.5 py-0.5 rounded-lg shadow-lg"
+                            style={{
+                              background: palette.glassBase,
+                              backdropFilter: 'blur(14px)',
+                              border: `1px solid ${palette.glassBorder}`,
+                            }}
+                          >
                             {actionToolbar}
                           </div>
                           {quoteBlock}
@@ -4037,32 +4247,43 @@ export default function App() {
                         ? palette.tgOwnBg
                         : palette.tgOtherBg
                       : !isBubbles
-                        ? 'transparent'
+                        ? hasCustomChatBg
+                          ? palette.glassSurface
+                          : 'transparent'
                         : msg.isOwn
                           ? palette.ownBubbleBg
-                          : palette.bgSurface;
-                  const bubbleBorder = isWa
-                    ? msg.isOwn
-                      ? palette.waOwnBorder
-                      : palette.borderSubtle
-                    : isTg
+                          : hasCustomChatBg
+                            ? palette.glassSurface
+                            : palette.bgSurface;
+                  const bubbleBorder = isSearchActive || isSearchMatch
+                    ? palette.accent
+                    : isWa
                       ? msg.isOwn
-                        ? palette.tgOwnBorder
+                        ? palette.waOwnBorder
                         : palette.borderSubtle
-                      : isBubbles
+                      : isTg
                         ? msg.isOwn
-                          ? palette.ownBubbleBorder
+                          ? palette.tgOwnBorder
                           : palette.borderSubtle
-                        : 'transparent';
+                        : isBubbles
+                          ? msg.isOwn
+                            ? palette.ownBubbleBorder
+                            : palette.borderSubtle
+                          : hasCustomChatBg
+                            ? palette.glassBorder
+                            : 'transparent';
 
                   return (
                     <div
                       key={`${msg.msgId}-${idx}`}
+                      ref={(el) => {
+                        if (msg.msgId > 0) msgElementRefs.current[msg.msgId] = el;
+                      }}
                       onContextMenu={(e) => {
                         e.preventDefault();
                         setContextMessage({ msg, x: e.clientX, y: e.clientY });
                       }}
-                      className={`flex items-start gap-2 px-2 ${padPy} ${
+                      className={`flex items-start gap-2 px-2 ${padPy} min-w-0 ${
                         msg.isOwn && isBubbles ? 'justify-end' : 'justify-start'
                       }`}
                     >
@@ -4084,7 +4305,7 @@ export default function App() {
                       )}
 
                       <div
-                        className="group max-w-[74%] px-3 py-2 transition shadow-xs"
+                        className={`group relative min-w-0 ${isBubbles ? 'max-w-[85%] sm:max-w-[76%]' : 'flex-1'} px-3 py-2 transition shadow-xs`}
                         style={{
                           borderRadius: isMessenger
                             ? msg.isOwn
@@ -4093,13 +4314,13 @@ export default function App() {
                             : isBubbles
                               ? radiusCss
                               : '6px',
-                          background: bubbleBg,
-                          border: `1px solid ${bubbleBorder}`,
+                          background: isSearchActive ? palette.bgSelected : bubbleBg,
+                          border: `${isSearchActive ? '2px' : '1px'} solid ${bubbleBorder}`,
                         }}
                       >
-                        <div className="flex items-center gap-2 mb-1">
+                        <div className="flex items-center flex-wrap gap-1.5 mb-1 min-w-0">
                           <span
-                            className="text-xs font-bold"
+                            className="text-xs font-bold truncate"
                             style={{
                               color: isWa
                                 ? msg.isOwn
@@ -4115,16 +4336,24 @@ export default function App() {
                             {msg.sender}
                           </span>
                           {!isMessenger && msg.timestamp && (
-                            <span className="text-[11px] tabular-nums" style={{ color: palette.textMuted }}>
+                            <span className="text-[11px] tabular-nums shrink-0" style={{ color: palette.textMuted }}>
                               {msg.timestamp}
                             </span>
                           )}
                           {msg.isEdited && (
-                            <span className="text-[10px] italic" style={{ color: palette.textMuted }}>
+                            <span className="text-[10px] italic shrink-0" style={{ color: palette.textMuted }}>
                               (editado)
                             </span>
                           )}
-                          <span className="flex-1" />
+                        </div>
+                        <div
+                          className="hidden group-hover:flex absolute -top-3 right-2 z-10 px-1.5 py-0.5 rounded-lg shadow-lg"
+                          style={{
+                            background: palette.glassBase,
+                            backdropFilter: 'blur(14px)',
+                            border: `1px solid ${palette.glassBorder}`,
+                          }}
+                        >
                           {actionToolbar}
                         </div>
 
@@ -4135,21 +4364,21 @@ export default function App() {
                         {pollBlock}
 
                         {msg.linkUrl && !msg.imageUrl && !msg.text.includes(msg.linkUrl) && (
-                          <div className="mt-1.5 inline-flex">
+                          <div className="mt-1.5 inline-flex max-w-full">
                             <span
                               onClick={(e) => {
                                 e.stopPropagation();
                                 showNotice(`Enlace: ${msg.linkUrl}`);
                               }}
-                              className="inline-flex items-center gap-1.5 px-2 py-1 rounded text-xs font-semibold cursor-pointer"
+                              className="inline-flex items-center gap-1.5 px-2 py-1 rounded text-xs font-semibold cursor-pointer max-w-full"
                               style={{
                                 background: palette.bgSurfaceAlt,
                                 color: palette.accent,
                                 border: `1px solid ${palette.borderSubtle}`,
                               }}
                             >
-                              <LinkIcon className="w-3.5 h-3.5" />
-                              <span className="truncate max-w-[240px]">{msg.linkUrl}</span>
+                              <LinkIcon className="w-3.5 h-3.5 shrink-0" />
+                              <span className="truncate">{msg.linkUrl}</span>
                             </span>
                           </div>
                         )}
@@ -4200,13 +4429,16 @@ export default function App() {
               {showScrollToBottom && (
                 <button
                   type="button"
-                  onClick={() => chatBottomRef.current?.scrollIntoView({ behavior: 'smooth' })}
+                  onClick={() => {
+                    setActiveSearchMsgId(null);
+                    chatBottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+                  }}
                   {...tipProps('Ir al mensaje más reciente')}
-                  className="absolute bottom-3.5 right-4 w-9.5 h-9.5 rounded-full flex items-center justify-center shadow-lg cursor-pointer transition-all duration-150 hover:scale-110"
+                  className="absolute bottom-3.5 right-4 w-10 h-10 rounded-full flex items-center justify-center shadow-xl cursor-pointer transition-all duration-150 hover:scale-110"
                   style={{
-                    background: activeSettings.glassEffect ? palette.glassSurface : palette.bgSurface,
-                    backdropFilter: activeSettings.glassEffect ? 'blur(12px)' : 'none',
-                    WebkitBackdropFilter: activeSettings.glassEffect ? 'blur(12px)' : 'none',
+                    background: activeSettings.glassEffect ? palette.glassBase : palette.bgSurface,
+                    backdropFilter: activeSettings.glassEffect ? 'blur(18px)' : 'none',
+                    WebkitBackdropFilter: activeSettings.glassEffect ? 'blur(18px)' : 'none',
                     color: palette.accent,
                     border: `1px solid ${activeSettings.glassEffect ? palette.glassBorder : palette.borderStrong}`,
                   }}
@@ -6985,6 +7217,81 @@ export default function App() {
                     label="Transparencia con desenfoque en ventanas flotantes y tooltips (Efecto cristal)"
                     palette={palette}
                   />
+                  <div className="pt-2 flex flex-col gap-2">
+                    <span className="text-xs font-semibold" style={{ color: palette.textPrimary }}>
+                      Fondo del área de chat (sólidos, degradados y personalizado):
+                    </span>
+                    <div className="flex flex-wrap gap-1.5">
+                      {CHAT_BG_PRESETS.map((bg) => {
+                        const selected = draftSettings.chatBgPreset === bg.id;
+                        return (
+                          <button
+                            key={`bg-${bg.id}`}
+                            type="button"
+                            onClick={() =>
+                              setDraftSettings((s) => ({ ...s, chatBgPreset: bg.id }))
+                            }
+                            className="h-8 px-2.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                            style={{
+                              background: selected ? palette.bgSelected : palette.bgControl,
+                              color: palette.textPrimary,
+                              border: `1px solid ${selected ? palette.accent : palette.borderSubtle}`,
+                            }}
+                          >
+                            <span
+                              className="w-4 h-4 rounded shrink-0 border"
+                              style={{
+                                background: isDark ? bg.dark : bg.light,
+                                borderColor: palette.borderStrong,
+                              }}
+                            />
+                            <span>{bg.label}</span>
+                          </button>
+                        );
+                      })}
+                      <div
+                        className="h-8 px-2 rounded-lg flex items-center gap-1.5"
+                        style={{
+                          background:
+                            draftSettings.chatBgPreset === 10 ? palette.bgSelected : palette.bgControl,
+                          border: `1px solid ${
+                            draftSettings.chatBgPreset === 10 ? palette.accent : palette.borderSubtle
+                          }`,
+                        }}
+                      >
+                        <input
+                          type="color"
+                          value={
+                            /^#[0-9A-Fa-f]{6}$/.test(draftSettings.chatBgCustom)
+                              ? draftSettings.chatBgCustom
+                              : '#1E293B'
+                          }
+                          onChange={(e) =>
+                            setDraftSettings((s) => ({
+                              ...s,
+                              chatBgPreset: 10,
+                              chatBgCustom: e.target.value.toUpperCase(),
+                            }))
+                          }
+                          className="w-5 h-5 rounded border-0 bg-transparent cursor-pointer p-0"
+                        />
+                        <input
+                          type="text"
+                          value={draftSettings.chatBgCustom}
+                          onChange={(e) =>
+                            setDraftSettings((s) => ({
+                              ...s,
+                              chatBgPreset: 10,
+                              chatBgCustom: e.target.value,
+                            }))
+                          }
+                          placeholder="#1E293B"
+                          className="w-20 text-xs font-mono bg-transparent outline-none"
+                          style={{ color: palette.textPrimary }}
+                        />
+                      </div>
+                    </div>
+                  </div>
                   </div>
                 </>
               )}
@@ -7059,6 +7366,9 @@ export default function App() {
                           selectChatTab(res.channel, res.channel === '#Main' ? 'main' : 'channel');
                         }
                         setShowGlobalSearch(false);
+                        if (res.msgId > 0) {
+                          jumpToMessageId(res.msgId);
+                        }
                       }}
                       className="p-2.5 rounded-lg text-left flex flex-col gap-1 cursor-pointer transition hover:opacity-90"
                       style={{

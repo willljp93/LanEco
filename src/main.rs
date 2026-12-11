@@ -148,6 +148,43 @@ fn extract_first_url(text: &str) -> String {
     String::new()
 }
 
+fn soft_wrap_long_tokens(input: &str) -> String {
+    let mut out = String::with_capacity(input.len() + 16);
+    let mut run = 0usize;
+    for ch in input.chars() {
+        if ch.is_whitespace() || ch == '-' || ch == '\u{200B}' {
+            out.push(ch);
+            run = 0;
+        } else {
+            if run >= 14 {
+                out.push('\u{200B}');
+                run = 0;
+            }
+            out.push(ch);
+            run += 1;
+        }
+    }
+    out
+}
+
+fn parse_hex_color(raw: &str, fallback_dark: bool) -> slint::Color {
+    let clean = raw.trim().trim_start_matches('#');
+    if clean.len() == 6
+        && let (Ok(r), Ok(g), Ok(b)) = (
+            u8::from_str_radix(&clean[0..2], 16),
+            u8::from_str_radix(&clean[2..4], 16),
+            u8::from_str_radix(&clean[4..6], 16),
+        )
+    {
+        return slint::Color::from_rgb_u8(r, g, b);
+    }
+    if fallback_dark {
+        slint::Color::from_rgb_u8(30, 41, 59)
+    } else {
+        slint::Color::from_rgb_u8(226, 232, 240)
+    }
+}
+
 const IMAGE_BODY_PREFIX: &str = "[[IMAGE:";
 const FOLDER_BODY_PREFIX: &str = "[[FOLDER:";
 const FILE_BODY_PREFIX: &str = "[[FILE:";
@@ -437,8 +474,10 @@ fn empty_chat_message_item() -> ChatMessageItem {
         sender: "".into(),
         timestamp: "".into(),
         text: "".into(),
+        display_text: "".into(),
         reply_sender: "".into(),
         reply_text: "".into(),
+        display_reply_text: "".into(),
         link_url: "".into(),
         image: slint::Image::default(),
         has_image: false,
@@ -454,10 +493,13 @@ fn empty_chat_message_item() -> ChatMessageItem {
         is_own: false,
         is_edited: false,
         is_pinned: false,
+        is_search_match: false,
+        is_search_active: false,
         delivery_status: i32::from(DELIVERY_SENT),
         has_code_block: false,
         code_lang: "".into(),
         code_body: "".into(),
+        display_code_body: "".into(),
         react_0_emoji: "".into(),
         react_0_count: 0,
         react_0_mine: false,
@@ -722,6 +764,7 @@ fn build_chat_item(
     item.sender = sender.into();
     item.timestamp = timestamp.into();
     item.reply_sender = reply_sender.into();
+    item.display_reply_text = soft_wrap_long_tokens(&reply_text).into();
     item.reply_text = reply_text.into();
     item.avatar = avatar;
     item.has_avatar = has_avatar;
@@ -742,6 +785,7 @@ fn build_chat_item(
         } else {
             "Carpeta".to_string()
         };
+        item.display_text = soft_wrap_long_tokens(&folder_name).into();
         item.text = folder_name.into();
         item.link_url = folder_path.to_string_lossy().as_ref().into();
         item.has_folder = true;
@@ -762,6 +806,7 @@ fn build_chat_item(
         } else {
             "Audio".to_string()
         };
+        item.display_text = soft_wrap_long_tokens(&file_name).into();
         item.text = file_name.into();
         item.link_url = path_str.clone().into();
         item.has_audio = true;
@@ -771,6 +816,7 @@ fn build_chat_item(
     }
 
     if !is_system && let Some((file_path, meta, file_name)) = parse_file_body(inner_body) {
+        item.display_text = soft_wrap_long_tokens(&file_name).into();
         item.text = file_name.into();
         item.link_url = file_path.to_string_lossy().as_ref().into();
         item.has_file = true;
@@ -786,6 +832,7 @@ fn build_chat_item(
         } else {
             caption
         };
+        item.display_text = soft_wrap_long_tokens(&display_text).into();
         item.text = display_text.into();
         item.link_url = img_path.to_string_lossy().as_ref().into();
         item.image = img_opt.unwrap_or_default();
@@ -796,12 +843,15 @@ fn build_chat_item(
     let url = extract_first_url(inner_body);
     item.link_url = url.into();
     if is_system {
+        item.display_text = soft_wrap_long_tokens(inner_body).into();
         item.text = inner_body.into();
     } else {
         let md = parse_markdown_message(inner_body);
+        item.display_text = soft_wrap_long_tokens(&md.prose_text).into();
         item.text = md.prose_text.into();
         item.has_code_block = md.has_code_block;
         item.code_lang = md.code_lang.into();
+        item.display_code_body = soft_wrap_long_tokens(&md.code_body).into();
         item.code_body = md.code_body.into();
     }
     item
@@ -1186,6 +1236,8 @@ fn to_settings_data(
         message_density: i32::from(cfg.appearance.message_density),
         bubble_radius: i32::from(cfg.appearance.bubble_radius),
         glass_effect: cfg.appearance.glass_effect,
+        chat_bg_preset: i32::from(cfg.appearance.chat_bg_preset),
+        chat_bg_custom: cfg.appearance.chat_bg_custom.clone().into(),
         ptt_hotkey: cfg.general.ptt_hotkey.clone().into(),
         dnd_schedule_enabled: cfg.general.dnd_schedule_enabled,
         dnd_start_hour: cfg.general.dnd_start_hour.to_string().into(),
@@ -1240,6 +1292,16 @@ fn scroll_chat_to_bottom(ui: &MainWindow) {
     });
 }
 
+fn jump_chat_to_search_target(ui: &MainWindow) {
+    ui.invoke_scroll_chat_to_search_target();
+    let ui_weak = ui.as_weak();
+    slint::Timer::single_shot(Duration::from_millis(45), move || {
+        if let Some(u) = ui_weak.upgrade() {
+            u.invoke_scroll_chat_to_search_target();
+        }
+    });
+}
+
 fn push_chat_item(ui: &MainWindow, item: ChatMessageItem) {
     if let Some(model) = ui
         .get_messages()
@@ -1256,6 +1318,7 @@ fn system_chat(ui: &MainWindow, sender: &str, text: String) {
     let mut item = empty_chat_message_item();
     item.sender = sender.into();
     item.timestamp = format_hms_from_ms(now_unix_ms()).into();
+    item.display_text = soft_wrap_long_tokens(&text).into();
     item.text = text.into();
     item.link_url = url.into();
     item.is_system = true;
@@ -1415,7 +1478,7 @@ fn find_tab_title(ui: &MainWindow, id: &str, kind: &str) -> String {
     id.to_string()
 }
 
-fn load_scope_messages(
+fn load_scope_messages_with_target(
     ui: &MainWindow,
     hist: &HistoryStore,
     local_short: &str,
@@ -1423,7 +1486,15 @@ fn load_scope_messages(
     scope_type: &str,
     scope_name: &str,
     playing_audio_path: &str,
+    target_db_id: Option<i64>,
 ) {
+    ui.set_show_in_chat_search(false);
+    ui.set_in_chat_search_query("".into());
+    ui.set_in_chat_match_count(0);
+    ui.set_in_chat_current_match(0);
+    ui.set_active_search_index(-1);
+    let mut target_idx: Option<i32> = None;
+
     if let Some(model) = ui
         .get_messages()
         .as_any()
@@ -1436,7 +1507,7 @@ fn load_scope_messages(
         let reactions_map = hist
             .load_reactions_for_scope(scope_type, scope_name, local_short)
             .unwrap_or_default();
-        match hist.load_recent(scope_type, scope_name, 100) {
+        match hist.load_recent_including(scope_type, scope_name, target_db_id, 100) {
             Ok(saved) => {
                 for m in saved {
                     let is_own = !m.is_system && m.sender_peer_id == local_short;
@@ -1472,6 +1543,11 @@ fn load_scope_messages(
                     );
                     item.is_pinned = m.is_pinned;
                     item.delivery_status = i32::from(m.delivery_status);
+                    if target_db_id == Some(m.id) {
+                        item.is_search_match = true;
+                        item.is_search_active = true;
+                        target_idx = Some(model.row_count() as i32);
+                    }
                     let rkey = if m.wire_msg_id > 0 {
                         m.wire_msg_id
                     } else {
@@ -1500,7 +1576,33 @@ fn load_scope_messages(
     }
     refresh_pinned_banner(ui, hist, scope_type, scope_name);
     refresh_offline_queue_count(ui, hist, scope_type, scope_name);
-    scroll_chat_to_bottom(ui);
+    if let Some(idx) = target_idx {
+        ui.set_active_search_index(idx);
+        jump_chat_to_search_target(ui);
+    } else {
+        scroll_chat_to_bottom(ui);
+    }
+}
+
+fn load_scope_messages(
+    ui: &MainWindow,
+    hist: &HistoryStore,
+    local_short: &str,
+    prof_dir: Option<&Path>,
+    scope_type: &str,
+    scope_name: &str,
+    playing_audio_path: &str,
+) {
+    load_scope_messages_with_target(
+        ui,
+        hist,
+        local_short,
+        prof_dir,
+        scope_type,
+        scope_name,
+        playing_audio_path,
+        None,
+    );
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1778,6 +1880,12 @@ fn run() -> Result<()> {
     main_window.set_trusted_peers_summary(trusted_summary.into());
     main_window.set_blocked_peers_summary(blocked_summary.into());
     main_window.set_chat_font_px(f32::from(config.appearance.chat_font_size.clamp(10, 26)));
+    let init_os_dark = is_windows_dark_mode();
+    let init_bg_dark = match config.appearance.theme {
+        ThemeMode::Dark => true,
+        ThemeMode::Light => false,
+        ThemeMode::System => init_os_dark,
+    };
     main_window.invoke_apply_appearance(
         i32::from(config.appearance.accent_index),
         match config.appearance.message_layout {
@@ -1792,6 +1900,8 @@ fn run() -> Result<()> {
         i32::from(config.appearance.message_density),
         i32::from(config.appearance.bubble_radius),
         config.appearance.glass_effect,
+        i32::from(config.appearance.chat_bg_preset),
+        parse_hex_color(&config.appearance.chat_bg_custom, init_bg_dark),
     );
     main_window.set_ptt_hotkey_label(config.general.ptt_hotkey.clone().into());
     main_window.set_settings(to_settings_data(
@@ -1799,7 +1909,6 @@ fn run() -> Result<()> {
         &paths.downloads_dir,
         init_nic_index,
     ));
-    let init_os_dark = is_windows_dark_mode();
     main_window.invoke_set_os_dark_mode(init_os_dark);
     main_window.invoke_set_reduced_motion(is_windows_reduced_motion());
     match config.appearance.theme {
@@ -3207,9 +3316,11 @@ fn run() -> Result<()> {
                         let matches_db = db_id > 0 && row.db_id == db_id;
                         let matches_wire = !wire_str.is_empty() && row.wire_id.as_str() == wire_str;
                         if matches_db || matches_wire {
+                            row.display_text = soft_wrap_long_tokens(&md.prose_text).into();
                             row.text = md.prose_text.clone().into();
                             row.has_code_block = md.has_code_block;
                             row.code_lang = md.code_lang.clone().into();
+                            row.display_code_body = soft_wrap_long_tokens(&md.code_body).into();
                             row.code_body = md.code_body.clone().into();
                             row.link_url = url.into();
                             row.is_edited = true;
@@ -4001,6 +4112,14 @@ fn run() -> Result<()> {
                 cfg.appearance.message_density = s.message_density.clamp(0, 2) as u8;
                 cfg.appearance.bubble_radius = s.bubble_radius.clamp(0, 2) as u8;
                 cfg.appearance.glass_effect = s.glass_effect;
+                cfg.appearance.chat_bg_preset = s.chat_bg_preset.clamp(0, 10) as u8;
+                let bg_hex_clean = s.chat_bg_custom.trim().trim_start_matches('#');
+                if bg_hex_clean.len() == 6 && bg_hex_clean.chars().all(|c| c.is_ascii_hexdigit()) {
+                    let upper_hex = bg_hex_clean.to_ascii_uppercase();
+                    cfg.appearance.chat_bg_custom = format!("#{upper_hex}");
+                } else {
+                    cfg.appearance.chat_bg_custom = "#1E293B".to_string();
+                }
 
                 let ptt_clean = s.ptt_hotkey.trim();
                 cfg.general.ptt_hotkey = if ptt_clean.is_empty() {
@@ -4045,7 +4164,15 @@ fn run() -> Result<()> {
                 let density = i32::from(cfg.appearance.message_density);
                 let radius = i32::from(cfg.appearance.bubble_radius);
                 let glass_on = cfg.appearance.glass_effect;
+                let bg_preset = i32::from(cfg.appearance.chat_bg_preset);
                 let os_dark_now = is_windows_dark_mode();
+                let bg_dark_now = match cfg.appearance.theme {
+                    ThemeMode::Dark => true,
+                    ThemeMode::Light => false,
+                    ThemeMode::System => os_dark_now,
+                };
+                let bg_custom_color =
+                    parse_hex_color(&cfg.appearance.chat_bg_custom, bg_dark_now);
                 let theme_idx_save = match cfg.appearance.theme {
                     ThemeMode::System => 0,
                     ThemeMode::Light => 1,
@@ -4084,6 +4211,8 @@ fn run() -> Result<()> {
                         density,
                         radius,
                         glass_on,
+                        bg_preset,
+                        bg_custom_color,
                     );
                     show_ui_toast(&ui, &ts_save, "Configuración guardada.");
                     status_msg = ui.get_status_message().to_string();
@@ -5354,20 +5483,29 @@ fn run() -> Result<()> {
         let local_short_sr = identity.peer_id().short_hex();
         let prof_dir_sr = paths.profile_dir.clone();
         let playing_sr = playing_audio_path.clone();
-        main_window.on_search_result_clicked(move |scope_kind, scope_id, _db_id| {
+        main_window.on_search_result_clicked(move |scope_kind, scope_id, db_id| {
             let Some(ui) = ui_weak.upgrade() else {
                 return;
             };
             ui.set_show_global_search(false);
             let sid = scope_id.to_string();
+            let target_id = i64::from(db_id).gt(&0).then_some(i64::from(db_id));
             let cur_play = playing_sr.lock().map(|g| g.clone()).unwrap_or_default();
             if scope_kind.as_str() == "private" {
-                let nick = find_tab_title(&ui, &sid, "private");
+                let mut nick = find_tab_title(&ui, &sid, "private");
+                if nick == sid
+                    && let Ok(recent) = hist.load_recent("private", &sid, 20)
+                    && let Some(found) = recent.iter().find(|m| {
+                        !m.is_system && m.sender_peer_id == sid && !m.sender_nick.is_empty()
+                    })
+                {
+                    nick = found.sender_nick.clone();
+                }
                 ensure_chat_tab(&ui, &sid, &nick, "private");
                 reset_tab_unread(&ui, &sid, "private");
                 ui.set_private_target_id(sid.clone().into());
                 ui.set_private_target_nick(nick.into());
-                load_scope_messages(
+                load_scope_messages_with_target(
                     &ui,
                     &hist,
                     &local_short_sr,
@@ -5375,6 +5513,7 @@ fn run() -> Result<()> {
                     "private",
                     &sid,
                     &cur_play,
+                    target_id,
                 );
             } else {
                 let kind = if sid == "#Main" { "main" } else { "channel" };
@@ -5384,7 +5523,7 @@ fn run() -> Result<()> {
                 ui.set_private_target_id("".into());
                 ui.set_private_target_nick("".into());
                 ui.set_active_channel(sid.clone().into());
-                load_scope_messages(
+                load_scope_messages_with_target(
                     &ui,
                     &hist,
                     &local_short_sr,
@@ -5392,39 +5531,127 @@ fn run() -> Result<()> {
                     "channel",
                     &sid,
                     &cur_play,
+                    target_id,
                 );
             }
         });
     }
 
     {
-        let ui_weak = main_window.as_weak();
-        main_window.on_in_chat_search_changed(move |query| {
-            let Some(ui) = ui_weak.upgrade() else {
-                return;
-            };
+        fn apply_in_chat_search(ui: &MainWindow, query: &str, step_delta: Option<i32>) {
             let q = query.trim().to_ascii_lowercase();
-            if q.is_empty() {
-                ui.set_in_chat_match_count(0);
-                return;
-            }
-            let mut count: i32 = 0;
-            if let Some(model) = ui
+            let Some(model) = ui
                 .get_messages()
                 .as_any()
                 .downcast_ref::<VecModel<ChatMessageItem>>()
-            {
+            else {
+                ui.set_in_chat_match_count(0);
+                ui.set_in_chat_current_match(0);
+                ui.set_active_search_index(-1);
+                return;
+            };
+
+            if q.is_empty() {
                 for i in 0..model.row_count() {
-                    if let Some(row) = model.row_data(i)
-                        && (row.text.to_ascii_lowercase().contains(&q)
-                            || row.sender.to_ascii_lowercase().contains(&q)
-                            || row.code_body.to_ascii_lowercase().contains(&q))
+                    if let Some(mut row) = model.row_data(i)
+                        && (row.is_search_match || row.is_search_active)
                     {
-                        count += 1;
+                        row.is_search_match = false;
+                        row.is_search_active = false;
+                        model.set_row_data(i, row);
+                    }
+                }
+                ui.set_in_chat_match_count(0);
+                ui.set_in_chat_current_match(0);
+                ui.set_active_search_index(-1);
+                return;
+            }
+
+            let mut matches: Vec<usize> = Vec::new();
+            for i in 0..model.row_count() {
+                if let Some(row) = model.row_data(i) {
+                    let is_hit = row.text.to_ascii_lowercase().contains(&q)
+                        || row.sender.to_ascii_lowercase().contains(&q)
+                        || row.code_body.to_ascii_lowercase().contains(&q)
+                        || row.poll_question.to_ascii_lowercase().contains(&q)
+                        || row.reply_text.to_ascii_lowercase().contains(&q);
+                    if is_hit {
+                        matches.push(i);
                     }
                 }
             }
-            ui.set_in_chat_match_count(count);
+
+            if matches.is_empty() {
+                for i in 0..model.row_count() {
+                    if let Some(mut row) = model.row_data(i)
+                        && (row.is_search_match || row.is_search_active)
+                    {
+                        row.is_search_match = false;
+                        row.is_search_active = false;
+                        model.set_row_data(i, row);
+                    }
+                }
+                ui.set_in_chat_match_count(0);
+                ui.set_in_chat_current_match(0);
+                ui.set_active_search_index(-1);
+                return;
+            }
+
+            let cur_row = ui.get_active_search_index();
+            let cur_pos = usize::try_from(cur_row)
+                .ok()
+                .and_then(|idx| matches.iter().position(|&m| m == idx));
+            let next_pos = match (step_delta, cur_pos) {
+                (Some(delta), Some(pos)) => {
+                    let len = matches.len() as isize;
+                    ((pos as isize + isize::from(delta)).rem_euclid(len)) as usize
+                }
+                (Some(delta), None) if delta < 0 => matches.len() - 1,
+                (Some(_), None) => 0,
+                (None, Some(pos)) => pos,
+                (None, None) => matches.len() - 1,
+            };
+            let active_row = matches[next_pos];
+
+            for i in 0..model.row_count() {
+                if let Some(mut row) = model.row_data(i) {
+                    let is_match = matches.binary_search(&i).is_ok();
+                    let is_active = i == active_row;
+                    if row.is_search_match != is_match || row.is_search_active != is_active {
+                        row.is_search_match = is_match;
+                        row.is_search_active = is_active;
+                        model.set_row_data(i, row);
+                    }
+                }
+            }
+
+            ui.set_in_chat_match_count(matches.len() as i32);
+            ui.set_in_chat_current_match((next_pos + 1) as i32);
+            ui.set_active_search_index(active_row as i32);
+            jump_chat_to_search_target(ui);
+        }
+
+        let ui_weak = main_window.as_weak();
+        main_window.on_in_chat_search_changed(move |query| {
+            if let Some(ui) = ui_weak.upgrade() {
+                apply_in_chat_search(&ui, query.as_str(), None);
+            }
+        });
+
+        let ui_weak_prev = main_window.as_weak();
+        main_window.on_in_chat_search_prev(move || {
+            if let Some(ui) = ui_weak_prev.upgrade() {
+                let q = ui.get_in_chat_search_query().to_string();
+                apply_in_chat_search(&ui, &q, Some(-1));
+            }
+        });
+
+        let ui_weak_next = main_window.as_weak();
+        main_window.on_in_chat_search_next(move || {
+            if let Some(ui) = ui_weak_next.upgrade() {
+                let q = ui.get_in_chat_search_query().to_string();
+                apply_in_chat_search(&ui, &q, Some(1));
+            }
         });
     }
 
@@ -7085,9 +7312,12 @@ fn run() -> Result<()> {
                                     && !row.is_own
                                     && row.wire_id.as_str() == target_str
                                 {
+                                    let wrapped_code = soft_wrap_long_tokens(&md.code_body);
+                                    row.display_text = soft_wrap_long_tokens(&md.prose_text).into();
                                     row.text = md.prose_text.clone().into();
                                     row.has_code_block = md.has_code_block;
                                     row.code_lang = md.code_lang.clone().into();
+                                    row.display_code_body = wrapped_code.into();
                                     row.code_body = md.code_body.clone().into();
                                     row.link_url = url.into();
                                     row.is_edited = true;

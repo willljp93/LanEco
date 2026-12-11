@@ -320,6 +320,39 @@ impl HistoryStore {
         Ok(result)
     }
 
+    pub fn load_recent_including(
+        &self,
+        scope_type: &str,
+        scope_name: &str,
+        target_db_id: Option<i64>,
+        min_limit: usize,
+    ) -> Result<Vec<StoredMessage>> {
+        let eff_limit = if let Some(tid) = target_db_id
+            && tid > 0
+            && let Some(ref mutex) = self.conn
+        {
+            let guard = mutex
+                .lock()
+                .map_err(|_| anyhow::anyhow!("Mutex de SQLite envenenado"))?;
+            let count_after: i64 = guard
+                .query_row(
+                    "SELECT COUNT(*) FROM messages
+                     WHERE scope_type = ?1 AND scope_name = ?2 AND id >= ?3",
+                    params![scope_type, scope_name, tid],
+                    |row| row.get(0),
+                )
+                .unwrap_or(0);
+            usize::try_from(count_after.max(0))
+                .unwrap_or(0)
+                .saturating_add(20)
+                .max(min_limit)
+                .min(2000)
+        } else {
+            min_limit
+        };
+        self.load_recent(scope_type, scope_name, eff_limit)
+    }
+
     pub fn search_messages(
         &self,
         query: &str,
@@ -1099,5 +1132,32 @@ mod tests {
             decode_string_list_json(&encode_string_list_json(&sample)),
             sample
         );
+
+        for idx in 0..12 {
+            store
+                .insert_message(&StoredMessage {
+                    id: 0,
+                    scope_type: "channel".to_string(),
+                    scope_name: "#Main".to_string(),
+                    sender_peer_id: "peer1".to_string(),
+                    sender_nick: "William".to_string(),
+                    body: format!("Historial #{idx}"),
+                    is_system: false,
+                    timestamp_unix_ms: 2000 + idx,
+                    wire_msg_id: 900 + idx,
+                    is_edited: false,
+                    is_pinned: false,
+                    delivery_status: 1,
+                })
+                .expect("hist insert");
+        }
+        let found_old = store
+            .search_messages("Historial #0", Some(("channel", "#Main")), 5)
+            .expect("search old");
+        let old_id = found_old[0].id;
+        let loaded_with_target = store
+            .load_recent_including("channel", "#Main", Some(old_id), 3)
+            .expect("load including");
+        assert!(loaded_with_target.iter().any(|m| m.id == old_id));
     }
 }
