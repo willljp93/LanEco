@@ -50,6 +50,7 @@ pub struct PollOptionRecord {
 }
 
 #[derive(Debug, Clone)]
+#[allow(dead_code)]
 pub struct PollRecord {
     pub poll_id: String,
     pub scope_type: String,

@@ -6516,10 +6516,11 @@ fn run() -> Result<()> {
                         }
                     })
                     .unwrap_or(false);
-                if matched && let Ok(guard) = live_voice_events.lock() {
-                    if let Some(ref playback) = *guard {
-                        playback.push_pcm_i16_le(pcm_i16_le.clone());
-                    }
+                if matched
+                    && let Ok(guard) = live_voice_events.lock()
+                    && let Some(ref playback) = *guard
+                {
+                    playback.push_pcm_i16_le(pcm_i16_le.clone());
                 }
             } else if let NetEvent::MessageDeleted {
                 ref from_peer,
@@ -7672,7 +7673,7 @@ fn run() -> Result<()> {
                                     let voice_mic = voice_ui.clone();
                                     let h_mic = p2p_ui.clone();
                                     let rt_mic = rt_ui.clone();
-                                    if let Ok(cap) = LiveMicCapture::start(move |pcm| {
+                                    let mic_capture = LiveMicCapture::start(move |pcm| {
                                         let seq = if let Ok(mut vs) = voice_mic.lock() {
                                             if vs.state != 3
                                                 || vs.call_id != call_id
@@ -7697,10 +7698,11 @@ fn run() -> Result<()> {
                                                 })
                                                 .await;
                                         });
-                                    }) {
-                                        if let Ok(mut vs) = voice_ui.lock() {
-                                            vs.mic = Some(cap);
-                                        }
+                                    });
+                                    if let Ok(cap) = mic_capture
+                                        && let Ok(mut vs) = voice_ui.lock()
+                                    {
+                                        vs.mic = Some(cap);
                                     }
                                 }
                             }

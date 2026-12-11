@@ -96,6 +96,7 @@ pub struct ConnectedPeerInfo {
 }
 
 #[derive(Debug, Clone)]
+#[allow(dead_code)]
 pub enum NetEvent {
     Listening {
         bind_addr: SocketAddr,
@@ -2372,17 +2373,15 @@ async fn run_peer_session(
                                 call_id,
                                 seq,
                                 pcm_i16_le,
-                            } => {
-                                if pcm_i16_le.len() <= 8192 {
-                                    state
-                                        .emit(NetEvent::VoiceFrameReceived {
-                                            from_peer: peer_id,
-                                            call_id,
-                                            seq,
-                                            pcm_i16_le,
-                                        })
-                                        .await;
-                                }
+                            } if pcm_i16_le.len() <= 8192 => {
+                                state
+                                    .emit(NetEvent::VoiceFrameReceived {
+                                        from_peer: peer_id,
+                                        call_id,
+                                        seq,
+                                        pcm_i16_le,
+                                    })
+                                    .await;
                             }
                             _ => {}
                         }

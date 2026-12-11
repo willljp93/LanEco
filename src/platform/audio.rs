@@ -215,8 +215,8 @@ impl LiveVoicePlayback {
                         sink.clear();
                     }
                     let mut samples = Vec::with_capacity(frame_bytes.len() / 2);
-                    for chunk in frame_bytes.chunks_exact(2) {
-                        samples.push(i16::from_le_bytes([chunk[0], chunk[1]]));
+                    for chunk in frame_bytes.as_chunks::<2>().0 {
+                        samples.push(i16::from_le_bytes(*chunk));
                     }
                     let buf = rodio::buffer::SamplesBuffer::new(1, 16_000, samples);
                     sink.append(buf);
