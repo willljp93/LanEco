@@ -5537,7 +5537,7 @@ fn run() -> Result<()> {
     }
 
     {
-        fn apply_in_chat_search(ui: &MainWindow, query: &str, step_delta: Option<i32>) {
+        fn apply_in_chat_search(ui: &MainWindow, query: &str, step_delta: Option<isize>) {
             let q = query.trim().to_ascii_lowercase();
             let Some(model) = ui
                 .get_messages()
@@ -5603,7 +5603,7 @@ fn run() -> Result<()> {
             let next_pos = match (step_delta, cur_pos) {
                 (Some(delta), Some(pos)) => {
                     let len = matches.len() as isize;
-                    ((pos as isize + isize::from(delta)).rem_euclid(len)) as usize
+                    (pos as isize + delta).rem_euclid(len) as usize
                 }
                 (Some(delta), None) if delta < 0 => matches.len() - 1,
                 (Some(_), None) => 0,
