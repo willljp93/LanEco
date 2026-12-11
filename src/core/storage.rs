@@ -10,6 +10,7 @@ pub const DELIVERY_SENT: u8 = 1;
 pub const DELIVERY_ACKED: u8 = 2;
 
 #[derive(Debug, Clone, Default)]
+#[allow(dead_code)]
 pub struct StoredMessage {
     pub id: i64,
     pub wire_msg_id: u64,
@@ -26,6 +27,7 @@ pub struct StoredMessage {
 }
 
 #[derive(Debug, Clone)]
+#[allow(dead_code)]
 pub struct PendingOutboxEntry {
     pub id: i64,
     pub target_peer_id: String,
@@ -36,6 +38,7 @@ pub struct PendingOutboxEntry {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(dead_code)]
 pub struct ReactionSummary {
     pub emoji: String,
     pub count: usize,
@@ -43,6 +46,7 @@ pub struct ReactionSummary {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[allow(dead_code)]
 pub struct PollOptionRecord {
     pub text: String,
     pub votes: usize,
