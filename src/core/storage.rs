@@ -1086,7 +1086,13 @@ mod tests {
         assert_eq!(poll.options[1].votes, 1);
         assert!(poll.options[1].voted_by_self);
 
-        let sample = vec!["Opción \"A\" \\ B".to_string(), "Línea 1\nLínea 2".to_string()];
-        assert_eq!(decode_string_list_json(&encode_string_list_json(&sample)), sample);
+        let sample = vec![
+            "Opción \"A\" \\ B".to_string(),
+            "Línea 1\nLínea 2".to_string(),
+        ];
+        assert_eq!(
+            decode_string_list_json(&encode_string_list_json(&sample)),
+            sample
+        );
     }
 }
