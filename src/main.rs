@@ -4171,8 +4171,7 @@ fn run() -> Result<()> {
                     ThemeMode::Light => false,
                     ThemeMode::System => os_dark_now,
                 };
-                let bg_custom_color =
-                    parse_hex_color(&cfg.appearance.chat_bg_custom, bg_dark_now);
+                let bg_custom_color = parse_hex_color(&cfg.appearance.chat_bg_custom, bg_dark_now);
                 let theme_idx_save = match cfg.appearance.theme {
                     ThemeMode::System => 0,
                     ThemeMode::Light => 1,
