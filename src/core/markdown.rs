@@ -15,7 +15,12 @@ pub fn parse_markdown_message(raw: &str) -> FormattedMessageParts {
             let lang = after_open[..newline_rel].trim().to_string();
             let rest = &after_open[newline_rel + 1..];
             if let Some(close_rel) = rest.find("```") {
-                let code_body = rest[..close_rel].trim_end_matches('\r').to_string();
+                let code_raw = &rest[..close_rel];
+                let code_body = code_raw
+                    .strip_suffix("\r\n")
+                    .or_else(|| code_raw.strip_suffix('\n'))
+                    .unwrap_or(code_raw)
+                    .to_string();
                 let before = raw[..open_idx].trim();
                 let after = rest[close_rel + 3..].trim();
                 let mut prose = String::new();
