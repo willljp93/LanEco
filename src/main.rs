@@ -1478,6 +1478,7 @@ fn find_tab_title(ui: &MainWindow, id: &str, kind: &str) -> String {
     id.to_string()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn load_scope_messages_with_target(
     ui: &MainWindow,
     hist: &HistoryStore,
