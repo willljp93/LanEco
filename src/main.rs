@@ -3277,7 +3277,10 @@ fn run() -> Result<()> {
                 return Ok(true);
             }
 
-            if local_path.is_some() && !local_exists && (text_str.is_empty() || text_str == link_str) {
+            if local_path.is_some()
+                && !local_exists
+                && (text_str.is_empty() || text_str == link_str)
+            {
                 return Err("El archivo adjunto ya no existe en disco.".to_string());
             }
 
@@ -3286,7 +3289,11 @@ fn run() -> Result<()> {
                 let fence = if payload.code_lang.trim().is_empty() {
                     format!("```\n{}\n```", payload.code_body)
                 } else {
-                    format!("```{}\n{}\n```", payload.code_lang.trim(), payload.code_body)
+                    format!(
+                        "```{}\n{}\n```",
+                        payload.code_lang.trim(),
+                        payload.code_body
+                    )
                 };
                 if base_content.is_empty() {
                     base_content = fence;
@@ -3522,10 +3529,8 @@ fn run() -> Result<()> {
                     if let Some(mut row) = model.row_data(i) {
                         let matches_db = db_id > 0 && row.db_id == db_id;
                         let matches_wire = !wire_str.is_empty() && row.wire_id.as_str() == wire_str;
-                        let matches_msg = db_id == 0
-                            && wire_str.is_empty()
-                            && msg_id > 0
-                            && row.msg_id == msg_id;
+                        let matches_msg =
+                            db_id == 0 && wire_str.is_empty() && msg_id > 0 && row.msg_id == msg_id;
                         if (matches_db || matches_wire || matches_msg) && !row.is_system {
                             row.is_selected = !row.is_selected;
                             model.set_row_data(i, row);
@@ -3608,11 +3613,7 @@ fn run() -> Result<()> {
                             body = row.link_url.to_string();
                         }
                         if !body.is_empty() {
-                            entries.push((
-                                row.timestamp.to_string(),
-                                row.sender.to_string(),
-                                body,
-                            ));
+                            entries.push((row.timestamp.to_string(), row.sender.to_string(), body));
                         }
                     }
                 }
@@ -3781,11 +3782,9 @@ fn run() -> Result<()> {
                     }
                 } else if wire_id > 0
                     && is_own
-                    && let Err(err) = ctx.hist.mark_message_deleted_by_wire(
-                        ctx.local_short,
-                        wire_id,
-                        placeholder,
-                    )
+                    && let Err(err) =
+                        ctx.hist
+                            .mark_message_deleted_by_wire(ctx.local_short, wire_id, placeholder)
                 {
                     error!(wire_id, error = %err, "Error marcando mensaje eliminado por wire_id");
                 }
