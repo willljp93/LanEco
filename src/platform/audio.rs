@@ -22,7 +22,6 @@ pub enum SoundEvent {
     PeerPresence,
     Nudge,
     MassMessage,
-    IncomingCall,
     UiInteraction,
 }
 
@@ -38,7 +37,6 @@ pub fn play_sound_for_event(cfg: &NotificationsConfig, event: SoundEvent) {
         SoundEvent::PeerPresence => (&cfg.sounds.peer_presence, DEFAULT_MSG_WAV),
         SoundEvent::Nudge => (&cfg.sounds.nudge, DEFAULT_NUDGE_WAV),
         SoundEvent::MassMessage => (&cfg.sounds.mass_message, DEFAULT_NUDGE_WAV),
-        SoundEvent::IncomingCall => (&cfg.sounds.incoming_call, DEFAULT_RINGTONE_WAV),
         SoundEvent::UiInteraction => (&cfg.sounds.ui_interactions, DEFAULT_UI_ACTION_WAV),
     };
 
