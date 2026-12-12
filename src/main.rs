@@ -4769,9 +4769,7 @@ fn run() -> Result<()> {
                     ui.invoke_set_acrylic_opacity(
                         f32::from(cfg.appearance.acrylic_opacity) / 100.0,
                     );
-                    ui.invoke_set_window_opacity(
-                        f32::from(cfg.appearance.window_opacity) / 100.0,
-                    );
+                    ui.invoke_set_window_opacity(f32::from(cfg.appearance.window_opacity) / 100.0);
                     ui.invoke_set_overlay_sidebars(cfg.appearance.overlay_sidebars);
                     set_window_opacity_by_title(
                         &title_save,

@@ -683,8 +683,7 @@ mod win32_impl {
 
     type DwmIsCompositionEnabledFn = unsafe extern "system" fn(*mut i32) -> i32;
     type DwmExtendFrameFn = unsafe extern "system" fn(HWND, *const DwmMargins) -> i32;
-    type DwmSetAttrFn =
-        unsafe extern "system" fn(HWND, u32, *const std::ffi::c_void, u32) -> i32;
+    type DwmSetAttrFn = unsafe extern "system" fn(HWND, u32, *const std::ffi::c_void, u32) -> i32;
     type SetWinCompAttrFn =
         unsafe extern "system" fn(HWND, *mut WindowCompositionAttribData) -> i32;
 
@@ -838,7 +837,11 @@ mod win32_impl {
                         ) >= 0;
                     }
                     if !win11_ok && let Some(set_comp) = api.set_comp_attr {
-                        let tint = if is_dark { 0x28_20_18_16 } else { 0x28_FA_F6_F4 };
+                        let tint = if is_dark {
+                            0x28_20_18_16
+                        } else {
+                            0x28_FA_F6_F4
+                        };
                         let mut policy = AccentPolicy {
                             accent_state: ACCENT_ENABLE_ACRYLICBLURBEHIND,
                             accent_flags: 0x02,
