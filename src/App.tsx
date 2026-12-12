@@ -109,6 +109,7 @@ interface ChatMessageItem {
   isOwn: boolean;
   isEdited?: boolean;
   isPinned?: boolean;
+  isDeleted?: boolean;
   deliveryStatus?: 0 | 1 | 2; // 0 = en cola offline, 1 = enviado, 2 = entregado (ACK)
   reactions?: Record<string, string[]>;
   poll?: PollData;
@@ -190,8 +191,13 @@ interface SettingsState {
   sndNudgeWav: string;
   sndMassEnabled: boolean;
   sndMassWav: string;
+  sndCallEnabled: boolean;
+  sndCallWav: string;
+  sndUiEnabled: boolean;
+  sndUiWav: string;
   saveHistory: boolean;
   ephemeralMode: boolean;
+  showDeletedPlaceholder: boolean;
   sendTyping: boolean;
   autoAwayMinutes: string;
   downloadDir: string;
@@ -603,8 +609,13 @@ export default function App() {
       sndNudgeWav: '',
       sndMassEnabled: true,
       sndMassWav: '',
+      sndCallEnabled: true,
+      sndCallWav: '',
+      sndUiEnabled: true,
+      sndUiWav: '',
       saveHistory: true,
       ephemeralMode: false,
+      showDeletedPlaceholder: true,
       sendTyping: true,
       autoAwayMinutes: '10',
       downloadDir: 'C:\\Users\\Usuario\\Downloads\\LanEco',
@@ -710,7 +721,8 @@ export default function App() {
     preview: string;
   } | null>(null);
   const [editingMsg, setEditingMsg] = useState<{ id: number; original: string } | null>(null);
-  const [forwardMsg, setForwardMsg] = useState<ChatMessageItem | null>(null);
+  const [selectedMsgIds, setSelectedMsgIds] = useState<number[]>([]);
+  const [forwardItems, setForwardItems] = useState<ChatMessageItem[] | null>(null);
   const [contextMessage, setContextMessage] = useState<{
     msg: ChatMessageItem;
     x: number;
@@ -756,6 +768,8 @@ export default function App() {
   const chatAudioInputRef = useRef<HTMLInputElement>(null);
   const activeAudioRef = useRef<HTMLAudioElement | null>(null);
   const voiceTimerRef = useRef<number | null>(null);
+  const nextMsgIdRef = useRef<number>(100);
+  const audioCtxRef = useRef<AudioContext | null>(null);
 
   const appendDebugLog = (level: 'INFO' | 'WARN' | 'ERROR', message: string) => {
     const line = `[${new Date().toISOString()}] ${level} ${message}`;
@@ -1038,7 +1052,8 @@ export default function App() {
         setContextMessage(null);
         setContextPeer(null);
         setContextTransfer(null);
-        setForwardMsg(null);
+        setForwardItems(null);
+        setSelectedMsgIds([]);
         return;
       }
       if (voiceCallState === 3 && voiceCallPttMode && e.key.toUpperCase() === pttKey) {
@@ -1058,6 +1073,47 @@ export default function App() {
     };
   }, [settings.pttHotkey, voiceCallState, voiceCallPttMode]);
 
+  const playWebSound = (kind: 'ui' | 'ring') => {
+    if (settings.muteAll) return;
+    if (kind === 'ui' && !settings.sndUiEnabled) return;
+    if (kind === 'ring' && !settings.sndCallEnabled) return;
+    try {
+      const Ctx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!Ctx) return;
+      if (!audioCtxRef.current) {
+        audioCtxRef.current = new Ctx();
+      }
+      const ctx = audioCtxRef.current;
+      if (ctx.state === 'suspended') {
+        ctx.resume().catch(() => {});
+      }
+      const now = ctx.currentTime;
+      const playTone = (freq: number, startOffset: number, dur: number, vol: number) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(freq, now + startOffset);
+        gain.gain.setValueAtTime(0.0001, now + startOffset);
+        gain.gain.linearRampToValueAtTime(vol, now + startOffset + 0.012);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + startOffset + dur);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(now + startOffset);
+        osc.stop(now + startOffset + dur + 0.02);
+      };
+      if (kind === 'ui') {
+        playTone(760, 0, 0.055, 0.032);
+      } else {
+        playTone(660, 0, 0.22, 0.08);
+        playTone(880, 0.25, 0.28, 0.08);
+      }
+    } catch {
+      // ignore autoplay / audio context restrictions
+    }
+  };
+
   // Temporizador y simulación realista de llamada P2P
   useEffect(() => {
     if (voiceCallState === 0) {
@@ -1068,9 +1124,17 @@ export default function App() {
     if (voiceCallState === 1) {
       const t = window.setTimeout(() => {
         setVoiceCallState(3);
+        playWebSound('ui');
         showNotice(`Llamada P2P conectada con ${voiceCallPeerNick}.`);
       }, 1500);
       return () => window.clearTimeout(t);
+    }
+    if (voiceCallState === 2) {
+      playWebSound('ring');
+      const ringTimer = window.setInterval(() => {
+        playWebSound('ring');
+      }, 1900);
+      return () => window.clearInterval(ringTimer);
     }
     if (voiceCallState === 3) {
       const interval = window.setInterval(() => {
@@ -1079,7 +1143,7 @@ export default function App() {
       }, 1000);
       return () => window.clearInterval(interval);
     }
-  }, [voiceCallState, voiceCallPeerNick]);
+  }, [voiceCallState, voiceCallPeerNick, settings.muteAll, settings.sndCallEnabled]);
 
   useEffect(() => {
     return () => {
@@ -1087,6 +1151,10 @@ export default function App() {
       if (activeAudioRef.current) {
         activeAudioRef.current.pause();
         activeAudioRef.current = null;
+      }
+      if (audioCtxRef.current) {
+        audioCtxRef.current.close().catch(() => {});
+        audioCtxRef.current = null;
       }
     };
   }, []);
@@ -1193,7 +1261,8 @@ export default function App() {
     },
   ) => {
     const own = opts?.isOwn ?? !opts?.isSystem;
-    const msgId = opts?.isSystem ? 0 : Date.now() + Math.floor(Math.random() * 1000);
+    const seq = nextMsgIdRef.current++;
+    const msgId = opts?.isSystem ? 0 : Date.now() * 100 + (seq % 100);
     const targetPeer = opts?.privatePeerId ?? (privateTargetId || undefined);
     const initialStatus: 0 | 1 | 2 | undefined = own
       ? opts?.deliveryStatus ?? (targetPeer && offlinePeerIds.includes(targetPeer) ? 0 : 1)
@@ -1407,6 +1476,7 @@ export default function App() {
       replySender: replyTo?.sender,
       replyText: replyTo?.preview,
     });
+    playWebSound('ui');
     setReplyTo(null);
 
     if (privateTargetId && offlinePeerIds.includes(privateTargetId)) {
@@ -1421,9 +1491,10 @@ export default function App() {
   };
 
   const handleToggleReaction = (msgId: number, emoji: string) => {
+    playWebSound('ui');
     setMessages((prev) =>
       prev.map((m) => {
-        if (m.msgId !== msgId) return m;
+        if (m.msgId !== msgId || m.isDeleted) return m;
         const current = m.reactions ? { ...m.reactions } : {};
         const users = current[emoji] ? [...current[emoji]] : [];
         const idx = users.indexOf(settings.nickname);
@@ -1443,8 +1514,9 @@ export default function App() {
   };
 
   const handleTogglePin = (msgId: number) => {
+    playWebSound('ui');
     setMessages((prev) =>
-      prev.map((m) => (m.msgId === msgId ? { ...m, isPinned: !m.isPinned } : m)),
+      prev.map((m) => (m.msgId === msgId && !m.isDeleted ? { ...m, isPinned: !m.isPinned } : m)),
     );
   };
 
@@ -1493,6 +1565,7 @@ export default function App() {
       showNotice('Ya hay una llamada de voz activa o en curso.');
       return;
     }
+    playWebSound('ui');
     setVoiceCallPeerId(peerId);
     setVoiceCallPeerNick(peerNick);
     setVoiceCallMuted(false);
@@ -1502,7 +1575,16 @@ export default function App() {
     showNotice(`Iniciando llamada de voz P2P cifrada con ${peerNick}...`);
   };
 
+  const acceptIncomingVoiceCall = () => {
+    if (voiceCallState !== 2) return;
+    playWebSound('ui');
+    setVoiceCallSeconds(0);
+    setVoiceCallState(3);
+    showNotice(`Llamada conectada con ${voiceCallPeerNick}.`);
+  };
+
   const hangupVoiceCall = () => {
+    playWebSound('ui');
     setVoiceCallState(0);
     setVoiceCallPeerId('');
     setVoiceCallPeerNick('');
@@ -1751,21 +1833,166 @@ export default function App() {
     );
   };
 
+  const toggleSelectMessage = (msgId: number) => {
+    if (msgId <= 0) return;
+    playWebSound('ui');
+    setSelectedMsgIds((prev) =>
+      prev.includes(msgId) ? prev.filter((id) => id !== msgId) : [...prev, msgId],
+    );
+  };
+
+  const selectAllInScope = () => {
+    const selectable = visibleMessages.filter((m) => !m.isSystem && m.msgId > 0).map((m) => m.msgId);
+    playWebSound('ui');
+    setSelectedMsgIds(selectable);
+  };
+
+  const clearSelection = () => {
+    setSelectedMsgIds([]);
+  };
+
+  const formatMessageCopyText = (msg: ChatMessageItem): string => {
+    if (msg.isDeleted) return '';
+    return (
+      msg.text ||
+      msg.poll?.question ||
+      msg.folderTitle ||
+      msg.fileTitle ||
+      msg.audioTitle ||
+      msg.linkUrl ||
+      ''
+    );
+  };
+
   const handleCopyMessage = (msg: ChatMessageItem) => {
-    const payload =
-      msg.text || msg.folderTitle || msg.fileTitle || msg.audioTitle || msg.linkUrl || '';
+    if (msg.isDeleted) return;
+    const payload = formatMessageCopyText(msg);
     if (!payload) return;
+    playWebSound('ui');
     navigator.clipboard?.writeText(payload).catch(() => {});
     showNotice('Mensaje copiado al portapapeles.');
   };
 
+  const handleCopySelected = () => {
+    const selectedSet = new Set(selectedMsgIds);
+    const items = visibleMessages.filter((m) => selectedSet.has(m.msgId) && !m.isDeleted);
+    const lines = items
+      .map((m) => {
+        const body = formatMessageCopyText(m) || (m.imageUrl ? '[Imagen]' : '');
+        if (!body) return '';
+        return items.length > 1 ? `[${m.timestamp}] ${m.sender}: ${body}` : body;
+      })
+      .filter(Boolean);
+    if (lines.length === 0) return;
+    playWebSound('ui');
+    navigator.clipboard?.writeText(lines.join('\n')).catch(() => {});
+    showNotice(
+      lines.length === 1
+        ? 'Mensaje copiado al portapapeles.'
+        : `${lines.length} mensajes copiados al portapapeles.`,
+    );
+    clearSelection();
+  };
+
+  const toTombstoneMessage = (m: ChatMessageItem): ChatMessageItem => ({
+    ...m,
+    isDeleted: true,
+    isEdited: false,
+    isPinned: false,
+    text: m.isOwn ? 'Eliminaste este mensaje' : 'Se eliminó este mensaje',
+    imageUrl: undefined,
+    audioUrl: undefined,
+    audioDuration: undefined,
+    audioTitle: undefined,
+    fileTitle: undefined,
+    fileMeta: undefined,
+    folderTitle: undefined,
+    folderCount: undefined,
+    linkUrl: undefined,
+    savedPath: undefined,
+    replySender: undefined,
+    replyText: undefined,
+    reactions: undefined,
+    poll: undefined,
+  });
+
   const handleDeleteMessage = (msg: ChatMessageItem) => {
-    setMessages((prev) => prev.filter((m) => m !== msg));
+    playWebSound('ui');
+    const keepTombstone = settings.showDeletedPlaceholder && !msg.isDeleted;
+    if (keepTombstone) {
+      setMessages((prev) => prev.map((m) => (m === msg ? toTombstoneMessage(m) : m)));
+    } else {
+      setMessages((prev) => prev.filter((m) => m !== msg));
+    }
+    setSelectedMsgIds((prev) => prev.filter((id) => id !== msg.msgId));
     if (editingMsg && editingMsg.id === msg.msgId) {
       setEditingMsg(null);
       setDraftText('');
     }
-    showNotice('Mensaje eliminado.');
+    showNotice(keepTombstone ? 'Mensaje eliminado (aviso conservado).' : 'Mensaje eliminado.');
+  };
+
+  const handleDeleteSelected = () => {
+    if (selectedMsgIds.length === 0) return;
+    playWebSound('ui');
+    const selectedSet = new Set(selectedMsgIds);
+    const keepTombstone = settings.showDeletedPlaceholder;
+    setMessages((prev) => {
+      const next: ChatMessageItem[] = [];
+      for (const m of prev) {
+        if (!selectedSet.has(m.msgId)) {
+          next.push(m);
+        } else if (keepTombstone && !m.isDeleted) {
+          next.push(toTombstoneMessage(m));
+        }
+      }
+      return next;
+    });
+    if (editingMsg && selectedSet.has(editingMsg.id)) {
+      setEditingMsg(null);
+      setDraftText('');
+    }
+    const count = selectedMsgIds.length;
+    clearSelection();
+    showNotice(`${count} mensaje(s) eliminado(s).`);
+  };
+
+  const handleOpenForwardSelected = () => {
+    const selectedSet = new Set(selectedMsgIds);
+    const items = visibleMessages.filter((m) => selectedSet.has(m.msgId) && !m.isDeleted);
+    if (items.length === 0) {
+      showNotice('Los mensajes eliminados no se pueden reenviar.');
+      return;
+    }
+    playWebSound('ui');
+    setForwardItems(items);
+  };
+
+  const sanitizeForwardText = (item: ChatMessageItem): string => {
+    const raw = (item.text || '').trim();
+    const hasAttachment = Boolean(
+      item.imageUrl || item.audioUrl || item.audioTitle || item.fileTitle || item.folderTitle,
+    );
+    if (hasAttachment) {
+      if (!raw) return '';
+      const lower = raw.toLowerCase();
+      if (
+        lower === (item.fileTitle || '').toLowerCase() ||
+        lower === (item.folderTitle || '').toLowerCase() ||
+        lower === (item.audioTitle || '').toLowerCase() ||
+        /^[a-z]:\\|^\\\\|^\//.test(raw) ||
+        raw.startsWith('[Imagen') ||
+        raw.startsWith('[Audio') ||
+        raw.startsWith('[Archivo') ||
+        raw.startsWith('[Carpeta')
+      ) {
+        return '';
+      }
+      return raw.startsWith('[Reenviado') ? raw : `[Reenviado de ${item.sender}] ${raw}`;
+    }
+    const base = raw || item.linkUrl || item.poll?.question || '';
+    if (!base) return '';
+    return base.startsWith('[Reenviado') ? base : `[Reenviado de ${item.sender}] ${base}`;
   };
 
   const handleForwardTo = (
@@ -1773,48 +2000,43 @@ export default function App() {
     targetId: string,
     targetLabel: string,
   ) => {
-    if (!forwardMsg) return;
-    const baseText = forwardMsg.text || forwardMsg.linkUrl || '';
-    const fwdText = baseText ? `[Reenviado de ${forwardMsg.sender}] ${baseText}` : '';
+    if (!forwardItems || forwardItems.length === 0) return;
+    playWebSound('ui');
     if (targetKind === 'private') {
       ensureChatTab(targetId, targetLabel, 'private');
-      pushMessage(fwdText, {
-        isOwn: true,
-        privatePeerId: targetId,
-        channel: '#Main',
-        imageUrl: forwardMsg.imageUrl,
-        linkUrl: forwardMsg.linkUrl,
-        folderTitle: forwardMsg.folderTitle,
-        folderCount: forwardMsg.folderCount,
-        fileTitle: forwardMsg.fileTitle,
-        fileMeta: forwardMsg.fileMeta,
-        audioUrl: forwardMsg.audioUrl,
-        audioDuration: forwardMsg.audioDuration,
-        audioTitle: forwardMsg.audioTitle,
-        savedPath: forwardMsg.savedPath,
-      });
-    } else {
-      pushMessage(fwdText, {
-        isOwn: true,
-        channel: targetId,
-        privatePeerId: undefined,
-        imageUrl: forwardMsg.imageUrl,
-        linkUrl: forwardMsg.linkUrl,
-        folderTitle: forwardMsg.folderTitle,
-        folderCount: forwardMsg.folderCount,
-        fileTitle: forwardMsg.fileTitle,
-        fileMeta: forwardMsg.fileMeta,
-        audioUrl: forwardMsg.audioUrl,
-        audioDuration: forwardMsg.audioDuration,
-        audioTitle: forwardMsg.audioTitle,
-        savedPath: forwardMsg.savedPath,
-      });
     }
-    setForwardMsg(null);
-    showNotice(`Mensaje reenviado a ${targetLabel}.`);
+    let forwardedCount = 0;
+    for (const item of forwardItems) {
+      if (item.isDeleted || item.isSystem) continue;
+      const fwdText = sanitizeForwardText(item);
+      pushMessage(fwdText, {
+        isOwn: true,
+        privatePeerId: targetKind === 'private' ? targetId : undefined,
+        channel: targetKind === 'private' ? '#Main' : targetId,
+        imageUrl: item.imageUrl,
+        linkUrl: item.linkUrl,
+        folderTitle: item.folderTitle,
+        folderCount: item.folderCount,
+        fileTitle: item.fileTitle,
+        fileMeta: item.fileMeta,
+        audioUrl: item.audioUrl,
+        audioDuration: item.audioDuration,
+        audioTitle: item.audioTitle,
+        savedPath: item.savedPath,
+      });
+      forwardedCount += 1;
+    }
+    setForwardItems(null);
+    clearSelection();
+    showNotice(
+      forwardedCount === 1
+        ? `Mensaje reenviado a ${targetLabel}.`
+        : `${forwardedCount} mensajes reenviados a ${targetLabel}.`,
+    );
   };
 
   const triggerNudge = () => {
+    playWebSound('ui');
     setIsShaking(true);
     window.setTimeout(() => setIsShaking(false), 450);
     pushMessage(`${settings.nickname} envió un zumbido a la sala.`, { isSystem: true });
@@ -1833,6 +2055,7 @@ export default function App() {
   };
 
   const selectChatTab = (id: string, kind: ChatTabItem['kind']) => {
+    clearSelection();
     setChatTabs((prev) =>
       prev.map((t) => (t.id === id && t.kind === kind ? { ...t, unread: 0 } : t)),
     );
@@ -1862,6 +2085,7 @@ export default function App() {
   };
 
   const openPrivateChat = (peerId: string, nickname: string) => {
+    clearSelection();
     ensureChatTab(peerId, nickname, 'private');
     setPrivateTargetId(peerId);
     setPrivateTargetNick(nickname);
@@ -1888,6 +2112,7 @@ export default function App() {
   const handleJoinChannel = (rawName: string, pass: string) => {
     const clean = rawName.trim();
     if (!clean) return;
+    clearSelection();
     const normalized = clean.startsWith('#') ? clean : `#${clean}`;
     if (!channels.includes(normalized)) {
       setChannels((prev) => [...prev, normalized]);
@@ -1968,6 +2193,7 @@ export default function App() {
       fileMeta: meta,
       savedPath,
     });
+    playWebSound('ui');
   };
 
   const simulateSendFolder = (folderName: string, fileCount = 8) => {
@@ -1997,11 +2223,13 @@ export default function App() {
       folderCount: fileCount,
       savedPath,
     });
+    playWebSound('ui');
     showNotice(`Carpeta "${folderName}" (${fileCount} archivos) enviada.`);
   };
 
   const handleSendAudioFiles = (files: FileList | null) => {
     if (!files || files.length === 0) return;
+    playWebSound('ui');
     Array.from(files).forEach((file) => {
       const url = URL.createObjectURL(file);
       pushMessage('', {
@@ -2050,10 +2278,12 @@ export default function App() {
       audioDuration: dur,
       savedPath: `${settings.downloadDir}\\nota_voz.wav`,
     });
+    playWebSound('ui');
     showNotice(`Nota de voz (${dur}) enviada.`);
   };
 
   const toggleAudioPlay = (msg: ChatMessageItem) => {
+    playWebSound('ui');
     if (playingAudioMsgId === msg.msgId) {
       activeAudioRef.current?.pause();
       activeAudioRef.current = null;
@@ -2077,6 +2307,7 @@ export default function App() {
 
   const handleSendChatImages = (files: FileList | null) => {
     if (!files || files.length === 0) return;
+    playWebSound('ui');
     const targetPeer = privateTargetId
       ? peers.find((p) => p.peerId === privateTargetId)
       : null;
@@ -3112,6 +3343,17 @@ export default function App() {
                     )}
                   </>
                 )}
+                {voiceCallState === 2 && (
+                  <button
+                    type="button"
+                    onClick={acceptIncomingVoiceCall}
+                    className="h-7 px-2.5 rounded text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                    style={{ background: '#16A34A', color: '#FFFFFF' }}
+                  >
+                    <PhoneCall className="w-3.5 h-3.5" />
+                    <span>Aceptar</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={hangupVoiceCall}
@@ -3119,7 +3361,7 @@ export default function App() {
                   style={{ background: '#DC2626', color: '#FFFFFF' }}
                 >
                   <PhoneOff className="w-3.5 h-3.5" />
-                  <span>Colgar</span>
+                  <span>{voiceCallState === 2 ? 'Rechazar' : 'Colgar'}</span>
                 </button>
               </div>
             )}
@@ -3628,7 +3870,11 @@ export default function App() {
                   }
 
                   const avatarUrl = resolveSenderAvatar(msg);
+                  const isDeleted = Boolean(msg.isDeleted);
+                  const inSelectionMode = selectedMsgIds.length > 0;
+                  const isSelected = msg.msgId > 0 && selectedMsgIds.includes(msg.msgId);
                   const canEdit =
+                    !isDeleted &&
                     msg.isOwn &&
                     !msg.imageUrl &&
                     !msg.folderTitle &&
@@ -3639,8 +3885,37 @@ export default function App() {
                   const isTg = layoutStyle === 5;
                   const isMessenger = isWa || isTg;
                   const isAudioPlaying = playingAudioMsgId === msg.msgId;
+                  const openMsgContext = (e: React.MouseEvent) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setContextMessage({ msg, x: e.clientX, y: e.clientY });
+                  };
+                  const handleMsgClick = (e: React.MouseEvent) => {
+                    if (msg.msgId > 0 && (inSelectionMode || e.ctrlKey || e.metaKey)) {
+                      e.stopPropagation();
+                      toggleSelectMessage(msg.msgId);
+                    }
+                  };
 
-                  const quoteBlock = msg.replyText ? (
+                  const selectionCheckbox = inSelectionMode && msg.msgId > 0 ? (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        toggleSelectMessage(msg.msgId);
+                      }}
+                      className="w-5 h-5 mt-1 rounded flex items-center justify-center shrink-0 cursor-pointer transition"
+                      style={{
+                        background: isSelected ? palette.accent : palette.bgControl,
+                        border: `1.5px solid ${isSelected ? palette.accent : palette.borderStrong}`,
+                        color: isSelected ? palette.accentFg : 'transparent',
+                      }}
+                    >
+                      <Check className="w-3.5 h-3.5" />
+                    </button>
+                  ) : null;
+
+                  const quoteBlock = !isDeleted && msg.replyText ? (
                     <div
                       className="mb-1.5 px-2.5 py-1.5 rounded-md border-l-[3px] flex flex-col gap-0.5"
                       style={{
@@ -3675,16 +3950,21 @@ export default function App() {
                     </div>
                   ) : null;
 
-                  const mediaBlocks = (
+                  const mediaBlocks = isDeleted ? null : (
                     <>
                       {msg.imageUrl && (
-                        <div className="mt-1 flex flex-col gap-1">
+                        <div className="mt-1">
                           <div
                             onClick={(e) => {
                               e.stopPropagation();
+                              if (inSelectionMode || e.ctrlKey || e.metaKey) {
+                                if (msg.msgId > 0) toggleSelectMessage(msg.msgId);
+                                return;
+                              }
                               openSimulatedPath('Imagen', msg.savedPath, false);
                             }}
-                            className="rounded-md overflow-hidden border max-w-[300px] cursor-pointer"
+                            onContextMenu={openMsgContext}
+                            className="relative inline-block rounded-md overflow-hidden border max-w-[300px] cursor-pointer"
                             style={{
                               background: palette.bgBase,
                               borderColor: palette.borderSubtle,
@@ -3693,21 +3973,26 @@ export default function App() {
                             <img
                               src={msg.imageUrl}
                               alt="Imagen enviada"
+                              onContextMenu={openMsgContext}
                               className="max-h-[200px] w-auto object-contain block"
                             />
-                          </div>
-                          <div className="flex items-center gap-2">
                             <button
                               type="button"
                               onClick={(e) => {
                                 e.stopPropagation();
                                 revealSimulatedPath('Imagen', msg.savedPath);
                               }}
-                              className="inline-flex items-center gap-1 text-[11px] font-medium cursor-pointer hover:underline"
-                              style={{ color: palette.accent }}
+                              onContextMenu={openMsgContext}
+                              className="absolute bottom-1.5 right-1.5 h-6 px-2 rounded-md inline-flex items-center gap-1 text-[10px] font-semibold cursor-pointer shadow transition hover:opacity-95"
+                              style={{
+                                background: activeSettings.glassEffect ? palette.glassBase : palette.bgBase,
+                                backdropFilter: activeSettings.glassEffect ? 'blur(12px)' : 'none',
+                                color: palette.accent,
+                                border: `1px solid ${palette.glassBorder}`,
+                              }}
                             >
                               <FolderOpen className="w-3 h-3" />
-                              <span>Abrir ubicación</span>
+                              <span>Ubicación</span>
                             </button>
                           </div>
                         </div>
@@ -3717,8 +4002,13 @@ export default function App() {
                         <div
                           onClick={(e) => {
                             e.stopPropagation();
+                            if (inSelectionMode || e.ctrlKey || e.metaKey) {
+                              if (msg.msgId > 0) toggleSelectMessage(msg.msgId);
+                              return;
+                            }
                             openSimulatedPath(msg.folderTitle || 'Carpeta', msg.savedPath, true);
                           }}
+                          onContextMenu={openMsgContext}
                           className="mt-1 p-2.5 rounded-lg border flex items-center gap-2.5 cursor-pointer transition hover:opacity-95 max-w-[310px]"
                           style={{
                             background: isDark ? 'rgba(255,255,255,0.04)' : 'rgba(0,0,0,0.03)',
@@ -3768,8 +4058,13 @@ export default function App() {
                         <div
                           onClick={(e) => {
                             e.stopPropagation();
+                            if (inSelectionMode || e.ctrlKey || e.metaKey) {
+                              if (msg.msgId > 0) toggleSelectMessage(msg.msgId);
+                              return;
+                            }
                             openSimulatedPath(msg.fileTitle || 'Archivo', msg.savedPath, false);
                           }}
+                          onContextMenu={openMsgContext}
                           className="mt-1 p-2.5 rounded-lg border flex items-center gap-2.5 cursor-pointer transition hover:opacity-95 max-w-[310px]"
                           style={{
                             background: isDark ? 'rgba(255,255,255,0.04)' : 'rgba(0,0,0,0.03)',
@@ -3817,6 +4112,7 @@ export default function App() {
 
                       {msg.audioTitle && (
                         <div
+                          onContextMenu={openMsgContext}
                           className="mt-1 p-2 rounded-lg border flex items-center gap-2.5 min-w-[220px] max-w-[300px]"
                           style={{
                             background: isDark ? 'rgba(0,0,0,0.22)' : 'rgba(0,0,0,0.04)',
@@ -3827,6 +4123,10 @@ export default function App() {
                             type="button"
                             onClick={(e) => {
                               e.stopPropagation();
+                              if (inSelectionMode || e.ctrlKey || e.metaKey) {
+                                if (msg.msgId > 0) toggleSelectMessage(msg.msgId);
+                                return;
+                              }
                               toggleAudioPlay(msg);
                             }}
                             {...tipProps(isAudioPlaying ? 'Detener audio' : 'Reproducir audio')}
@@ -3877,8 +4177,8 @@ export default function App() {
                   );
 
                   const actionToolbar = (
-                    <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity shrink-0">
-                      {msg.msgId > 0 && (
+                    <div className="flex items-center gap-0.5 shrink-0">
+                      {!isDeleted && msg.msgId > 0 && (
                         <button
                           type="button"
                           onClick={(e) => {
@@ -3891,7 +4191,7 @@ export default function App() {
                           👍
                         </button>
                       )}
-                      {msg.msgId > 0 && (
+                      {!isDeleted && msg.msgId > 0 && (
                         <button
                           type="button"
                           onClick={(e) => {
@@ -3905,7 +4205,7 @@ export default function App() {
                           <Pin className="w-3.5 h-3.5" />
                         </button>
                       )}
-                      {msg.msgId > 0 && (
+                      {!isDeleted && msg.msgId > 0 && (
                         <button
                           type="button"
                           onClick={(e) => {
@@ -3931,30 +4231,48 @@ export default function App() {
                           <Reply className="w-3.5 h-3.5" />
                         </button>
                       )}
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleCopyMessage(msg);
-                        }}
-                        {...tipProps('Copiar texto del mensaje')}
-                        className="w-6 h-5.5 rounded flex items-center justify-center cursor-pointer transition-all hover:scale-110"
-                        style={{ color: palette.textSecondary }}
-                      >
-                        <Copy className="w-3.5 h-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setForwardMsg(msg);
-                        }}
-                        {...tipProps('Reenviar a otro canal o usuario')}
-                        className="w-6 h-5.5 rounded flex items-center justify-center cursor-pointer transition-all hover:scale-110"
-                        style={{ color: palette.textSecondary }}
-                      >
-                        <Forward className="w-3.5 h-3.5" />
-                      </button>
+                      {!isDeleted && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleCopyMessage(msg);
+                          }}
+                          {...tipProps('Copiar texto del mensaje')}
+                          className="w-6 h-5.5 rounded flex items-center justify-center cursor-pointer transition-all hover:scale-110"
+                          style={{ color: palette.textSecondary }}
+                        >
+                          <Copy className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                      {!isDeleted && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setForwardItems([msg]);
+                          }}
+                          {...tipProps('Reenviar a otro canal o usuario')}
+                          className="w-6 h-5.5 rounded flex items-center justify-center cursor-pointer transition-all hover:scale-110"
+                          style={{ color: palette.textSecondary }}
+                        >
+                          <Forward className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                      {msg.msgId > 0 && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            toggleSelectMessage(msg.msgId);
+                          }}
+                          {...tipProps('Seleccionar mensaje')}
+                          className="w-6 h-5.5 rounded flex items-center justify-center cursor-pointer transition-all hover:scale-110"
+                          style={{ color: isSelected ? palette.accent : palette.textSecondary }}
+                        >
+                          <Check className="w-3.5 h-3.5" />
+                        </button>
+                      )}
                       {canEdit && (
                         <button
                           type="button"
@@ -3987,11 +4305,12 @@ export default function App() {
                     </div>
                   );
 
-                  const pollBlock = msg.poll ? (() => {
+                  const pollBlock = !isDeleted && msg.poll ? (() => {
                     const totalVotes = Object.values(msg.poll.votes).reduce((acc, arr) => acc + arr.length, 0);
                     const myVotes = msg.poll.votes[settings.nickname] || [];
                     return (
                       <div
+                        onContextMenu={openMsgContext}
                         className="mt-1.5 p-2.5 rounded-lg border flex flex-col gap-2 min-w-[240px]"
                         style={{
                           background: isDark ? 'rgba(0,0,0,0.22)' : 'rgba(0,0,0,0.03)',
@@ -4047,7 +4366,7 @@ export default function App() {
                     );
                   })() : null;
 
-                  const reactionsBlock = msg.reactions && Object.keys(msg.reactions).length > 0 ? (
+                  const reactionsBlock = !isDeleted && msg.reactions && Object.keys(msg.reactions).length > 0 ? (
                     <div className="mt-1.5 flex flex-wrap items-center gap-1">
                       {Object.entries(msg.reactions).map(([em, users]) => {
                         const mine = users.includes(settings.nickname);
@@ -4075,7 +4394,7 @@ export default function App() {
                     </div>
                   ) : null;
 
-                  const deliveryBadge = msg.isOwn ? (
+                  const deliveryBadge = msg.isOwn && !isDeleted ? (
                     msg.deliveryStatus === 0 ? (
                       <span className="inline-flex items-center gap-0.5 text-[10px]" style={{ color: '#F59E0B' }} title="En cola offline">
                         <Clock className="w-3 h-3" />
@@ -4090,6 +4409,16 @@ export default function App() {
                     )
                   ) : null;
 
+                  const deletedTombstoneBlock = isDeleted ? (
+                    <div
+                      className="flex items-center gap-1.5 italic text-xs py-0.5"
+                      style={{ color: palette.textMuted }}
+                    >
+                      <Ban className="w-3.5 h-3.5 shrink-0" />
+                      <span>{msg.text || 'Se eliminó este mensaje'}</span>
+                    </div>
+                  ) : null;
+
                   if (layoutStyle === 3) {
                     return (
                       <div
@@ -4097,20 +4426,19 @@ export default function App() {
                         ref={(el) => {
                           if (msg.msgId > 0) msgElementRefs.current[msg.msgId] = el;
                         }}
-                        onContextMenu={(e) => {
-                          e.preventDefault();
-                          setContextMessage({ msg, x: e.clientX, y: e.clientY });
-                        }}
+                        onClick={handleMsgClick}
+                        onContextMenu={openMsgContext}
                         className={`group relative flex flex-wrap items-baseline gap-x-2 gap-y-0.5 px-3 ${padPy} rounded hover:bg-white/5 transition min-w-0`}
                         style={{
-                          background: isSearchActive
+                          background: isSelected || isSearchActive
                             ? palette.bgSelected
                             : isSearchMatch
                               ? palette.infoBg
                               : undefined,
-                          boxShadow: isSearchActive ? `inset 0 0 0 1px ${palette.accent}` : undefined,
+                          boxShadow: isSelected || isSearchActive ? `inset 0 0 0 1px ${palette.accent}` : undefined,
                         }}
                       >
+                        {selectionCheckbox}
                         {msg.timestamp && (
                           <span className="text-[11px] font-mono shrink-0" style={{ color: palette.textMuted }}>
                             [{msg.timestamp}]
@@ -4123,26 +4451,37 @@ export default function App() {
                           &lt;{msg.sender}&gt;
                         </span>
                         <span
-                          className="flex-1 min-w-0 whitespace-pre-wrap break-words [overflow-wrap:anywhere] leading-snug"
-                          style={{ fontSize: `${fontPx}px`, color: palette.textPrimary }}
+                          className={`flex-1 min-w-0 whitespace-pre-wrap break-words [overflow-wrap:anywhere] leading-snug ${isDeleted ? 'italic' : ''}`}
+                          style={{ fontSize: `${fontPx}px`, color: isDeleted ? palette.textMuted : palette.textPrimary }}
                         >
-                          {msg.replyText ? `[Cita ${msg.replySender}: ${msg.replyText}] ` : ''}
-                          {msg.folderTitle
-                            ? `[Carpeta: ${msg.folderTitle}]`
-                            : msg.fileTitle
-                              ? `[Archivo: ${msg.fileTitle}]`
-                              : msg.audioTitle
-                                ? `[Audio: ${msg.audioTitle} (${msg.audioDuration || '00:05'})]`
-                                : msg.text}
-                          {msg.isEdited && (
-                            <span className="ml-1.5 text-[10px] italic" style={{ color: palette.textMuted }}>
-                              (editado)
-                            </span>
-                          )}
+                          {isDeleted
+                            ? `⊘ ${msg.text || 'Se eliminó este mensaje'}`
+                            : (
+                              <>
+                                {msg.replyText ? `[Cita ${msg.replySender}: ${msg.replyText}] ` : ''}
+                                {msg.folderTitle
+                                  ? `[Carpeta: ${msg.folderTitle}]`
+                                  : msg.fileTitle
+                                    ? `[Archivo: ${msg.fileTitle}]`
+                                    : msg.audioTitle
+                                      ? `[Audio: ${msg.audioTitle} (${msg.audioDuration || '00:05'})]`
+                                      : msg.text}
+                                {msg.isEdited && (
+                                  <span className="ml-1.5 text-[10px] italic" style={{ color: palette.textMuted }}>
+                                    (editado)
+                                  </span>
+                                )}
+                              </>
+                            )}
                         </span>
-                        <div className="hidden group-hover:flex items-center px-1.5 py-0.5 rounded-md shadow-md" style={{ background: palette.glassBase, backdropFilter: 'blur(12px)', border: `1px solid ${palette.glassBorder}` }}>
-                          {actionToolbar}
-                        </div>
+                        {!inSelectionMode && (
+                          <div
+                            className="flex items-center px-1.5 py-0.5 rounded-md shadow-md opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto transition-opacity duration-150"
+                            style={{ background: palette.glassBase, backdropFilter: 'blur(12px)', border: `1px solid ${palette.glassBorder}` }}
+                          >
+                            {actionToolbar}
+                          </div>
+                        )}
                       </div>
                     );
                   }
@@ -4154,25 +4493,24 @@ export default function App() {
                         ref={(el) => {
                           if (msg.msgId > 0) msgElementRefs.current[msg.msgId] = el;
                         }}
-                        onContextMenu={(e) => {
-                          e.preventDefault();
-                          setContextMessage({ msg, x: e.clientX, y: e.clientY });
-                        }}
-                        className={`px-2 ${padPy} min-w-0`}
+                        onClick={handleMsgClick}
+                        onContextMenu={openMsgContext}
+                        className={`flex items-start gap-2 px-2 ${padPy} min-w-0`}
                       >
+                        {selectionCheckbox}
                         <div
-                          className="group relative w-full min-w-0 px-3.5 py-2.5 transition"
+                          className="group relative flex-1 min-w-0 px-3.5 py-2.5 transition"
                           style={{
                             borderRadius: radiusCss,
-                            background: isSearchActive
+                            background: isSelected || isSearchActive
                               ? palette.bgSelected
                               : msg.isOwn
                                 ? palette.ownBubbleBg
                                 : hasCustomChatBg
                                   ? palette.glassSurface
                                   : palette.bgSurface,
-                            border: `${isSearchActive ? '2px' : '1px'} solid ${
-                              isSearchActive || isSearchMatch
+                            border: `${isSelected || isSearchActive ? '2px' : '1px'} solid ${
+                              isSelected || isSearchActive || isSearchMatch
                                 ? palette.accent
                                 : msg.isOwn
                                   ? palette.ownBubbleBorder
@@ -4208,29 +4546,37 @@ export default function App() {
                                 {msg.timestamp}
                               </span>
                             )}
-                            {msg.isEdited && (
+                            {!isDeleted && msg.isEdited && (
                               <span className="text-[10px] italic shrink-0" style={{ color: palette.textMuted }}>
                                 (editado)
                               </span>
                             )}
                           </div>
-                          <div
-                            className="hidden group-hover:flex absolute top-2 right-2.5 z-10 px-1.5 py-0.5 rounded-lg shadow-lg"
-                            style={{
-                              background: palette.glassBase,
-                              backdropFilter: 'blur(14px)',
-                              border: `1px solid ${palette.glassBorder}`,
-                            }}
-                          >
-                            {actionToolbar}
-                          </div>
-                          {quoteBlock}
-                          {mediaBlocks}
-                          {msg.text && renderMarkdownContent(`${msg.msgId}-${idx}-card`, msg.text)}
-                          {pollBlock}
-                          {reactionsBlock}
-                          {msg.isOwn && (
-                            <div className="mt-1 flex justify-end">{deliveryBadge}</div>
+                          {!inSelectionMode && (
+                            <div
+                              className="flex items-center absolute top-1.5 right-2 z-10 px-1.5 py-0.5 rounded-lg shadow-lg opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto transition-opacity duration-150"
+                              style={{
+                                background: palette.glassBase,
+                                backdropFilter: 'blur(14px)',
+                                border: `1px solid ${palette.glassBorder}`,
+                              }}
+                            >
+                              {actionToolbar}
+                            </div>
+                          )}
+                          {isDeleted ? (
+                            deletedTombstoneBlock
+                          ) : (
+                            <>
+                              {quoteBlock}
+                              {mediaBlocks}
+                              {msg.text && renderMarkdownContent(`${msg.msgId}-${idx}-card`, msg.text)}
+                              {pollBlock}
+                              {reactionsBlock}
+                              {msg.isOwn && (
+                                <div className="mt-1 flex justify-end">{deliveryBadge}</div>
+                              )}
+                            </>
                           )}
                         </div>
                       </div>
@@ -4255,7 +4601,7 @@ export default function App() {
                           : hasCustomChatBg
                             ? palette.glassSurface
                             : palette.bgSurface;
-                  const bubbleBorder = isSearchActive || isSearchMatch
+                  const bubbleBorder = isSelected || isSearchActive || isSearchMatch
                     ? palette.accent
                     : isWa
                       ? msg.isOwn
@@ -4279,14 +4625,13 @@ export default function App() {
                       ref={(el) => {
                         if (msg.msgId > 0) msgElementRefs.current[msg.msgId] = el;
                       }}
-                      onContextMenu={(e) => {
-                        e.preventDefault();
-                        setContextMessage({ msg, x: e.clientX, y: e.clientY });
-                      }}
+                      onClick={handleMsgClick}
+                      onContextMenu={openMsgContext}
                       className={`flex items-start gap-2 px-2 ${padPy} min-w-0 ${
                         msg.isOwn && isBubbles ? 'justify-end' : 'justify-start'
                       }`}
                     >
+                      {selectionCheckbox}
                       {activeSettings.showAvatarsInChat && !(msg.isOwn && isBubbles) && (
                         <div
                           className="w-7.5 h-7.5 rounded-full flex items-center justify-center overflow-hidden shrink-0 mt-0.5"
@@ -4314,8 +4659,8 @@ export default function App() {
                             : isBubbles
                               ? radiusCss
                               : '6px',
-                          background: isSearchActive ? palette.bgSelected : bubbleBg,
-                          border: `${isSearchActive ? '2px' : '1px'} solid ${bubbleBorder}`,
+                          background: isSelected || isSearchActive ? palette.bgSelected : bubbleBg,
+                          border: `${isSelected || isSearchActive ? '2px' : '1px'} solid ${bubbleBorder}`,
                         }}
                       >
                         <div className="flex items-center flex-wrap gap-1.5 mb-1 min-w-0">
@@ -4340,66 +4685,74 @@ export default function App() {
                               {msg.timestamp}
                             </span>
                           )}
-                          {msg.isEdited && (
+                          {!isDeleted && msg.isEdited && (
                             <span className="text-[10px] italic shrink-0" style={{ color: palette.textMuted }}>
                               (editado)
                             </span>
                           )}
                         </div>
-                        <div
-                          className="hidden group-hover:flex absolute -top-3 right-2 z-10 px-1.5 py-0.5 rounded-lg shadow-lg"
-                          style={{
-                            background: palette.glassBase,
-                            backdropFilter: 'blur(14px)',
-                            border: `1px solid ${palette.glassBorder}`,
-                          }}
-                        >
-                          {actionToolbar}
-                        </div>
-
-                        {quoteBlock}
-                        {mediaBlocks}
-
-                        {msg.text && renderMarkdownContent(`${msg.msgId}-${idx}-bubble`, msg.text)}
-                        {pollBlock}
-
-                        {msg.linkUrl && !msg.imageUrl && !msg.text.includes(msg.linkUrl) && (
-                          <div className="mt-1.5 inline-flex max-w-full">
-                            <span
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                showNotice(`Enlace: ${msg.linkUrl}`);
-                              }}
-                              className="inline-flex items-center gap-1.5 px-2 py-1 rounded text-xs font-semibold cursor-pointer max-w-full"
-                              style={{
-                                background: palette.bgSurfaceAlt,
-                                color: palette.accent,
-                                border: `1px solid ${palette.borderSubtle}`,
-                              }}
-                            >
-                              <LinkIcon className="w-3.5 h-3.5 shrink-0" />
-                              <span className="truncate">{msg.linkUrl}</span>
-                            </span>
+                        {!inSelectionMode && (
+                          <div
+                            className="flex items-center absolute top-1.5 right-2 z-10 px-1.5 py-0.5 rounded-lg shadow-lg opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto transition-opacity duration-150"
+                            style={{
+                              background: palette.glassBase,
+                              backdropFilter: 'blur(14px)',
+                              border: `1px solid ${palette.glassBorder}`,
+                            }}
+                          >
+                            {actionToolbar}
                           </div>
                         )}
 
-                        {reactionsBlock}
+                        {isDeleted ? (
+                          deletedTombstoneBlock
+                        ) : (
+                          <>
+                            {quoteBlock}
+                            {mediaBlocks}
 
-                        {(isMessenger || msg.isOwn || msg.isPinned) && (
-                          <div className="mt-1 flex items-center justify-end gap-1.5">
-                            {msg.isPinned && (
-                              <span className="text-[10px] inline-flex items-center gap-0.5" style={{ color: palette.accent }}>
-                                <Pin className="w-2.5 h-2.5" />
-                                Fijado
-                              </span>
+                            {msg.text && renderMarkdownContent(`${msg.msgId}-${idx}-bubble`, msg.text)}
+                            {pollBlock}
+
+                            {msg.linkUrl && !msg.imageUrl && !msg.text.includes(msg.linkUrl) && (
+                              <div className="mt-1.5 inline-flex max-w-full">
+                                <span
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    showNotice(`Enlace: ${msg.linkUrl}`);
+                                  }}
+                                  className="inline-flex items-center gap-1.5 px-2 py-1 rounded text-xs font-semibold cursor-pointer max-w-full"
+                                  style={{
+                                    background: palette.bgSurfaceAlt,
+                                    color: palette.accent,
+                                    border: `1px solid ${palette.borderSubtle}`,
+                                  }}
+                                >
+                                  <LinkIcon className="w-3.5 h-3.5 shrink-0" />
+                                  <span className="truncate">{msg.linkUrl}</span>
+                                </span>
+                              </div>
                             )}
-                            {isMessenger && msg.timestamp && (
-                              <span className="text-[10px] tabular-nums" style={{ color: palette.textMuted }}>
-                                {msg.timestamp}
-                              </span>
+
+                            {reactionsBlock}
+
+                            {(isMessenger || msg.isOwn || msg.isPinned) && (
+                              <div className="mt-1 flex items-center justify-end gap-1.5">
+                                {msg.isPinned && (
+                                  <span className="text-[10px] inline-flex items-center gap-0.5" style={{ color: palette.accent }}>
+                                    <Pin className="w-2.5 h-2.5" />
+                                    Fijado
+                                  </span>
+                                )}
+                                {isMessenger && msg.timestamp && (
+                                  <span className="text-[10px] tabular-nums" style={{ color: palette.textMuted }}>
+                                    {msg.timestamp}
+                                  </span>
+                                )}
+                                {deliveryBadge}
+                              </div>
                             )}
-                            {deliveryBadge}
-                          </div>
+                          </>
                         )}
                       </div>
 
@@ -4455,6 +4808,89 @@ export default function App() {
                 style={{ color: palette.textMuted }}
               >
                 {typingHint}
+              </div>
+            )}
+
+            {/* Barra Flotante de Selección Múltiple */}
+            {selectedMsgIds.length > 0 && (
+              <div className="px-4 pb-1.5">
+                <div
+                  className="px-3 py-2 rounded-xl flex flex-wrap items-center gap-2 shadow-lg"
+                  style={{
+                    background: activeSettings.glassEffect ? palette.glassBase : palette.bgSurface,
+                    backdropFilter: activeSettings.glassEffect ? 'blur(16px)' : 'none',
+                    border: `1px solid ${palette.accent}`,
+                  }}
+                >
+                  <button
+                    type="button"
+                    onClick={clearSelection}
+                    {...tipProps('Cancelar selección (Esc)')}
+                    className="w-7 h-7 rounded-md flex items-center justify-center cursor-pointer hover:opacity-80"
+                    style={{ color: palette.textPrimary }}
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                  <span
+                    className="text-xs font-bold flex-1 min-w-[120px]"
+                    style={{ color: palette.accent }}
+                  >
+                    {selectedMsgIds.length === 1
+                      ? '1 mensaje seleccionado'
+                      : `${selectedMsgIds.length} mensajes seleccionados`}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={selectAllInScope}
+                    className="h-7 px-2.5 rounded-md text-xs font-semibold cursor-pointer"
+                    style={{
+                      background: palette.bgControl,
+                      color: palette.textPrimary,
+                      border: `1px solid ${palette.borderSubtle}`,
+                    }}
+                  >
+                    Todos
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleCopySelected}
+                    className="h-7 px-2.5 rounded-md text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                    style={{
+                      background: palette.bgControl,
+                      color: palette.textPrimary,
+                      border: `1px solid ${palette.borderSubtle}`,
+                    }}
+                  >
+                    <Copy className="w-3.5 h-3.5" />
+                    <span>Copiar</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleOpenForwardSelected}
+                    className="h-7 px-2.5 rounded-md text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                    style={{
+                      background: palette.bgControl,
+                      color: palette.textPrimary,
+                      border: `1px solid ${palette.borderSubtle}`,
+                    }}
+                  >
+                    <Forward className="w-3.5 h-3.5" />
+                    <span>Reenviar</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleDeleteSelected}
+                    className="h-7 px-2.5 rounded-md text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                    style={{
+                      background: palette.dangerBg,
+                      color: palette.dangerFg,
+                      border: `1px solid ${palette.borderSubtle}`,
+                    }}
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Eliminar</span>
+                  </button>
+                </div>
               </div>
             )}
 
@@ -5886,7 +6322,7 @@ export default function App() {
                 className="absolute w-52 p-1.5 rounded-lg flex flex-col gap-0.5 shadow-xl"
                 style={{
                   left: `${Math.max(12, Math.min(windowSize.width - 220, contextMessage.x))}px`,
-                  top: `${Math.max(50, Math.min(windowSize.height - 230, contextMessage.y))}px`,
+                  top: `${Math.max(50, Math.min(windowSize.height - 280, contextMessage.y))}px`,
                   background: activeSettings.glassEffect ? palette.glassBase : palette.bgBase,
                   backdropFilter: activeSettings.glassEffect ? 'blur(18px)' : 'none',
                   WebkitBackdropFilter: activeSettings.glassEffect ? 'blur(18px)' : 'none',
@@ -5900,7 +6336,7 @@ export default function App() {
                   {contextMessage.msg.sender}
                 </div>
                 <div className="h-[1px]" style={{ background: palette.borderSubtle }} />
-                {contextMessage.msg.msgId > 0 && (
+                {!contextMessage.msg.isDeleted && contextMessage.msg.msgId > 0 && (
                   <div className="flex items-center justify-between px-1 py-1 gap-0.5">
                     {QUICK_REACTIONS.map((em) => (
                       <button
@@ -5917,7 +6353,7 @@ export default function App() {
                     ))}
                   </div>
                 )}
-                {contextMessage.msg.msgId > 0 && (
+                {!contextMessage.msg.isDeleted && contextMessage.msg.msgId > 0 && (
                   <button
                     type="button"
                     onClick={() => {
@@ -5931,7 +6367,7 @@ export default function App() {
                     <span>{contextMessage.msg.isPinned ? 'Desfijar mensaje' : 'Fijar mensaje'}</span>
                   </button>
                 )}
-                {contextMessage.msg.msgId > 0 && (
+                {!contextMessage.msg.isDeleted && contextMessage.msg.msgId > 0 && (
                   <button
                     type="button"
                     onClick={() => {
@@ -5958,55 +6394,79 @@ export default function App() {
                     <span>Responder</span>
                   </button>
                 )}
-                <button
-                  type="button"
-                  onClick={() => {
-                    handleCopyMessage(contextMessage.msg);
-                    setContextMessage(null);
-                  }}
-                  className="h-8 px-2 rounded flex items-center gap-2 text-xs cursor-pointer hover:opacity-90"
-                  style={{ color: palette.textPrimary }}
-                >
-                  <Copy className="w-3.5 h-3.5" />
-                  <span>Copiar</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setForwardMsg(contextMessage.msg);
-                    setContextMessage(null);
-                  }}
-                  className="h-8 px-2 rounded flex items-center gap-2 text-xs cursor-pointer hover:opacity-90"
-                  style={{ color: palette.textPrimary }}
-                >
-                  <Forward className="w-3.5 h-3.5" />
-                  <span>Reenviar</span>
-                </button>
-                {(contextMessage.msg.savedPath ||
-                  contextMessage.msg.folderTitle ||
-                  contextMessage.msg.fileTitle ||
-                  contextMessage.msg.imageUrl ||
-                  contextMessage.msg.audioTitle) && (
+                {!contextMessage.msg.isDeleted && (
                   <button
                     type="button"
                     onClick={() => {
-                      revealSimulatedPath(
-                        contextMessage.msg.folderTitle ||
-                          contextMessage.msg.fileTitle ||
-                          contextMessage.msg.audioTitle ||
-                          'Archivo',
-                        contextMessage.msg.savedPath,
-                      );
+                      handleCopyMessage(contextMessage.msg);
                       setContextMessage(null);
                     }}
                     className="h-8 px-2 rounded flex items-center gap-2 text-xs cursor-pointer hover:opacity-90"
                     style={{ color: palette.textPrimary }}
                   >
-                    <FolderOpen className="w-3.5 h-3.5" />
-                    <span>Abrir ubicación</span>
+                    <Copy className="w-3.5 h-3.5" />
+                    <span>Copiar</span>
                   </button>
                 )}
-                {contextMessage.msg.isOwn &&
+                {!contextMessage.msg.isDeleted && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setForwardItems([contextMessage.msg]);
+                      setContextMessage(null);
+                    }}
+                    className="h-8 px-2 rounded flex items-center gap-2 text-xs cursor-pointer hover:opacity-90"
+                    style={{ color: palette.textPrimary }}
+                  >
+                    <Forward className="w-3.5 h-3.5" />
+                    <span>Reenviar</span>
+                  </button>
+                )}
+                {contextMessage.msg.msgId > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      toggleSelectMessage(contextMessage.msg.msgId);
+                      setContextMessage(null);
+                    }}
+                    className="h-8 px-2 rounded flex items-center gap-2 text-xs cursor-pointer hover:opacity-90"
+                    style={{ color: palette.textPrimary }}
+                  >
+                    <Check className="w-3.5 h-3.5" style={{ color: palette.accent }} />
+                    <span>
+                      {selectedMsgIds.includes(contextMessage.msg.msgId)
+                        ? 'Deseleccionar'
+                        : 'Seleccionar mensaje'}
+                    </span>
+                  </button>
+                )}
+                {!contextMessage.msg.isDeleted &&
+                  (contextMessage.msg.savedPath ||
+                    contextMessage.msg.folderTitle ||
+                    contextMessage.msg.fileTitle ||
+                    contextMessage.msg.imageUrl ||
+                    contextMessage.msg.audioTitle) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        revealSimulatedPath(
+                          contextMessage.msg.folderTitle ||
+                            contextMessage.msg.fileTitle ||
+                            contextMessage.msg.audioTitle ||
+                            'Archivo',
+                          contextMessage.msg.savedPath,
+                        );
+                        setContextMessage(null);
+                      }}
+                      className="h-8 px-2 rounded flex items-center gap-2 text-xs cursor-pointer hover:opacity-90"
+                      style={{ color: palette.textPrimary }}
+                    >
+                      <FolderOpen className="w-3.5 h-3.5" />
+                      <span>Abrir ubicación</span>
+                    </button>
+                  )}
+                {!contextMessage.msg.isDeleted &&
+                  contextMessage.msg.isOwn &&
                   !contextMessage.msg.imageUrl &&
                   !contextMessage.msg.folderTitle &&
                   !contextMessage.msg.fileTitle &&
@@ -6045,12 +6505,12 @@ export default function App() {
             </div>
           )}
 
-          {/* Modal Reenviar Mensaje */}
-          {forwardMsg && (
+          {/* Modal Reenviar Mensaje(s) */}
+          {forwardItems && forwardItems.length > 0 && (
             <div
               className="fixed inset-0 z-50 flex items-center justify-center p-4"
               style={{ background: 'rgba(0,0,0,0.55)' }}
-              onClick={() => setForwardMsg(null)}
+              onClick={() => setForwardItems(null)}
             >
               <div
                 onClick={(e) => e.stopPropagation()}
@@ -6066,11 +6526,13 @@ export default function App() {
                 <div className="flex items-center gap-2">
                   <Forward className="w-4 h-4" style={{ color: palette.accent }} />
                   <span className="text-sm font-bold flex-1" style={{ color: palette.textPrimary }}>
-                    Reenviar mensaje
+                    {forwardItems.length === 1
+                      ? 'Reenviar mensaje'
+                      : `Reenviar ${forwardItems.length} mensajes`}
                   </span>
                   <button
                     type="button"
-                    onClick={() => setForwardMsg(null)}
+                    onClick={() => setForwardItems(null)}
                     className="w-7 h-7 rounded flex items-center justify-center cursor-pointer"
                     style={{ color: palette.textPrimary }}
                   >
@@ -6086,10 +6548,22 @@ export default function App() {
                   }}
                 >
                   <div className="font-bold" style={{ color: palette.accent }}>
-                    De: {forwardMsg.sender}
+                    {forwardItems.length === 1
+                      ? `De: ${forwardItems[0].sender}`
+                      : `Selección múltiple (${forwardItems.length})`}
                   </div>
                   <div className="break-words" style={{ color: palette.textSecondary }}>
-                    {forwardMsg.text || forwardMsg.linkUrl || 'Imagen adjunta'}
+                    {forwardItems.length === 1
+                      ? forwardItems[0].folderTitle
+                        ? `Carpeta: ${forwardItems[0].folderTitle}`
+                        : forwardItems[0].fileTitle
+                          ? `Archivo: ${forwardItems[0].fileTitle}`
+                          : forwardItems[0].audioTitle
+                            ? `Audio: ${forwardItems[0].audioTitle}`
+                            : forwardItems[0].imageUrl
+                              ? 'Imagen adjunta'
+                              : forwardItems[0].text || forwardItems[0].linkUrl || 'Mensaje'
+                      : `${forwardItems.length} elemento(s) listo(s) para reenviar con sus archivos adjuntos.`}
                   </div>
                 </div>
 
@@ -6801,6 +7275,8 @@ export default function App() {
                     { key: 'sndPresenceEnabled' as const, label: 'Sonido conexión/desc.' },
                     { key: 'sndNudgeEnabled' as const, label: 'Sonido zumbido' },
                     { key: 'sndMassEnabled' as const, label: 'Sonido aviso masivo' },
+                    { key: 'sndCallEnabled' as const, label: 'Timbre llamada entrante' },
+                    { key: 'sndUiEnabled' as const, label: 'Sonidos de interfaz' },
                   ].map((item) => (
                     <div key={item.key} className="flex items-center gap-2">
                       <div style={{ width: `${labelWidth}px` }} className="shrink-0">
@@ -6864,6 +7340,12 @@ export default function App() {
                     checked={draftSettings.ephemeralMode}
                     onChange={(v) => setDraftSettings((s) => ({ ...s, ephemeralMode: v }))}
                     label="Modo efímero / incógnito (sin persistencia)"
+                    palette={palette}
+                  />
+                  <FluentCheckbox
+                    checked={draftSettings.showDeletedPlaceholder}
+                    onChange={(v) => setDraftSettings((s) => ({ ...s, showDeletedPlaceholder: v }))}
+                    label="Mostrar aviso 'Mensaje eliminado' en el chat al borrar (estilo WhatsApp)"
                     palette={palette}
                   />
                   <FluentCheckbox

@@ -138,6 +138,8 @@ pub struct SoundEventsConfig {
     pub peer_presence: SoundRule,
     pub nudge: SoundRule,
     pub mass_message: SoundRule,
+    pub incoming_call: SoundRule,
+    pub ui_interactions: SoundRule,
 }
 
 impl Default for SoundEventsConfig {
@@ -152,6 +154,8 @@ impl Default for SoundEventsConfig {
             },
             nudge: SoundRule::enabled_default(),
             mass_message: SoundRule::enabled_default(),
+            incoming_call: SoundRule::enabled_default(),
+            ui_interactions: SoundRule::enabled_default(),
         }
     }
 }
@@ -180,6 +184,7 @@ pub struct PrivacyConfig {
     pub ephemeral_mode: bool,
     pub send_typing_indicator: bool,
     pub auto_away_minutes: u32,
+    pub show_deleted_placeholder: bool,
     pub trusted_peers: Vec<TrustedPeerEntry>,
     pub blocked_peer_ids: Vec<String>,
 }
@@ -192,6 +197,7 @@ impl Default for PrivacyConfig {
             ephemeral_mode: false,
             send_typing_indicator: true,
             auto_away_minutes: 10,
+            show_deleted_placeholder: true,
             trusted_peers: Vec::new(),
             blocked_peer_ids: Vec::new(),
         }

@@ -22,6 +22,7 @@ pub struct StoredMessage {
     pub is_system: bool,
     pub is_edited: bool,
     pub is_pinned: bool,
+    pub is_deleted: bool,
     pub delivery_status: u8,
     pub timestamp_unix_ms: u64,
 }
@@ -126,6 +127,7 @@ impl HistoryStore {
                 wire_msg_id INTEGER NOT NULL DEFAULT 0,
                 is_edited INTEGER NOT NULL DEFAULT 0,
                 is_pinned INTEGER NOT NULL DEFAULT 0,
+                is_deleted INTEGER NOT NULL DEFAULT 0,
                 delivery_status INTEGER NOT NULL DEFAULT 1
             );
             CREATE INDEX IF NOT EXISTS idx_messages_scope
@@ -177,6 +179,7 @@ impl HistoryStore {
         let mut has_wire = false;
         let mut has_edited = false;
         let mut has_pinned = false;
+        let mut has_deleted = false;
         let mut has_delivery = false;
         {
             let mut stmt = conn.prepare("PRAGMA table_info(messages)")?;
@@ -186,6 +189,7 @@ impl HistoryStore {
                     "wire_msg_id" => has_wire = true,
                     "is_edited" => has_edited = true,
                     "is_pinned" => has_pinned = true,
+                    "is_deleted" => has_deleted = true,
                     "delivery_status" => has_delivery = true,
                     _ => {}
                 }
@@ -206,6 +210,12 @@ impl HistoryStore {
         if !has_pinned {
             conn.execute(
                 "ALTER TABLE messages ADD COLUMN is_pinned INTEGER NOT NULL DEFAULT 0",
+                [],
+            )?;
+        }
+        if !has_deleted {
+            conn.execute(
+                "ALTER TABLE messages ADD COLUMN is_deleted INTEGER NOT NULL DEFAULT 0",
                 [],
             )?;
         }
@@ -233,6 +243,7 @@ impl HistoryStore {
         let edited: i32 = row.get(9)?;
         let pinned: i32 = row.get(10)?;
         let delivery: i32 = row.get(11)?;
+        let deleted: i32 = row.get(12)?;
         Ok(StoredMessage {
             id: row.get(0)?,
             scope_type: row.get(1)?,
@@ -245,6 +256,7 @@ impl HistoryStore {
             wire_msg_id: wire.max(0) as u64,
             is_edited: edited != 0,
             is_pinned: pinned != 0,
+            is_deleted: deleted != 0,
             delivery_status: delivery.clamp(0, 2) as u8,
         })
     }
@@ -261,8 +273,8 @@ impl HistoryStore {
             "INSERT INTO messages (
                 scope_type, scope_name, sender_peer_id, sender_nick,
                 body, is_system, timestamp_unix_ms, wire_msg_id, is_edited,
-                is_pinned, delivery_status
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                is_pinned, delivery_status, is_deleted
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
             params![
                 msg.scope_type,
                 msg.scope_name,
@@ -275,6 +287,7 @@ impl HistoryStore {
                 i32::from(msg.is_edited),
                 i32::from(msg.is_pinned),
                 i32::from(msg.delivery_status),
+                i32::from(msg.is_deleted),
             ],
         )?;
         let row_id = guard.last_insert_rowid();
@@ -302,7 +315,7 @@ impl HistoryStore {
         let mut stmt = guard.prepare(
             "SELECT id, scope_type, scope_name, sender_peer_id, sender_nick,
                     body, is_system, timestamp_unix_ms, wire_msg_id, is_edited,
-                    is_pinned, delivery_status
+                    is_pinned, delivery_status, is_deleted
              FROM (
                  SELECT * FROM messages
                  WHERE scope_type = ?1 AND scope_name = ?2
@@ -376,9 +389,9 @@ impl HistoryStore {
             let mut stmt = guard.prepare(
                 "SELECT id, scope_type, scope_name, sender_peer_id, sender_nick,
                         body, is_system, timestamp_unix_ms, wire_msg_id, is_edited,
-                        is_pinned, delivery_status
+                        is_pinned, delivery_status, is_deleted
                  FROM messages
-                 WHERE scope_type = ?1 AND scope_name = ?2 AND is_system = 0
+                 WHERE scope_type = ?1 AND scope_name = ?2 AND is_system = 0 AND is_deleted = 0
                    AND (LOWER(body) LIKE ?3 OR LOWER(sender_nick) LIKE ?3)
                  ORDER BY id DESC
                  LIMIT ?4",
@@ -392,9 +405,9 @@ impl HistoryStore {
             let mut stmt = guard.prepare(
                 "SELECT id, scope_type, scope_name, sender_peer_id, sender_nick,
                         body, is_system, timestamp_unix_ms, wire_msg_id, is_edited,
-                        is_pinned, delivery_status
+                        is_pinned, delivery_status, is_deleted
                  FROM messages
-                 WHERE is_system = 0
+                 WHERE is_system = 0 AND is_deleted = 0
                    AND (LOWER(body) LIKE ?1 OR LOWER(sender_nick) LIKE ?1 OR LOWER(scope_name) LIKE ?1)
                  ORDER BY id DESC
                  LIMIT ?2",
@@ -457,9 +470,9 @@ impl HistoryStore {
         let mut stmt = guard.prepare(
             "SELECT id, scope_type, scope_name, sender_peer_id, sender_nick,
                     body, is_system, timestamp_unix_ms, wire_msg_id, is_edited,
-                    is_pinned, delivery_status
+                    is_pinned, delivery_status, is_deleted
              FROM messages
-             WHERE scope_type = ?1 AND scope_name = ?2 AND is_pinned = 1
+             WHERE scope_type = ?1 AND scope_name = ?2 AND is_pinned = 1 AND is_deleted = 0
              ORDER BY id DESC
              LIMIT 25",
         )?;
@@ -884,6 +897,65 @@ impl HistoryStore {
         Ok(())
     }
 
+    pub fn mark_message_deleted(&self, id: i64, placeholder_body: &str) -> Result<()> {
+        let Some(ref mutex) = self.conn else {
+            return Ok(());
+        };
+        let guard = mutex
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Mutex de SQLite envenenado"))?;
+        if let Ok((scope_type, scope_name, wire_msg_id)) = guard.query_row(
+            "SELECT scope_type, scope_name, wire_msg_id FROM messages WHERE id = ?1",
+            params![id],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)?,
+                ))
+            },
+        ) && wire_msg_id > 0
+        {
+            let _ = guard.execute(
+                "DELETE FROM message_reactions
+                 WHERE scope_type = ?1 AND scope_name = ?2 AND wire_msg_id = ?3",
+                params![scope_type, scope_name, wire_msg_id],
+            );
+        }
+        guard.execute(
+            "UPDATE messages
+             SET body = ?1, is_deleted = 1, is_pinned = 0, is_edited = 0
+             WHERE id = ?2",
+            params![placeholder_body, id],
+        )?;
+        Ok(())
+    }
+
+    pub fn mark_message_deleted_by_wire(
+        &self,
+        sender_peer_id: &str,
+        wire_msg_id: u64,
+        placeholder_body: &str,
+    ) -> Result<()> {
+        let Some(ref mutex) = self.conn else {
+            return Ok(());
+        };
+        let guard = mutex
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Mutex de SQLite envenenado"))?;
+        let _ = guard.execute(
+            "DELETE FROM message_reactions WHERE wire_msg_id = ?1",
+            params![wire_msg_id as i64],
+        );
+        guard.execute(
+            "UPDATE messages
+             SET body = ?1, is_deleted = 1, is_pinned = 0, is_edited = 0
+             WHERE sender_peer_id = ?2 AND wire_msg_id = ?3",
+            params![placeholder_body, sender_peer_id, wire_msg_id as i64],
+        )?;
+        Ok(())
+    }
+
     pub fn delete_message(&self, id: i64) -> Result<()> {
         let Some(ref mutex) = self.conn else {
             return Ok(());
@@ -1032,6 +1104,7 @@ mod tests {
                     is_system: false,
                     is_edited: false,
                     is_pinned: false,
+                    is_deleted: false,
                     delivery_status: DELIVERY_SENT,
                     timestamp_unix_ms: i,
                 })
@@ -1147,6 +1220,7 @@ mod tests {
                     wire_msg_id: 900 + idx,
                     is_edited: false,
                     is_pinned: false,
+                    is_deleted: false,
                     delivery_status: 1,
                 })
                 .expect("hist insert");
@@ -1159,5 +1233,22 @@ mod tests {
             .load_recent_including("channel", "#Main", Some(old_id), 3)
             .expect("load including");
         assert!(loaded_with_target.iter().any(|m| m.id == old_id));
+
+        store
+            .mark_message_deleted(id, "Eliminaste este mensaje")
+            .expect("soft delete");
+        let after_soft = store
+            .load_recent("channel", "#Main", 50)
+            .expect("load soft");
+        let tomb = after_soft.iter().find(|m| m.id == id).expect("tombstone");
+        assert!(tomb.is_deleted);
+        assert!(!tomb.is_pinned);
+        assert_eq!(tomb.body, "Eliminaste este mensaje");
+        assert!(
+            store
+                .search_messages("Eliminaste", None, 10)
+                .expect("search deleted")
+                .is_empty()
+        );
     }
 }

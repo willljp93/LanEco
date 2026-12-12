@@ -93,6 +93,8 @@ export component MainWindow inherits Window {
     in-out property <bool> voice-call-ptt-held: false;
     in property <bool> voice-peer-speaking: false;
     in property <string> ptt-hotkey-label: "F9";
+    in-out property <bool> selection-mode: false;
+    in property <int> selected-count: 0;
     in-out property <SettingsData> settings;
     in-out property <bool> show-settings: false;
     in-out property <int> settings-tab: 0;
@@ -121,6 +123,12 @@ export component MainWindow inherits Window {
     callback reveal-path-clicked(string);
     callback copy-message-clicked(string);
     callback forward-message-clicked(string, string, string, string, string, string);
+    callback forward-selected-clicked(string, string, string);
+    callback toggle-select-message(int, int, string);
+    callback select-all-messages();
+    callback clear-selection();
+    callback copy-selected-clicked();
+    callback delete-selected-clicked();
     callback edit-message-submitted(int, string, string);
     callback delete-message-clicked(int, string, bool);
     callback copy-peer-id-clicked();
@@ -259,7 +267,9 @@ export component MainWindow inherits Window {
     property <bool> context-msg-is-own: false;
     property <bool> context-msg-has-att: false;
     property <bool> context-msg-is-pinned: false;
+    property <bool> context-msg-is-deleted: false;
     property <bool> show-forward-modal: false;
+    property <bool> forward-is-batch: false;
     property <string> forward-text: "";
     property <string> forward-sender: "";
     property <string> forward-link-url: "";
@@ -339,6 +349,9 @@ export component MainWindow inherits Window {
                 root.show-forward-modal = false;
                 root.context-peer-id = "";
                 root.context-transfer-id = -1;
+                if (root.selection-mode || root.selected-count > 0) {
+                    root.clear-selection();
+                }
                 return EventResult.accept;
             }
             return EventResult.reject;
@@ -466,6 +479,8 @@ export component MainWindow inherits Window {
             voice-call-ptt-held <=> root.voice-call-ptt-held;
             voice-peer-speaking: root.voice-peer-speaking;
             ptt-hotkey-label: root.ptt-hotkey-label;
+            selection-mode <=> root.selection-mode;
+            selected-count: root.selected-count;
 
             send-input(txt) => { root.send-input(txt); }
             typing-edited(txt) => { root.typing-edited(txt); }
@@ -496,10 +511,33 @@ export component MainWindow inherits Window {
                 root.copy-message-clicked(payload);
             }
             forward-message-clicked(txt, sender, url) => {
+                root.forward-is-batch = false;
                 root.forward-text = txt;
                 root.forward-sender = sender;
                 root.forward-link-url = url;
                 root.show-forward-modal = true;
+            }
+            toggle-select-message(mid, did, wid) => {
+                root.toggle-select-message(mid, did, wid);
+            }
+            select-all-messages => {
+                root.select-all-messages();
+            }
+            clear-selection => {
+                root.clear-selection();
+            }
+            copy-selected-clicked => {
+                root.copy-selected-clicked();
+            }
+            forward-selected-clicked => {
+                root.forward-is-batch = true;
+                root.forward-sender = "Selección múltiple (" + root.selected-count + ")";
+                root.forward-text = "Se reenviarán " + root.selected-count + " mensaje(s) seleccionado(s) incluyendo adjuntos multimedia.";
+                root.forward-link-url = "";
+                root.show-forward-modal = true;
+            }
+            delete-selected-clicked => {
+                root.delete-selected-clicked();
             }
             edit-message-submitted(db-id, wire-id, new-text) => {
                 root.edit-message-submitted(db-id, wire-id, new-text);
@@ -538,7 +576,7 @@ export component MainWindow inherits Window {
             stop-voice-record => { root.stop-voice-record(); }
             cancel-voice-record => { root.cancel-voice-record(); }
             toggle-audio-clicked(path) => { root.toggle-audio-clicked(path); }
-            message-context-requested(mid, did, wid, snd, txt, url, is-own, has-att, is-pinned) => {
+            message-context-requested(mid, did, wid, snd, txt, url, is-own, has-att, is-pinned, is-deleted) => {
                 root.context-msg-id = mid;
                 root.context-msg-db-id = did;
                 root.context-msg-wire-id = wid;
@@ -548,6 +586,7 @@ export component MainWindow inherits Window {
                 root.context-msg-is-own = is-own;
                 root.context-msg-has-att = has-att;
                 root.context-msg-is-pinned = is-pinned;
+                root.context-msg-is-deleted = is-deleted;
                 root.show-msg-context = true;
             }
             fix-firewall-clicked => { root.fix-firewall-clicked(); }
@@ -1070,7 +1109,7 @@ export component MainWindow inherits Window {
 
                 Rectangle { height: 1px; background: Theme.divider; }
 
-                if root.context-msg-url != "": Rectangle {
+                if !root.context-msg-is-deleted && root.context-msg-url != "": Rectangle {
                     width: 100%;
                     height: 32px;
                     border-radius: Theme.radius-sm;
@@ -1083,7 +1122,7 @@ export component MainWindow inherits Window {
                             alignment: center;
                             FluentIcon { width: 15px; height: 15px; icon-name: "link"; icon-color: Theme.accent-ink; }
                         }
-                        Text { text: "Abrir enlace / archivo"; color: Theme.text-primary; font-size: 12px; vertical-alignment: center; }
+                        Text { text: root.context-msg-has-att ? "Abrir archivo / imagen" : "Abrir enlace"; color: Theme.text-primary; font-size: 12px; vertical-alignment: center; }
                     }
                     mc-open := TouchArea {
                         mouse-cursor: pointer;
@@ -1094,7 +1133,7 @@ export component MainWindow inherits Window {
                     }
                 }
 
-                if root.context-msg-url != "" && root.context-msg-has-att: Rectangle {
+                if !root.context-msg-is-deleted && root.context-msg-url != "" && root.context-msg-has-att: Rectangle {
                     width: 100%;
                     height: 32px;
                     border-radius: Theme.radius-sm;
@@ -1118,7 +1157,31 @@ export component MainWindow inherits Window {
                     }
                 }
 
-                if root.context-msg-id > 0 || root.context-msg-db-id > 0: Rectangle {
+                if root.context-msg-id > 0 || root.context-msg-db-id > 0 || root.context-msg-wire-id != "": Rectangle {
+                    width: 100%;
+                    height: 32px;
+                    border-radius: Theme.radius-sm;
+                    background: mc-sel.has-hover ? Theme.bg-hover : transparent;
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        spacing: 8px;
+                        VerticalLayout {
+                            alignment: center;
+                            FluentIcon { width: 15px; height: 15px; icon-name: "select-check"; icon-color: Theme.accent-ink; }
+                        }
+                        Text { text: "Seleccionar mensaje"; color: Theme.text-primary; font-size: 12px; vertical-alignment: center; }
+                    }
+                    mc-sel := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.toggle-select-message(root.context-msg-id, root.context-msg-db-id, root.context-msg-wire-id);
+                            root.show-msg-context = false;
+                        }
+                    }
+                }
+
+                if !root.context-msg-is-deleted && (root.context-msg-id > 0 || root.context-msg-db-id > 0): Rectangle {
                     width: 100%;
                     height: 32px;
                     border-radius: Theme.radius-sm;
@@ -1146,7 +1209,7 @@ export component MainWindow inherits Window {
                     }
                 }
 
-                Rectangle {
+                if !root.context-msg-is-deleted && (root.context-msg-text != "" || root.context-msg-url != ""): Rectangle {
                     width: 100%;
                     height: 32px;
                     border-radius: Theme.radius-sm;
@@ -1170,7 +1233,7 @@ export component MainWindow inherits Window {
                     }
                 }
 
-                Rectangle {
+                if !root.context-msg-is-deleted: Rectangle {
                     width: 100%;
                     height: 32px;
                     border-radius: Theme.radius-sm;
@@ -1188,6 +1251,7 @@ export component MainWindow inherits Window {
                     mc-fwd := TouchArea {
                         mouse-cursor: pointer;
                         clicked => {
+                            root.forward-is-batch = false;
                             root.forward-text = root.context-msg-text;
                             root.forward-sender = root.context-msg-sender;
                             root.forward-link-url = root.context-msg-url;
@@ -1197,7 +1261,7 @@ export component MainWindow inherits Window {
                     }
                 }
 
-                if root.context-msg-is-own && !root.context-msg-has-att && root.context-msg-text != "": Rectangle {
+                if !root.context-msg-is-deleted && root.context-msg-is-own && !root.context-msg-has-att && root.context-msg-text != "": Rectangle {
                     width: 100%;
                     height: 32px;
                     border-radius: Theme.radius-sm;
@@ -1226,7 +1290,7 @@ export component MainWindow inherits Window {
                     }
                 }
 
-                if root.context-msg-db-id > 0 || root.context-msg-wire-id != "": Rectangle {
+                if !root.context-msg-is-deleted && (root.context-msg-db-id > 0 || root.context-msg-wire-id != ""): Rectangle {
                     width: 100%;
                     height: 32px;
                     border-radius: Theme.radius-sm;
@@ -1268,7 +1332,7 @@ export component MainWindow inherits Window {
                             alignment: center;
                             FluentIcon { width: 15px; height: 15px; icon-name: "trash"; icon-color: Theme.danger-fg; }
                         }
-                        Text { text: root.context-msg-is-own ? "Eliminar para todos" : "Eliminar de historial"; color: Theme.danger-fg; font-size: 12px; vertical-alignment: center; }
+                        Text { text: root.context-msg-is-own && !root.context-msg-is-deleted ? "Eliminar para todos" : "Eliminar de historial"; color: Theme.danger-fg; font-size: 12px; vertical-alignment: center; }
                     }
                     mc-del := TouchArea {
                         mouse-cursor: pointer;
@@ -1454,7 +1518,7 @@ export component MainWindow inherits Window {
                         }
                     }
                     Text {
-                        text: "Reenviar mensaje";
+                        text: root.forward-is-batch ? ("Reenviar " + root.selected-count + " mensaje(s)") : "Reenviar mensaje";
                         color: Theme.text-primary;
                         font-size: 15px;
                         font-weight: 700;
@@ -1467,7 +1531,10 @@ export component MainWindow inherits Window {
                         icon-size: 14px;
                         icon-name: "close";
                         tooltip: "Cerrar ventana de reenvío";
-                        clicked => { root.show-forward-modal = false; }
+                        clicked => {
+                            root.show-forward-modal = false;
+                            root.forward-is-batch = false;
+                        }
                     }
                 }
 
@@ -1481,7 +1548,7 @@ export component MainWindow inherits Window {
                         padding: Theme.space-2 + 2px;
                         spacing: 3px;
                         Text {
-                            text: "De: " + root.forward-sender;
+                            text: root.forward-is-batch ? root.forward-sender : ("De: " + root.forward-sender);
                             color: Theme.accent-ink;
                             font-size: Theme.type-caption;
                             font-weight: 700;
@@ -1548,14 +1615,23 @@ export component MainWindow inherits Window {
                             fwd-ch-touch := TouchArea {
                                 mouse-cursor: pointer;
                                 clicked => {
-                                    root.forward-message-clicked(
-                                        ch == "#Main" ? "main" : "channel",
-                                        ch,
-                                        ch,
-                                        root.forward-text,
-                                        root.forward-sender,
-                                        root.forward-link-url,
-                                    );
+                                    if (root.forward-is-batch) {
+                                        root.forward-selected-clicked(
+                                            ch == "#Main" ? "main" : "channel",
+                                            ch,
+                                            ch,
+                                        );
+                                    } else {
+                                        root.forward-message-clicked(
+                                            ch == "#Main" ? "main" : "channel",
+                                            ch,
+                                            ch,
+                                            root.forward-text,
+                                            root.forward-sender,
+                                            root.forward-link-url,
+                                        );
+                                    }
+                                    root.forward-is-batch = false;
                                     root.show-forward-modal = false;
                                 }
                             }
@@ -1602,14 +1678,23 @@ export component MainWindow inherits Window {
                             fwd-p-touch := TouchArea {
                                 mouse-cursor: pointer;
                                 clicked => {
-                                    root.forward-message-clicked(
-                                        "private",
-                                        peer.peer-id,
-                                        peer.nickname,
-                                        root.forward-text,
-                                        root.forward-sender,
-                                        root.forward-link-url,
-                                    );
+                                    if (root.forward-is-batch) {
+                                        root.forward-selected-clicked(
+                                            "private",
+                                            peer.peer-id,
+                                            peer.nickname,
+                                        );
+                                    } else {
+                                        root.forward-message-clicked(
+                                            "private",
+                                            peer.peer-id,
+                                            peer.nickname,
+                                            root.forward-text,
+                                            root.forward-sender,
+                                            root.forward-link-url,
+                                        );
+                                    }
+                                    root.forward-is-batch = false;
                                     root.show-forward-modal = false;
                                 }
                             }
@@ -2201,6 +2286,18 @@ export component MainWindow inherits Window {
                                     LineEdit { text <=> root.settings.snd-mass-wav; placeholder-text: "WAV embebido por defecto"; horizontal-stretch: 1; }
                                     Button { text: "WAV..."; clicked => { root.browse-sound-wav(5); } }
                                 }
+                                HorizontalLayout {
+                                    spacing: Theme.space-2;
+                                    CheckBox { text: "Timbre llamada entrante"; width: root.width < 860px ? 155px : 210px; checked <=> root.settings.snd-call-enabled; }
+                                    LineEdit { text <=> root.settings.snd-call-wav; placeholder-text: "Timbre embebido por defecto"; horizontal-stretch: 1; }
+                                    Button { text: "WAV..."; clicked => { root.browse-sound-wav(6); } }
+                                }
+                                HorizontalLayout {
+                                    spacing: Theme.space-2;
+                                    CheckBox { text: "Sonido acciones de interfaz"; width: root.width < 860px ? 155px : 210px; checked <=> root.settings.snd-ui-enabled; }
+                                    LineEdit { text <=> root.settings.snd-ui-wav; placeholder-text: "Clic sutil embebido por defecto"; horizontal-stretch: 1; }
+                                    Button { text: "WAV..."; clicked => { root.browse-sound-wav(7); } }
+                                }
                             }
                         }
                     }
@@ -2219,6 +2316,7 @@ export component MainWindow inherits Window {
                                 CheckBox { text: "Guardar historial local (SQLite)"; checked <=> root.settings.save-history; }
                                 CheckBox { text: "Modo efímero / incógnito (sin persistencia)"; checked <=> root.settings.ephemeral-mode; }
                                 CheckBox { text: "Enviar indicador 'está escribiendo...'"; checked <=> root.settings.send-typing; }
+                                CheckBox { text: "Al eliminar mensajes, dejar aviso \"Mensaje eliminado\" en su lugar (estilo WhatsApp)"; checked <=> root.settings.show-deleted-placeholder; }
                                 Rectangle { height: 1px; background: Theme.divider; }
                                 HorizontalLayout {
                                     spacing: Theme.space-3;

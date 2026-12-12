@@ -13,6 +13,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     println!("cargo:rerun-if-changed=assets/sounds/msg.wav");
     println!("cargo:rerun-if-changed=assets/sounds/nudge.wav");
     println!("cargo:rerun-if-changed=assets/sounds/file.wav");
+    println!("cargo:rerun-if-changed=assets/sounds/ringtone.wav");
+    println!("cargo:rerun-if-changed=assets/sounds/ui_action.wav");
 
     let slint_config = slint_build::CompilerConfiguration::new().with_style("fluent".into());
     slint_build::compile_with_config("ui/app.slint", slint_config)?;
@@ -21,6 +23,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     ensure_wav_asset("assets/sounds/msg.wav", "msg.wav", 880.0, 90)?;
     ensure_wav_asset("assets/sounds/nudge.wav", "nudge.wav", 520.0, 260)?;
     ensure_wav_asset("assets/sounds/file.wav", "file.wav", 660.0, 140)?;
+    ensure_ringtone_wav_asset("assets/sounds/ringtone.wav", "ringtone.wav")?;
+    ensure_ui_action_wav_asset("assets/sounds/ui_action.wav", "ui_action.wav")?;
 
     if env::var("CARGO_CFG_TARGET_OS").unwrap_or_default() == "windows" {
         let mut res = winresource::WindowsResource::new();
@@ -108,6 +112,101 @@ fn ensure_wav_asset(
         let t = (i as f32) / (sample_rate as f32);
         let fade_out = 1.0 - ((i as f32) / (total_samples as f32));
         let sample = ((2.0 * PI * freq_hz * t).sin() * 0.25 * fade_out * 32767.0) as i16;
+        wav.extend_from_slice(&sample.to_le_bytes());
+    }
+
+    fs::write(out_path, wav)?;
+    Ok(())
+}
+
+fn ensure_ringtone_wav_asset(custom_rel: &str, out_name: &str) -> Result<(), Box<dyn Error>> {
+    let out_dir = PathBuf::from(env::var("OUT_DIR")?);
+    let out_path = out_dir.join(out_name);
+    let custom = Path::new(custom_rel);
+    if custom.exists() {
+        fs::copy(custom, out_path)?;
+        return Ok(());
+    }
+
+    let sample_rate: u32 = 44_100;
+    let duration_ms: u32 = 1_100;
+    let total_samples = (sample_rate * duration_ms) / 1000;
+    let data_bytes = total_samples * 2;
+    let mut wav = Vec::with_capacity(44 + data_bytes as usize);
+
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + data_bytes).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&sample_rate.to_le_bytes());
+    wav.extend_from_slice(&(sample_rate * 2).to_le_bytes());
+    wav.extend_from_slice(&2u16.to_le_bytes());
+    wav.extend_from_slice(&16u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_bytes.to_le_bytes());
+
+    for i in 0..total_samples {
+        let t = (i as f32) / (sample_rate as f32);
+        // Dos pulsos melodicos agradables tipo timbre VoIP (0.00-0.42s y 0.56-0.98s)
+        let amp = if t < 0.42 {
+            let local = t / 0.42;
+            let env = (local * PI).sin().powf(0.45);
+            let f1 = (2.0 * PI * 587.33 * t).sin();
+            let f2 = (2.0 * PI * 783.99 * t).sin();
+            (f1 * 0.55 + f2 * 0.45) * 0.24 * env
+        } else if (0.56..0.98).contains(&t) {
+            let local = (t - 0.56) / 0.42;
+            let env = (local * PI).sin().powf(0.45);
+            let f1 = (2.0 * PI * 659.25 * t).sin();
+            let f2 = (2.0 * PI * 880.00 * t).sin();
+            (f1 * 0.5 + f2 * 0.5) * 0.26 * env
+        } else {
+            0.0
+        };
+        let sample = (amp * 32767.0).clamp(-32767.0, 32767.0) as i16;
+        wav.extend_from_slice(&sample.to_le_bytes());
+    }
+
+    fs::write(out_path, wav)?;
+    Ok(())
+}
+
+fn ensure_ui_action_wav_asset(custom_rel: &str, out_name: &str) -> Result<(), Box<dyn Error>> {
+    let out_dir = PathBuf::from(env::var("OUT_DIR")?);
+    let out_path = out_dir.join(out_name);
+    let custom = Path::new(custom_rel);
+    if custom.exists() {
+        fs::copy(custom, out_path)?;
+        return Ok(());
+    }
+
+    let sample_rate: u32 = 44_100;
+    let duration_ms: u32 = 42;
+    let total_samples = (sample_rate * duration_ms) / 1000;
+    let data_bytes = total_samples * 2;
+    let mut wav = Vec::with_capacity(44 + data_bytes as usize);
+
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + data_bytes).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&sample_rate.to_le_bytes());
+    wav.extend_from_slice(&(sample_rate * 2).to_le_bytes());
+    wav.extend_from_slice(&2u16.to_le_bytes());
+    wav.extend_from_slice(&16u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_bytes.to_le_bytes());
+
+    for i in 0..total_samples {
+        let t = (i as f32) / (sample_rate as f32);
+        let prog = (i as f32) / (total_samples as f32);
+        let env = (1.0 - prog).powf(2.2);
+        let freq = 1040.0 - 260.0 * prog;
+        let sample = ((2.0 * PI * freq * t).sin() * 0.14 * env * 32767.0) as i16;
         wav.extend_from_slice(&sample.to_le_bytes());
     }
 

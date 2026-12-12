@@ -38,6 +38,8 @@ export struct ChatMessageItem {
     is-own: bool,
     is-edited: bool,
     is-pinned: bool,
+    is-deleted: bool,
+    is-selected: bool,
     is-search-match: bool,
     is-search-active: bool,
     delivery-status: int, // 0=QueuedOffline, 1=Sent, 2=DeliveredAck
@@ -157,10 +159,15 @@ export struct SettingsData {
     snd-nudge-wav: string,
     snd-mass-enabled: bool,
     snd-mass-wav: string,
+    snd-call-enabled: bool,
+    snd-call-wav: string,
+    snd-ui-enabled: bool,
+    snd-ui-wav: string,
     save-history: bool,
     ephemeral-mode: bool,
     send-typing: bool,
     auto-away-minutes: string,
+    show-deleted-placeholder: bool,
     download-dir: string,
     accept-policy-index: int,
     auto-accept-max-mb: string,
@@ -456,6 +463,8 @@ export component FluentIcon inherits Path {
         root.icon-name == "clipboard" ? "M19 2h-4.18C14.4.84 13.3 0 12 0c-1.3 0-2.4.84-2.82 2H5c-1.1 0-2 .9-2 2v16c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm-7 0c.55 0 1 .45 1 1s-.45 1-1 1-1-.45-1-1 .45-1 1-1zm7 18H5V4h2v3h10V4h2v16z" :
         root.icon-name == "clock" ? "M11.99 2C6.47 2 2 6.48 2 12s4.47 10 9.99 10C17.52 22 22 17.52 22 12S17.52 2 11.99 2zM12 20c-4.42 0-8-3.58-8-8s3.58-8 8-8 8 3.58 8 8-3.58 8-8 8zm.5-13H11v6l5.25 3.15.75-1.23-4.5-2.67z" :
         root.icon-name == "download" ? "M5 20h14v-2H5v2zM19 9h-4V3H9v6H5l7 7 7-7z" :
+        root.icon-name == "select-check" ? "M19 3H5c-1.11 0-2 .9-2 2v14c0 1.1.89 2 2 2h14c1.11 0 2-.9 2-2V5c0-1.1-.89-2-2-2zm-9 14l-5-5 1.41-1.41L10 14.17l7.59-7.59L19 8l-9 9z" :
+        root.icon-name == "ban" ? "M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.42 0-8-3.58-8-8 0-1.85.63-3.55 1.69-4.9L16.9 18.31C15.55 19.37 13.85 20 12 20zm6.31-3.1L7.1 5.69C8.45 4.63 10.15 4 12 4c4.42 0 8 3.58 8 8 0 1.85-.63 3.55-1.69 4.9z" :
         "M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-6h2v6zm0-8h-2V7h2v2z";
 }
 

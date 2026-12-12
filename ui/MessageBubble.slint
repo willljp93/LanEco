@@ -4,6 +4,7 @@ component MsgActionBtn inherits Rectangle {
     in property <string> icon-name: "info";
     in property <string> tooltip: "";
     in property <bool> danger: false;
+    in property <bool> active: false;
     in property <bool> shown: true;
     out property <bool> hovered: act-touch.has-hover;
     callback clicked();
@@ -21,9 +22,11 @@ component MsgActionBtn inherits Rectangle {
     clip: true;
     border-radius: Theme.radius-sm;
     background: act-touch.pressed ? (root.danger ? Theme.danger-bg : Theme.surface-pressed) :
-        act-touch.has-hover ? (root.danger ? Theme.danger-bg : Theme.bg-hover) : transparent;
-    border-width: act-touch.has-hover ? 1px : 0px;
-    border-color: root.danger ? Theme.danger-fg : Theme.border-strong;
+        act-touch.has-hover ? (root.danger ? Theme.danger-bg : Theme.bg-hover) :
+        root.active ? Theme.bg-selected : transparent;
+    border-width: (act-touch.has-hover || root.active) ? 1px : 0px;
+    border-color: root.danger && act-touch.has-hover ? Theme.danger-fg :
+        root.active ? Theme.accent-ink : Theme.border-strong;
 
     animate background, border-color { duration: Theme.dur-fast; easing: ease-out; }
 
@@ -34,7 +37,7 @@ component MsgActionBtn inherits Rectangle {
         height: act-touch.has-hover ? 13px : 12px;
         icon-name: root.icon-name;
         icon-color: root.danger && act-touch.has-hover ? Theme.danger-fg :
-            act-touch.has-hover ? Theme.accent-ink : Theme.text-secondary;
+            (act-touch.has-hover || root.active) ? Theme.accent-ink : Theme.text-secondary;
         animate width, height { duration: Theme.dur-fast; easing: ease-out; }
     }
 
@@ -71,6 +74,7 @@ export component MessageBubble inherits VerticalLayout {
     in property <length> row-width: 560px;
     in property <bool> is-search-active: false;
     in property <int> jump-trigger: 0;
+    in property <bool> selection-mode: false;
 
     callback reply-clicked(int, string);
     callback copy-clicked(string);
@@ -83,12 +87,36 @@ export component MessageBubble inherits VerticalLayout {
     callback react-clicked(int, string, string);
     callback pin-clicked(int, string, bool);
     callback vote-poll-clicked(string, int);
-    callback message-context-requested(int, int, string, string, string, string, bool, bool, bool);
+    callback toggle-select-clicked(int, int, string);
+    callback message-context-requested(int, int, string, string, string, string, bool, bool, bool, bool);
     callback jump-requested(length, length);
 
     changed jump-trigger => {
         if (root.is-search-active || root.msg.is-search-active) {
             root.jump-requested(self.y, self.height);
+        }
+    }
+
+    public function request-context() {
+        if (!root.msg.is-system) {
+            root.message-context-requested(
+                root.msg.msg-id,
+                root.msg.db-id,
+                root.msg.wire-id,
+                root.msg.sender,
+                root.msg.text,
+                root.msg.link-url,
+                root.msg.is-own,
+                root.has-attachment,
+                root.msg.is-pinned,
+                root.msg.is-deleted,
+            );
+        }
+    }
+
+    public function toggle-select() {
+        if (!root.msg.is-system) {
+            root.toggle-select-clicked(root.msg.msg-id, root.msg.db-id, root.msg.wire-id);
         }
     }
 
@@ -104,11 +132,12 @@ export component MessageBubble inherits VerticalLayout {
     property <length> pad-v: root.density == 1 ? 2px : root.density == 2 ? 7px : 4px;
     property <length> inner-v: root.density == 1 ? 5px : root.density == 2 ? 10px : 8px;
     property <length> h-pad: root.row-width < 340px ? 6px : Theme.space-3;
+    property <length> select-space: (!root.msg.is-system && (root.selection-mode || root.msg.is-selected)) ? 28px : 0px;
     property <length> avatar-space: (root.show-avatar && (!root.msg.is-own || !root.is-bubble-right)) ? 38px : 0px;
     property <length> opp-min: root.row-width < 340px ? 10px : 24px;
-    property <length> full-max-w: Math.max(120px, root.row-width - root.h-pad * 2 - root.avatar-space);
+    property <length> full-max-w: Math.max(120px, root.row-width - root.h-pad * 2 - root.avatar-space - root.select-space);
     property <length> bubble-max-w: root.is-bubble-right
-        ? Math.max(110px, Math.min(560px, (root.row-width - root.h-pad * 2 - root.avatar-space - root.opp-min) * (root.row-width < 380px ? 0.92 : 0.78)))
+        ? Math.max(110px, Math.min(560px, (root.row-width - root.h-pad * 2 - root.avatar-space - root.select-space - root.opp-min) * (root.row-width < 380px ? 0.92 : 0.78)))
         : root.full-max-w;
     property <length> active-max-w: (root.layout-style == 0 || root.layout-style == 2) ? root.full-max-w : root.bubble-max-w;
     property <length> inner-card-w: Math.max(96px, root.active-max-w - 26px);
@@ -118,11 +147,15 @@ export component MessageBubble inherits VerticalLayout {
         : root.is-wa
         ? (root.radius-mode == 0 ? 5px : 12px)
         : (root.radius-mode == 0 ? Theme.radius-xs : root.radius-mode == 2 ? 16px : Theme.radius-md);
-    property <bool> has-attachment: root.msg.has-image || root.msg.has-audio || root.msg.has-folder || root.msg.has-file;
-    property <bool> can-edit: !root.msg.is-system && root.msg.is-own && !root.has-attachment && !root.msg.has-poll && root.msg.text != "";
+    property <bool> has-attachment: !root.msg.is-deleted && (root.msg.has-image || root.msg.has-audio || root.msg.has-folder || root.msg.has-file);
+    property <bool> can-select: !root.msg.is-system && (root.msg.msg-id > 0 || root.msg.db-id > 0 || root.msg.wire-id != "");
+    property <bool> can-edit: !root.msg.is-system && !root.msg.is-deleted && root.msg.is-own && !root.has-attachment && !root.msg.has-poll && root.msg.text != "";
     property <bool> can-delete: !root.msg.is-system && (root.msg.db-id > 0 || root.msg.wire-id != "");
-    property <bool> can-pin: !root.msg.is-system && (root.msg.db-id > 0 || root.msg.wire-id != "");
-    property <bool> can-react: !root.msg.is-system && (root.msg.wire-id != "" || root.msg.db-id > 0);
+    property <bool> can-pin: !root.msg.is-system && !root.msg.is-deleted && (root.msg.db-id > 0 || root.msg.wire-id != "");
+    property <bool> can-react: !root.msg.is-system && !root.msg.is-deleted && (root.msg.wire-id != "" || root.msg.db-id > 0);
+    property <bool> can-reply: !root.msg.is-system && !root.msg.is-deleted && (root.msg.msg-id > 0 || root.msg.db-id > 0);
+    property <bool> can-copy: !root.msg.is-system && !root.msg.is-deleted && root.copy-payload != "";
+    property <bool> can-forward: !root.msg.is-system && !root.msg.is-deleted && !root.msg.has-poll;
     property <string> shown-text: root.msg.display-text != "" ? root.msg.display-text : root.msg.text;
     property <string> shown-reply: root.msg.display-reply-text != "" ? root.msg.display-reply-text : root.msg.reply-text;
     property <string> shown-code: root.msg.display-code-body != "" ? root.msg.display-code-body : root.msg.code-body;
@@ -228,7 +261,9 @@ export component MessageBubble inherits VerticalLayout {
 
     // 2) Estilo IRC / Clásico (3) totalmente responsivo sin reserva fija para botones
     if !root.msg.is-system && root.layout-style == 3: irc-row := Rectangle {
+        property <bool> irc-sub-hover: false;
         property <bool> irc-pill-hover: false;
+        property <bool> irc-sel-hover: false;
         property <bool> irc-react-hover: false;
         property <bool> irc-pin-hover: false;
         property <bool> irc-reply-hover: false;
@@ -236,11 +271,34 @@ export component MessageBubble inherits VerticalLayout {
         property <bool> irc-fwd-hover: false;
         property <bool> irc-edit-hover: false;
         property <bool> irc-del-hover: false;
-        property <bool> irc-active: irc-touch.has-hover || root.show-quick-react || irc-pill-hover || irc-react-hover || irc-pin-hover || irc-reply-hover || irc-copy-hover || irc-fwd-hover || irc-edit-hover || irc-del-hover;
+        property <bool> irc-raw-hover: irc-touch.has-hover || irc-sub-hover || root.show-quick-react || irc-pill-hover || irc-sel-hover || irc-react-hover || irc-pin-hover || irc-reply-hover || irc-copy-hover || irc-fwd-hover || irc-edit-hover || irc-del-hover;
+        property <bool> irc-active: false;
+
+        irc-close-timer := Timer {
+            interval: 160ms;
+            running: false;
+            triggered => {
+                self.running = false;
+                if (!irc-row.irc-raw-hover) {
+                    irc-row.irc-active = false;
+                }
+            }
+        }
+
+        changed irc-raw-hover => {
+            if (self.irc-raw-hover) {
+                irc-close-timer.running = false;
+                self.irc-active = true;
+            } else {
+                irc-close-timer.running = true;
+            }
+        }
 
         changed irc-active => {
             if (!self.irc-active) {
+                self.irc-sub-hover = false;
                 self.irc-pill-hover = false;
+                self.irc-sel-hover = false;
                 self.irc-react-hover = false;
                 self.irc-pin-hover = false;
                 self.irc-reply-hover = false;
@@ -254,28 +312,26 @@ export component MessageBubble inherits VerticalLayout {
         min-width: 0px;
         border-radius: Theme.radius-sm;
         background: root.highlighted-active ? Theme.warning-bg :
+            root.msg.is-selected ? Theme.bg-selected :
             root.highlighted-match ? Theme.accent-ink.transparentize(0.88) :
             irc-row.irc-active ? (root.has-wallpaper ? Theme.glass-surface : Theme.surface-med) :
             (root.has-wallpaper ? Theme.bg-canvas.transparentize(0.45) : transparent);
-        border-width: root.highlighted-active ? 2px : root.highlighted-match ? 1px : 0px;
+        border-width: root.highlighted-active ? 2px : (root.msg.is-selected || root.highlighted-match) ? 1px : 0px;
         border-color: root.highlighted-active ? Theme.warning-border : Theme.accent-ink;
 
         animate background, border-color { duration: Theme.dur-fast; easing: ease-out; }
 
         irc-touch := TouchArea {
+            clicked => {
+                if (root.selection-mode) {
+                    root.toggle-select();
+                }
+            }
             pointer-event(event) => {
                 if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
-                    root.message-context-requested(
-                        root.msg.msg-id,
-                        root.msg.db-id,
-                        root.msg.wire-id,
-                        root.msg.sender,
-                        root.msg.text,
-                        root.msg.link-url,
-                        root.msg.is-own,
-                        root.has-attachment,
-                        root.msg.is-pinned,
-                    );
+                    root.request-context();
+                } else if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left && event.modifiers.control && !root.selection-mode) {
+                    root.toggle-select();
                 }
             }
         }
@@ -287,6 +343,32 @@ export component MessageBubble inherits VerticalLayout {
             padding-top: root.density == 1 ? 2px : root.density == 2 ? 6px : 4px;
             padding-bottom: root.density == 1 ? 2px : root.density == 2 ? 6px : 4px;
             spacing: 6px;
+
+            if root.selection-mode || root.msg.is-selected: VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 20px;
+                    height: 20px;
+                    border-radius: 5px;
+                    background: root.msg.is-selected ? Theme.accent : Theme.surface-low;
+                    border-width: 1.5px;
+                    border-color: root.msg.is-selected ? Theme.accent : Theme.border-strong;
+                    animate background, border-color { duration: Theme.dur-fast; }
+                    if root.msg.is-selected: FluentIcon {
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        width: 13px;
+                        height: 13px;
+                        icon-name: "check";
+                        icon-color: Theme.accent-fg;
+                    }
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        changed has-hover => { irc-row.irc-sub-hover = self.has-hover; }
+                        clicked => { root.toggle-select(); }
+                    }
+                }
+            }
 
             if root.msg.timestamp != "": Text {
                 text: "[" + root.msg.timestamp + "]";
@@ -310,7 +392,25 @@ export component MessageBubble inherits VerticalLayout {
                 min-width: 0px;
                 spacing: Theme.space-1;
 
-                if root.shown-reply != "": Text {
+                if root.msg.is-deleted: HorizontalLayout {
+                    min-width: 0px;
+                    spacing: 6px;
+                    VerticalLayout {
+                        alignment: center;
+                        FluentIcon { width: 13px; height: 13px; icon-name: "ban"; icon-color: Theme.text-muted; }
+                    }
+                    Text {
+                        min-width: 0px;
+                        horizontal-stretch: 1;
+                        text: root.shown-text;
+                        color: Theme.text-muted;
+                        font-size: root.font-px;
+                        font-italic: true;
+                        wrap: word-wrap;
+                    }
+                }
+
+                if !root.msg.is-deleted && root.shown-reply != "": Text {
                     min-width: 0px;
                     text: "[Cita " + root.msg.reply-sender + ": " + root.shown-reply + "]";
                     color: Theme.text-muted;
@@ -319,7 +419,7 @@ export component MessageBubble inherits VerticalLayout {
                     overflow: elide;
                 }
 
-                if root.shown-text != "" && !root.msg.has-folder && !root.msg.has-file && !root.msg.has-audio && !root.msg.has-poll: Text {
+                if !root.msg.is-deleted && root.shown-text != "" && !root.msg.has-folder && !root.msg.has-file && !root.msg.has-audio && !root.msg.has-poll: Text {
                     min-width: 0px;
                     text: (root.msg.is-pinned ? "[Fijado] " : "")
                         + root.shown-text
@@ -330,7 +430,7 @@ export component MessageBubble inherits VerticalLayout {
                     wrap: word-wrap;
                 }
 
-                if root.msg.has-code-block: Text {
+                if !root.msg.is-deleted && root.msg.has-code-block: Text {
                     min-width: 0px;
                     text: "```" + root.msg.code-lang + "\n" + root.shown-code + "\n```";
                     color: Theme.text-secondary;
@@ -339,7 +439,7 @@ export component MessageBubble inherits VerticalLayout {
                     wrap: word-wrap;
                 }
 
-                if root.msg.has-poll: HorizontalLayout {
+                if !root.msg.is-deleted && root.msg.has-poll: HorizontalLayout {
                     min-width: 0px;
                     spacing: 6px;
                     Text {
@@ -353,7 +453,7 @@ export component MessageBubble inherits VerticalLayout {
                     }
                 }
 
-                if root.msg.has-folder || root.msg.has-file: HorizontalLayout {
+                if !root.msg.is-deleted && (root.msg.has-folder || root.msg.has-file): HorizontalLayout {
                     min-width: 0px;
                     spacing: 6px;
                     Text {
@@ -365,12 +465,24 @@ export component MessageBubble inherits VerticalLayout {
                         horizontal-stretch: 1;
                         TouchArea {
                             mouse-cursor: pointer;
-                            clicked => { root.open-url-clicked(root.msg.link-url); }
+                            changed has-hover => { irc-row.irc-sub-hover = self.has-hover; }
+                            clicked => {
+                                if (root.selection-mode) {
+                                    root.toggle-select();
+                                } else {
+                                    root.open-url-clicked(root.msg.link-url);
+                                }
+                            }
+                            pointer-event(event) => {
+                                if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
+                                    root.request-context();
+                                }
+                            }
                         }
                     }
                 }
 
-                if root.msg.has-audio: HorizontalLayout {
+                if !root.msg.is-deleted && root.msg.has-audio: HorizontalLayout {
                     min-width: 0px;
                     spacing: 6px;
                     Rectangle {
@@ -402,13 +514,25 @@ export component MessageBubble inherits VerticalLayout {
                         }
                         irc-aud-t := TouchArea {
                             mouse-cursor: pointer;
-                            clicked => { root.toggle-audio-clicked(root.msg.link-url); }
+                            changed has-hover => { irc-row.irc-sub-hover = self.has-hover; }
+                            clicked => {
+                                if (root.selection-mode) {
+                                    root.toggle-select();
+                                } else {
+                                    root.toggle-audio-clicked(root.msg.link-url);
+                                }
+                            }
+                            pointer-event(event) => {
+                                if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
+                                    root.request-context();
+                                }
+                            }
                         }
                     }
                     Rectangle { horizontal-stretch: 1; min-width: 0px; }
                 }
 
-                if root.msg.has-image: Rectangle {
+                if !root.msg.is-deleted && root.msg.has-image: Rectangle {
                     border-radius: Theme.radius-md;
                     background: Theme.bg-canvas;
                     border-width: 1px;
@@ -422,13 +546,25 @@ export component MessageBubble inherits VerticalLayout {
                         height: 100%;
                         image-fit: contain;
                     }
-                    if root.msg.link-url != "": TouchArea {
+                    TouchArea {
                         mouse-cursor: pointer;
-                        clicked => { root.open-url-clicked(root.msg.link-url); }
+                        changed has-hover => { irc-row.irc-sub-hover = self.has-hover; }
+                        clicked => {
+                            if (root.selection-mode) {
+                                root.toggle-select();
+                            } else if (root.msg.link-url != "") {
+                                root.open-url-clicked(root.msg.link-url);
+                            }
+                        }
+                        pointer-event(event) => {
+                            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
+                                root.request-context();
+                            }
+                        }
                     }
                 }
 
-                if root.msg.link-url != "" && !root.has-attachment: Text {
+                if !root.msg.is-deleted && root.msg.link-url != "" && !root.has-attachment: Text {
                     min-width: 0px;
                     text: root.msg.link-url;
                     color: Theme.accent-ink;
@@ -436,11 +572,23 @@ export component MessageBubble inherits VerticalLayout {
                     overflow: elide;
                     TouchArea {
                         mouse-cursor: pointer;
-                        clicked => { root.open-url-clicked(root.msg.link-url); }
+                        changed has-hover => { irc-row.irc-sub-hover = self.has-hover; }
+                        clicked => {
+                            if (root.selection-mode) {
+                                root.toggle-select();
+                            } else {
+                                root.open-url-clicked(root.msg.link-url);
+                            }
+                        }
+                        pointer-event(event) => {
+                            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
+                                root.request-context();
+                            }
+                        }
                     }
                 }
 
-                if root.show-quick-react: HorizontalLayout {
+                if !root.msg.is-deleted && root.show-quick-react: HorizontalLayout {
                     spacing: 4px;
                     for em in ["👍", "❤️", "😂", "🔥", "👀"]: Rectangle {
                         width: 28px;
@@ -457,6 +605,7 @@ export component MessageBubble inherits VerticalLayout {
                         }
                         irc-qr-t := TouchArea {
                             mouse-cursor: pointer;
+                            changed has-hover => { irc-row.irc-sub-hover = self.has-hover; }
                             clicked => {
                                 root.show-quick-react = false;
                                 root.react-clicked(root.msg.db-id, root.msg.wire-id, em);
@@ -468,10 +617,10 @@ export component MessageBubble inherits VerticalLayout {
             }
         }
 
-        if irc-row.irc-active: Rectangle {
+        if irc-row.irc-active && !root.selection-mode: Rectangle {
             x: Math.max(6px, parent.width - self.width - 6px);
             y: 2px;
-            width: irc-act-row.preferred-width;
+            width: Math.min(parent.width - 12px, irc-act-row.preferred-width);
             height: 28px;
             clip: true;
             border-radius: Theme.radius-md;
@@ -495,6 +644,14 @@ export component MessageBubble inherits VerticalLayout {
                 spacing: 2px;
 
                 MsgActionBtn {
+                    shown: root.can-select;
+                    active: root.msg.is-selected;
+                    icon-name: "select-check";
+                    tooltip: root.msg.is-selected ? "Deseleccionar mensaje" : "Seleccionar mensaje";
+                    hover-changed(h) => { irc-row.irc-sel-hover = h; }
+                    clicked => { root.toggle-select(); }
+                }
+                MsgActionBtn {
                     shown: root.can-react;
                     icon-name: "emoji";
                     tooltip: "Reaccionar con emoji";
@@ -509,7 +666,7 @@ export component MessageBubble inherits VerticalLayout {
                     clicked => { root.pin-clicked(root.msg.db-id, root.msg.wire-id, !root.msg.is-pinned); }
                 }
                 MsgActionBtn {
-                    shown: root.msg.msg-id > 0 || root.msg.db-id > 0;
+                    shown: root.can-reply;
                     icon-name: "reply";
                     tooltip: "Responder citando este mensaje";
                     hover-changed(h) => { irc-row.irc-reply-hover = h; }
@@ -521,12 +678,14 @@ export component MessageBubble inherits VerticalLayout {
                     }
                 }
                 MsgActionBtn {
+                    shown: root.can-copy;
                     icon-name: "copy";
                     tooltip: "Copiar texto del mensaje";
                     hover-changed(h) => { irc-row.irc-copy-hover = h; }
                     clicked => { root.copy-clicked(root.copy-payload); }
                 }
                 MsgActionBtn {
+                    shown: root.can-forward;
                     icon-name: "forward";
                     tooltip: "Reenviar mensaje a otro canal o usuario";
                     hover-changed(h) => { irc-row.irc-fwd-hover = h; }
@@ -543,7 +702,7 @@ export component MessageBubble inherits VerticalLayout {
                     shown: root.can-delete;
                     icon-name: "trash";
                     danger: true;
-                    tooltip: root.msg.is-own ? "Eliminar para todos" : "Eliminar de mi historial";
+                    tooltip: root.msg.is-own && !root.msg.is-deleted ? "Eliminar para todos" : "Eliminar de mi historial";
                     hover-changed(h) => { irc-row.irc-del-hover = h; }
                     clicked => { root.delete-clicked(root.msg.db-id, root.msg.wire-id, root.msg.is-own); }
                 }
@@ -553,7 +712,9 @@ export component MessageBubble inherits VerticalLayout {
 
     // 3) Estilos Compacto (0), Burbujas (1), Tarjetas modernas (2), WhatsApp (4), Telegram (5)
     if !root.msg.is-system && root.layout-style != 3: row-wrap := Rectangle {
+        property <bool> sub-hover: false;
         property <bool> pill-hover: false;
+        property <bool> act-sel-hover: false;
         property <bool> act-react-hover: false;
         property <bool> act-pin-hover: false;
         property <bool> act-reply-hover: false;
@@ -561,11 +722,34 @@ export component MessageBubble inherits VerticalLayout {
         property <bool> act-forward-hover: false;
         property <bool> act-edit-hover: false;
         property <bool> act-delete-hover: false;
-        property <bool> card-active: bubble-touch.has-hover || root.show-quick-react || pill-hover || act-react-hover || act-pin-hover || act-reply-hover || act-copy-hover || act-forward-hover || act-edit-hover || act-delete-hover;
+        property <bool> raw-hover: bubble-touch.has-hover || sub-hover || root.show-quick-react || pill-hover || act-sel-hover || act-react-hover || act-pin-hover || act-reply-hover || act-copy-hover || act-forward-hover || act-edit-hover || act-delete-hover;
+        property <bool> card-active: false;
+
+        row-close-timer := Timer {
+            interval: 160ms;
+            running: false;
+            triggered => {
+                self.running = false;
+                if (!row-wrap.raw-hover) {
+                    row-wrap.card-active = false;
+                }
+            }
+        }
+
+        changed raw-hover => {
+            if (self.raw-hover) {
+                row-close-timer.running = false;
+                self.card-active = true;
+            } else {
+                row-close-timer.running = true;
+            }
+        }
 
         changed card-active => {
             if (!self.card-active) {
+                self.sub-hover = false;
                 self.pill-hover = false;
+                self.act-sel-hover = false;
                 self.act-react-hover = false;
                 self.act-pin-hover = false;
                 self.act-reply-hover = false;
@@ -578,6 +762,9 @@ export component MessageBubble inherits VerticalLayout {
 
         min-width: 0px;
         height: row-layout.preferred-height;
+        border-radius: Theme.radius-md;
+        background: root.msg.is-selected ? Theme.bg-selected : transparent;
+        animate background { duration: Theme.dur-fast; }
 
         row-layout := HorizontalLayout {
             x: 0px;
@@ -588,6 +775,33 @@ export component MessageBubble inherits VerticalLayout {
             padding-left: root.h-pad;
             padding-right: root.h-pad;
             spacing: root.row-width < 340px ? 6px : Theme.space-2;
+
+            // Casilla de selección múltiple estilo WhatsApp
+            if root.selection-mode || root.msg.is-selected: VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 22px;
+                    height: 22px;
+                    border-radius: 6px;
+                    background: root.msg.is-selected ? Theme.accent : Theme.surface-med;
+                    border-width: 1.5px;
+                    border-color: root.msg.is-selected ? Theme.accent : Theme.border-strong;
+                    animate background, border-color { duration: Theme.dur-fast; }
+                    if root.msg.is-selected: FluentIcon {
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        width: 14px;
+                        height: 14px;
+                        icon-name: "check";
+                        icon-color: Theme.accent-fg;
+                    }
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        changed has-hover => { row-wrap.sub-hover = self.has-hover; }
+                        clicked => { root.toggle-select(); }
+                    }
+                }
+            }
 
             // En Burbujas / WhatsApp / Telegram, mensajes propios van a la derecha
             if root.is-bubble-right && root.msg.is-own: Rectangle {
@@ -638,7 +852,7 @@ export component MessageBubble inherits VerticalLayout {
                 border-radius: root.layout-style == 0 || root.layout-style == 2 ? Theme.radius-md : root.bubble-rad;
                 background:
                     root.highlighted-active
-                        ? (root.is-wa || root.is-tg ? Theme.warning-bg : Theme.warning-bg)
+                        ? Theme.warning-bg
                     : root.layout-style == 0
                         ? (row-wrap.card-active
                             ? (root.has-wallpaper ? Theme.glass-base : Theme.surface-med)
@@ -650,11 +864,12 @@ export component MessageBubble inherits VerticalLayout {
                     : root.msg.is-own
                         ? (root.has-wallpaper ? Theme.accent.transparentize(Theme.is-dark ? 0.72 : 0.80) : Theme.own-bubble-bg)
                         : (root.has-wallpaper ? Theme.glass-surface : Theme.surface-med);
-                border-width: root.highlighted-active ? 2px :
+                border-width: root.highlighted-active || root.msg.is-selected ? 2px :
                     root.highlighted-match ? 1px :
                     root.layout-style == 0 ? ((row-wrap.card-active || root.has-wallpaper) ? 1px : 0px) : 1px;
                 border-color:
                     root.highlighted-active ? Theme.warning-border :
+                    root.msg.is-selected ? Theme.accent-ink :
                     root.highlighted-match ? Theme.accent-ink :
                     root.msg.is-pinned ? Theme.accent-ink :
                     root.is-wa
@@ -668,19 +883,16 @@ export component MessageBubble inherits VerticalLayout {
                 animate background, border-color { duration: Theme.dur-fast; easing: ease-out; }
 
                 bubble-touch := TouchArea {
+                    clicked => {
+                        if (root.selection-mode) {
+                            root.toggle-select();
+                        }
+                    }
                     pointer-event(event) => {
                         if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
-                            root.message-context-requested(
-                                root.msg.msg-id,
-                                root.msg.db-id,
-                                root.msg.wire-id,
-                                root.msg.sender,
-                                root.msg.text,
-                                root.msg.link-url,
-                                root.msg.is-own,
-                                root.has-attachment,
-                                root.msg.is-pinned,
-                            );
+                            root.request-context();
+                        } else if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left && event.modifiers.control && !root.selection-mode) {
+                            root.toggle-select();
                         }
                     }
                 }
@@ -772,8 +984,33 @@ export component MessageBubble inherits VerticalLayout {
                         }
                     }
 
+                    // Bloque tombstone estilo WhatsApp cuando el mensaje fue eliminado
+                    if root.msg.is-deleted: HorizontalLayout {
+                        min-width: 0px;
+                        spacing: 6px;
+                        VerticalLayout {
+                            alignment: center;
+                            FluentIcon {
+                                width: 14px;
+                                height: 14px;
+                                icon-name: "ban";
+                                icon-color: root.msg-muted-color;
+                            }
+                        }
+                        Text {
+                            min-width: 0px;
+                            horizontal-stretch: 1;
+                            text: root.shown-text;
+                            color: root.msg-muted-color;
+                            font-size: root.font-px;
+                            font-italic: true;
+                            wrap: word-wrap;
+                            vertical-alignment: center;
+                        }
+                    }
+
                     // Selector rápido de reacciones
-                    if root.show-quick-react: HorizontalLayout {
+                    if !root.msg.is-deleted && root.show-quick-react: HorizontalLayout {
                         min-width: 0px;
                         spacing: 4px;
                         for em in ["👍", "❤️", "😂", "🔥", "👀"]: Rectangle {
@@ -791,6 +1028,7 @@ export component MessageBubble inherits VerticalLayout {
                             }
                             qr-t := TouchArea {
                                 mouse-cursor: pointer;
+                                changed has-hover => { row-wrap.sub-hover = self.has-hover; }
                                 clicked => {
                                     root.show-quick-react = false;
                                     root.react-clicked(root.msg.db-id, root.msg.wire-id, em);
@@ -801,7 +1039,7 @@ export component MessageBubble inherits VerticalLayout {
                     }
 
                     // Bloque de Cita / Respuesta
-                    if root.shown-reply != "": Rectangle {
+                    if !root.msg.is-deleted && root.shown-reply != "": Rectangle {
                         min-width: 0px;
                         border-radius: Theme.radius-sm;
                         clip: true;
@@ -845,60 +1083,76 @@ export component MessageBubble inherits VerticalLayout {
                         }
                     }
 
-                    // Tarjeta de Imagen en chat
-                    if root.msg.has-image: VerticalLayout {
-                        min-width: 0px;
-                        spacing: Theme.space-1;
-                        Rectangle {
-                            border-radius: Theme.radius-md;
-                            background: Theme.bg-canvas;
-                            border-width: 1px;
-                            border-color: Theme.border-subtle;
-                            clip: true;
-                            width: Math.min(300px, root.inner-card-w);
-                            height: root.row-width < 340px ? 140px : 190px;
+                    // Tarjeta de Imagen en chat (altura fija para evitar parpadeo + clic derecho directo)
+                    if !root.msg.is-deleted && root.msg.has-image: Rectangle {
+                        border-radius: Theme.radius-md;
+                        background: Theme.bg-canvas;
+                        border-width: 1px;
+                        border-color: row-wrap.card-active ? Theme.border-strong : Theme.border-subtle;
+                        clip: true;
+                        width: Math.min(300px, root.inner-card-w);
+                        height: root.row-width < 340px ? 140px : 190px;
 
-                            Image {
-                                source: root.msg.image;
-                                width: 100%;
-                                height: 100%;
-                                image-fit: contain;
+                        Image {
+                            source: root.msg.image;
+                            width: 100%;
+                            height: 100%;
+                            image-fit: contain;
+                        }
+
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            changed has-hover => { row-wrap.sub-hover = self.has-hover; }
+                            clicked => {
+                                if (root.selection-mode) {
+                                    root.toggle-select();
+                                } else if (root.msg.link-url != "") {
+                                    root.open-url-clicked(root.msg.link-url);
+                                }
                             }
-
-                            if root.msg.link-url != "": TouchArea {
-                                mouse-cursor: pointer;
-                                clicked => { root.open-url-clicked(root.msg.link-url); }
+                            pointer-event(event) => {
+                                if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
+                                    root.request-context();
+                                }
                             }
                         }
-                        if root.msg.link-url != "" && row-wrap.card-active: HorizontalLayout {
-                            spacing: 6px;
-                            Rectangle {
-                                height: 22px;
-                                border-radius: Theme.radius-sm;
-                                background: img-rev-t.has-hover ? Theme.bg-hover : Theme.surface-high;
-                                border-width: 1px;
-                                border-color: Theme.border-subtle;
-                                HorizontalLayout {
-                                    padding-left: 7px;
-                                    padding-right: 7px;
-                                    spacing: Theme.space-1;
-                                    VerticalLayout {
-                                        alignment: center;
-                                        FluentIcon { width: 11px; height: 11px; icon-name: "folder"; icon-color: Theme.accent-ink; }
-                                    }
-                                    Text { text: "Abrir ubicación"; color: root.msg-text-color; font-size: Theme.type-caption; font-weight: 600; vertical-alignment: center; }
+
+                        if root.msg.link-url != "" && row-wrap.card-active && !root.selection-mode: Rectangle {
+                            x: Math.max(6px, parent.width - self.width - 8px);
+                            y: parent.height - self.height - 8px;
+                            width: img-rev-row.preferred-width;
+                            height: 24px;
+                            border-radius: Theme.radius-sm;
+                            clip: true;
+                            background: img-rev-t.has-hover ? Theme.glass-base : Theme.glass-surface;
+                            backdrop-blur: Theme.blur-sm;
+                            border-width: 1px;
+                            border-color: img-rev-t.has-hover ? Theme.accent-ink : Theme.glass-border;
+                            img-rev-row := HorizontalLayout {
+                                padding-left: 8px;
+                                padding-right: 8px;
+                                spacing: 4px;
+                                VerticalLayout {
+                                    alignment: center;
+                                    FluentIcon { width: 11px; height: 11px; icon-name: "folder"; icon-color: Theme.accent-ink; }
                                 }
-                                img-rev-t := TouchArea {
-                                    mouse-cursor: pointer;
-                                    clicked => { root.reveal-path-clicked(root.msg.link-url); }
+                                Text { text: "Ubicación"; color: Theme.text-primary; font-size: Theme.type-caption; font-weight: 600; vertical-alignment: center; }
+                            }
+                            img-rev-t := TouchArea {
+                                mouse-cursor: pointer;
+                                changed has-hover => { row-wrap.sub-hover = self.has-hover; }
+                                clicked => { root.reveal-path-clicked(root.msg.link-url); }
+                                pointer-event(event) => {
+                                    if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
+                                        root.request-context();
+                                    }
                                 }
                             }
-                            Rectangle { horizontal-stretch: 1; min-width: 0px; }
                         }
                     }
 
                     // Reproductor de Nota de Voz / Audio en chat
-                    if root.msg.has-audio: Rectangle {
+                    if !root.msg.is-deleted && root.msg.has-audio: Rectangle {
                         width: Math.min(286px, root.inner-card-w);
                         border-radius: Theme.radius-md;
                         background: root.is-wa ? Theme.wa-quote-bg :
@@ -930,7 +1184,19 @@ export component MessageBubble inherits VerticalLayout {
                                     }
                                     play-touch := TouchArea {
                                         mouse-cursor: pointer;
-                                        clicked => { root.toggle-audio-clicked(root.msg.link-url); }
+                                        changed has-hover => { row-wrap.sub-hover = self.has-hover; }
+                                        clicked => {
+                                            if (root.selection-mode) {
+                                                root.toggle-select();
+                                            } else {
+                                                root.toggle-audio-clicked(root.msg.link-url);
+                                            }
+                                        }
+                                        pointer-event(event) => {
+                                            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
+                                                root.request-context();
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -1005,8 +1271,20 @@ export component MessageBubble inherits VerticalLayout {
                                     }
                                     aud-rev := TouchArea {
                                         mouse-cursor: pointer;
-                                        clicked => { root.reveal-path-clicked(root.msg.link-url); }
+                                        clicked => {
+                                            if (root.selection-mode) {
+                                                root.toggle-select();
+                                            } else {
+                                                root.reveal-path-clicked(root.msg.link-url);
+                                            }
+                                        }
+                                        pointer-event(event) => {
+                                            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
+                                                root.request-context();
+                                            }
+                                        }
                                         changed has-hover => {
+                                            row-wrap.sub-hover = self.has-hover;
                                             if (self.has-hover) {
                                                 TooltipBar.show(
                                                     "Abrir ubicación del audio en el Explorador",
@@ -1026,7 +1304,7 @@ export component MessageBubble inherits VerticalLayout {
                     }
 
                     // Tarjeta de Carpeta o Archivo
-                    if root.msg.has-folder || root.msg.has-file: Rectangle {
+                    if !root.msg.is-deleted && (root.msg.has-folder || root.msg.has-file): Rectangle {
                         width: Math.min(310px, root.inner-card-w);
                         border-radius: Theme.radius-md;
                         background: root.is-wa ? Theme.wa-quote-bg :
@@ -1037,7 +1315,19 @@ export component MessageBubble inherits VerticalLayout {
 
                         card-open-touch := TouchArea {
                             mouse-cursor: pointer;
-                            clicked => { root.open-url-clicked(root.msg.link-url); }
+                            changed has-hover => { row-wrap.sub-hover = self.has-hover; }
+                            clicked => {
+                                if (root.selection-mode) {
+                                    root.toggle-select();
+                                } else {
+                                    root.open-url-clicked(root.msg.link-url);
+                                }
+                            }
+                            pointer-event(event) => {
+                                if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
+                                    root.request-context();
+                                }
+                            }
                         }
 
                         VerticalLayout {
@@ -1123,7 +1413,19 @@ export component MessageBubble inherits VerticalLayout {
                                     }
                                     f-open-t := TouchArea {
                                         mouse-cursor: pointer;
-                                        clicked => { root.open-url-clicked(root.msg.link-url); }
+                                        changed has-hover => { row-wrap.sub-hover = self.has-hover; }
+                                        clicked => {
+                                            if (root.selection-mode) {
+                                                root.toggle-select();
+                                            } else {
+                                                root.open-url-clicked(root.msg.link-url);
+                                            }
+                                        }
+                                        pointer-event(event) => {
+                                            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
+                                                root.request-context();
+                                            }
+                                        }
                                     }
                                 }
                                 Rectangle {
@@ -1161,7 +1463,19 @@ export component MessageBubble inherits VerticalLayout {
                                     }
                                     f-rev-t := TouchArea {
                                         mouse-cursor: pointer;
-                                        clicked => { root.reveal-path-clicked(root.msg.link-url); }
+                                        changed has-hover => { row-wrap.sub-hover = self.has-hover; }
+                                        clicked => {
+                                            if (root.selection-mode) {
+                                                root.toggle-select();
+                                            } else {
+                                                root.reveal-path-clicked(root.msg.link-url);
+                                            }
+                                        }
+                                        pointer-event(event) => {
+                                            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
+                                                root.request-context();
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -1169,7 +1483,7 @@ export component MessageBubble inherits VerticalLayout {
                     }
 
                     // Texto normal del mensaje con cortes suaves para tokens largos sin espacios
-                    if root.shown-text != "" && !root.msg.has-folder && !root.msg.has-file && !root.msg.has-audio && !root.msg.has-poll: Text {
+                    if !root.msg.is-deleted && root.shown-text != "" && !root.msg.has-folder && !root.msg.has-file && !root.msg.has-audio && !root.msg.has-poll: Text {
                         min-width: 0px;
                         text: root.shown-text;
                         color: root.msg-text-color;
@@ -1179,7 +1493,7 @@ export component MessageBubble inherits VerticalLayout {
                     }
 
                     // Bloque de código Markdown con botón copiar
-                    if root.msg.has-code-block: Rectangle {
+                    if !root.msg.is-deleted && root.msg.has-code-block: Rectangle {
                         width: Math.min(480px, root.inner-card-w);
                         border-radius: Theme.radius-md;
                         background: Theme.code-bg;
@@ -1234,7 +1548,13 @@ export component MessageBubble inherits VerticalLayout {
                                         }
                                         cp-code-t := TouchArea {
                                             mouse-cursor: pointer;
+                                            changed has-hover => { row-wrap.sub-hover = self.has-hover; }
                                             clicked => { root.copy-clicked(root.msg.code-body); }
+                                            pointer-event(event) => {
+                                                if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
+                                                    root.request-context();
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -1256,7 +1576,7 @@ export component MessageBubble inherits VerticalLayout {
                     }
 
                     // Tarjeta interactiva de Encuesta
-                    if root.msg.has-poll: Rectangle {
+                    if !root.msg.is-deleted && root.msg.has-poll: Rectangle {
                         width: Math.min(340px, root.inner-card-w);
                         border-radius: Theme.radius-md;
                         background: root.is-wa ? Theme.wa-quote-bg :
@@ -1351,14 +1671,26 @@ export component MessageBubble inherits VerticalLayout {
                                 poll-o-t := TouchArea {
                                     enabled: opt.txt != "";
                                     mouse-cursor: pointer;
-                                    clicked => { root.vote-poll-clicked(root.msg.poll-id, oidx); }
+                                    changed has-hover => { row-wrap.sub-hover = self.has-hover; }
+                                    clicked => {
+                                        if (root.selection-mode) {
+                                            root.toggle-select();
+                                        } else {
+                                            root.vote-poll-clicked(root.msg.poll-id, oidx);
+                                        }
+                                    }
+                                    pointer-event(event) => {
+                                        if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
+                                            root.request-context();
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
 
                     // Enlace clicable cuando es URL web
-                    if root.msg.link-url != "" && !root.has-attachment: HorizontalLayout {
+                    if !root.msg.is-deleted && root.msg.link-url != "" && !root.has-attachment: HorizontalLayout {
                         min-width: 0px;
                         padding-top: 2px;
                         Rectangle {
@@ -1397,14 +1729,26 @@ export component MessageBubble inherits VerticalLayout {
                             }
                             url-touch := TouchArea {
                                 mouse-cursor: pointer;
-                                clicked => { root.open-url-clicked(root.msg.link-url); }
+                                changed has-hover => { row-wrap.sub-hover = self.has-hover; }
+                                clicked => {
+                                    if (root.selection-mode) {
+                                        root.toggle-select();
+                                    } else {
+                                        root.open-url-clicked(root.msg.link-url);
+                                    }
+                                }
+                                pointer-event(event) => {
+                                    if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
+                                        root.request-context();
+                                    }
+                                }
                             }
                         }
                         Rectangle { horizontal-stretch: 1; min-width: 0px; }
                     }
 
                     // Reacciones del mensaje (hasta 4 chips interactivos reales)
-                    if root.msg.react-0-count > 0 || root.msg.react-1-count > 0 || root.msg.react-2-count > 0 || root.msg.react-3-count > 0: HorizontalLayout {
+                    if !root.msg.is-deleted && (root.msg.react-0-count > 0 || root.msg.react-1-count > 0 || root.msg.react-2-count > 0 || root.msg.react-3-count > 0): HorizontalLayout {
                         min-width: 0px;
                         padding-top: 2px;
                         spacing: 4px;
@@ -1437,6 +1781,7 @@ export component MessageBubble inherits VerticalLayout {
                             r-t := TouchArea {
                                 enabled: r.cnt > 0;
                                 mouse-cursor: pointer;
+                                changed has-hover => { row-wrap.sub-hover = self.has-hover; }
                                 clicked => { root.react-clicked(root.msg.db-id, root.msg.wire-id, r.em); }
                             }
                         }
@@ -1485,8 +1830,8 @@ export component MessageBubble inherits VerticalLayout {
             }
         }
 
-        // Barra flotante Acrylic de acciones rápidas (0px de reserva en reposo, nunca se recorta)
-        if row-wrap.card-active: Rectangle {
+        // Barra flotante Acrylic de acciones rápidas (0px de reserva en reposo, sin parpadeo)
+        if row-wrap.card-active && !root.selection-mode: Rectangle {
             x: Math.max(6px, Math.min(parent.width - self.width - 6px,
                 (root.is-bubble-right && root.msg.is-own)
                     ? bubble-rect.x
@@ -1516,6 +1861,14 @@ export component MessageBubble inherits VerticalLayout {
                 spacing: 2px;
 
                 MsgActionBtn {
+                    shown: root.can-select;
+                    active: root.msg.is-selected;
+                    icon-name: "select-check";
+                    tooltip: root.msg.is-selected ? "Deseleccionar mensaje" : "Seleccionar mensaje";
+                    hover-changed(h) => { row-wrap.act-sel-hover = h; }
+                    clicked => { root.toggle-select(); }
+                }
+                MsgActionBtn {
                     shown: root.can-react;
                     icon-name: "emoji";
                     tooltip: "Reaccionar con emoji";
@@ -1530,7 +1883,7 @@ export component MessageBubble inherits VerticalLayout {
                     clicked => { root.pin-clicked(root.msg.db-id, root.msg.wire-id, !root.msg.is-pinned); }
                 }
                 MsgActionBtn {
-                    shown: root.msg.msg-id > 0 || root.msg.db-id > 0;
+                    shown: root.can-reply;
                     icon-name: "reply";
                     tooltip: "Responder citando este mensaje";
                     hover-changed(h) => { row-wrap.act-reply-hover = h; }
@@ -1542,12 +1895,14 @@ export component MessageBubble inherits VerticalLayout {
                     }
                 }
                 MsgActionBtn {
+                    shown: root.can-copy;
                     icon-name: "copy";
                     tooltip: "Copiar texto del mensaje";
                     hover-changed(h) => { row-wrap.act-copy-hover = h; }
                     clicked => { root.copy-clicked(root.copy-payload); }
                 }
                 MsgActionBtn {
+                    shown: root.can-forward;
                     icon-name: "forward";
                     tooltip: "Reenviar mensaje a otro canal o usuario";
                     hover-changed(h) => { row-wrap.act-forward-hover = h; }
@@ -1564,7 +1919,7 @@ export component MessageBubble inherits VerticalLayout {
                     shown: root.can-delete;
                     icon-name: "trash";
                     danger: true;
-                    tooltip: root.msg.is-own ? "Eliminar mensaje para todos" : "Eliminar mensaje del historial local";
+                    tooltip: root.msg.is-own && !root.msg.is-deleted ? "Eliminar mensaje para todos" : "Eliminar mensaje del historial local";
                     hover-changed(h) => { row-wrap.act-delete-hover = h; }
                     clicked => { root.delete-clicked(root.msg.db-id, root.msg.wire-id, root.msg.is-own); }
                 }
