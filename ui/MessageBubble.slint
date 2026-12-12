@@ -938,21 +938,16 @@ export component MessageBubble inherits VerticalLayout {
                         min-width: 0px;
                         spacing: 6px;
 
-                        if !root.is-wa-tg || !root.msg.is-own: Rectangle {
+                        if !root.is-wa-tg || !root.msg.is-own: Text {
+                            text: root.msg.sender;
+                            color: root.is-wa ? (root.msg.is-own ? Theme.wa-accent : Theme.wa-peer-sender) :
+                                root.is-tg ? (root.msg.is-own ? Theme.tg-accent : Theme.tg-peer-sender) :
+                                (root.msg.is-own ? Theme.accent-ink : Theme.text-primary);
+                            font-size: Theme.type-secondary;
+                            font-weight: 700;
+                            overflow: elide;
                             min-width: 0px;
-                            width: bubble-sender-txt.width;
-                            height: bubble-sender-txt.height;
-                            bubble-sender-txt := Text {
-                                text: root.msg.sender;
-                                color: root.is-wa ? (root.msg.is-own ? Theme.wa-accent : Theme.wa-peer-sender) :
-                                    root.is-tg ? (root.msg.is-own ? Theme.tg-accent : Theme.tg-peer-sender) :
-                                    (root.msg.is-own ? Theme.accent-ink : Theme.text-primary);
-                                font-size: Theme.type-secondary;
-                                font-weight: 700;
-                                overflow: elide;
-                                min-width: 0px;
-                                vertical-alignment: center;
-                            }
+                            vertical-alignment: center;
                             if !root.msg.is-own && !root.msg.is-system: TouchArea {
                                 mouse-cursor: pointer;
                                 clicked => {
