@@ -39,9 +39,14 @@ export component TransferPanel inherits Rectangle {
     callback transfer-context-requested(int, string, string, bool, bool);
 
     in property <length> panel-width: 296px;
+    in property <bool> overlay-mode: false;
 
     clip: true;
-    background: Theme.bg-sidebar;
+    background: root.overlay-mode ? Theme.glass-base : Theme.window-sidebar-bg;
+    backdrop-blur: root.overlay-mode ? Theme.blur-lg : (Theme.window-is-acrylic ? Theme.blur-md : 0px);
+    drop-shadow-color: root.overlay-mode ? Theme.glass-shadow : transparent;
+    drop-shadow-blur: root.overlay-mode ? 24px : 0px;
+    drop-shadow-offset-x: root.overlay-mode ? -4px : 0px;
 
     states [
         open when root.is-open : {
@@ -59,13 +64,13 @@ export component TransferPanel inherits Rectangle {
         easing: ease-out;
     }
 
-    // Separador izquierdo hairline
+    // Separador izquierdo hairline (o borde glass en overlay)
     if root.is-open: Rectangle {
         x: 0px;
         y: 0px;
         width: 1px;
         height: parent.height;
-        background: Theme.divider;
+        background: root.overlay-mode ? Theme.glass-border : Theme.divider;
     }
 
     if root.width > 40px: VerticalLayout {
@@ -84,9 +89,9 @@ export component TransferPanel inherits Rectangle {
                 min-width: 0px;
                 height: Theme.ctrl-md + 2px;
                 border-radius: Theme.radius-md;
-                background: Theme.surface-low;
+                background: (root.overlay-mode || Theme.window-is-acrylic) && Theme.glass-enabled ? Theme.glass-surface : Theme.surface-low;
                 border-width: 1px;
-                border-color: Theme.border-subtle;
+                border-color: root.overlay-mode ? Theme.glass-border : Theme.border-subtle;
 
                 HorizontalLayout {
                     padding: 3px;
@@ -234,8 +239,8 @@ export component TransferPanel inherits Rectangle {
                 alignment: start;
 
                 if root.selected-peer-id == "": SurfaceCard {
-                    card-bg: Theme.surface-med;
-                    card-border: Theme.border-subtle;
+                    card-bg: (root.overlay-mode || Theme.window-is-acrylic) && Theme.glass-enabled ? Theme.glass-surface : Theme.surface-med;
+                    card-border: root.overlay-mode ? Theme.glass-border : Theme.border-subtle;
                     card-radius: Theme.radius-lg;
                     VerticalLayout {
                         padding: Theme.space-4;
@@ -282,8 +287,8 @@ export component TransferPanel inherits Rectangle {
 
                         // Tarjeta de perfil del par
                         SurfaceCard {
-                            card-bg: Theme.surface-med;
-                            card-border: Theme.border-subtle;
+                            card-bg: (root.overlay-mode || Theme.window-is-acrylic) && Theme.glass-enabled ? Theme.glass-surface : Theme.surface-med;
+                            card-border: root.overlay-mode ? Theme.glass-border : Theme.border-subtle;
                             card-radius: Theme.radius-lg;
 
                             VerticalLayout {
@@ -438,8 +443,8 @@ export component TransferPanel inherits Rectangle {
 
                 // Tarjeta de Identidad del Nodo Local
                 SurfaceCard {
-                    card-bg: Theme.surface-med;
-                    card-border: Theme.border-subtle;
+                    card-bg: (root.overlay-mode || Theme.window-is-acrylic) && Theme.glass-enabled ? Theme.glass-surface : Theme.surface-med;
+                    card-border: root.overlay-mode ? Theme.glass-border : Theme.border-subtle;
                     card-radius: Theme.radius-lg;
 
                     VerticalLayout {
@@ -555,8 +560,8 @@ export component TransferPanel inherits Rectangle {
                     if root.transfers.length == 0: SurfaceCard {
                         width: 100%;
                         clip: true;
-                        card-bg: Theme.surface-med;
-                        card-border: Theme.border-subtle;
+                        card-bg: (root.overlay-mode || Theme.window-is-acrylic) && Theme.glass-enabled ? Theme.glass-surface : Theme.surface-med;
+                        card-border: root.overlay-mode ? Theme.glass-border : Theme.border-subtle;
                         card-radius: Theme.radius-lg;
 
                         VerticalLayout {
@@ -602,10 +607,13 @@ export component TransferPanel inherits Rectangle {
                         width: 100%;
                         clip: true;
                         border-radius: Theme.radius-lg;
-                        background: card-touch.has-hover && tr.saved-path != "" ? Theme.surface-high : Theme.surface-med;
+                        background: card-touch.has-hover && tr.saved-path != ""
+                            ? ((root.overlay-mode || Theme.window-is-acrylic) && Theme.glass-enabled ? Theme.glass-base : Theme.surface-high)
+                            : ((root.overlay-mode || Theme.window-is-acrylic) && Theme.glass-enabled ? Theme.glass-surface : Theme.surface-med);
                         border-width: 1px;
                         border-color: tr.pending-decision ? Theme.accent-ink :
-                            card-touch.has-hover && tr.saved-path != "" ? Theme.border-strong : Theme.border-subtle;
+                            card-touch.has-hover && tr.saved-path != "" ? Theme.border-strong :
+                            (root.overlay-mode ? Theme.glass-border : Theme.border-subtle);
 
                         animate background, border-color { duration: Theme.dur-fast; easing: ease-out; }
 
@@ -844,8 +852,8 @@ export component TransferPanel inherits Rectangle {
 
                 // Sección 1: Portapapeles compartido (TOFU)
                 SurfaceCard {
-                    card-bg: Theme.surface-med;
-                    card-border: Theme.border-subtle;
+                    card-bg: (root.overlay-mode || Theme.window-is-acrylic) && Theme.glass-enabled ? Theme.glass-surface : Theme.surface-med;
+                    card-border: root.overlay-mode ? Theme.glass-border : Theme.border-subtle;
                     card-radius: Theme.radius-lg;
 
                     VerticalLayout {
@@ -932,8 +940,8 @@ export component TransferPanel inherits Rectangle {
                 }
 
                 if root.dropzone-items.length == 0: SurfaceCard {
-                    card-bg: Theme.surface-med;
-                    card-border: Theme.border-subtle;
+                    card-bg: (root.overlay-mode || Theme.window-is-acrylic) && Theme.glass-enabled ? Theme.glass-surface : Theme.surface-med;
+                    card-border: root.overlay-mode ? Theme.glass-border : Theme.border-subtle;
                     card-radius: Theme.radius-lg;
                     VerticalLayout {
                         padding: Theme.space-4;
@@ -956,8 +964,8 @@ export component TransferPanel inherits Rectangle {
                 }
 
                 for dz in root.dropzone-items: SurfaceCard {
-                    card-bg: Theme.surface-med;
-                    card-border: Theme.border-subtle;
+                    card-bg: (root.overlay-mode || Theme.window-is-acrylic) && Theme.glass-enabled ? Theme.glass-surface : Theme.surface-med;
+                    card-border: root.overlay-mode ? Theme.glass-border : Theme.border-subtle;
                     card-radius: Theme.radius-md;
                     VerticalLayout {
                         padding: Theme.space-2 + 2px;

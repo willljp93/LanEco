@@ -100,15 +100,6 @@ cargo test --workspace
 cargo build --release --target x86_64-pc-windows-msvc
 ```
 
-### Vista previa web de UI (React + Vite + TypeScript)
-Este repositorio también incluye una vista previa interactiva de la interfaz en `src/App.tsx`:
-
-```bash
-npm install
-npm run lint
-npm run build
-```
-
 ---
 
 ## Estructura del proyecto
@@ -122,7 +113,6 @@ LanEco/
 ├── src/
 │   ├── cli.rs                # Argumentos de línea de comandos (clap)
 │   ├── main.rs               # Orquestación Tokio + Slint UI + eventos de red
-│   ├── App.tsx               # Vista previa web interactiva de la interfaz
 │   ├── core/                 # Red QUIC, mDNS, protocolo, criptografía, SQLite y archivos
 │   └── platform/             # Win32, bandeja del sistema, audio WAV y Reduce Motion
 ├── ui/                       # Vistas y componentes nativos Slint 1.19 (Fluent 2)

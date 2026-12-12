@@ -1213,6 +1213,14 @@ fn build_nic_picker_options(
     (labels, raw_names, selected_idx, summary_parts.join(", "))
 }
 
+fn resolve_is_dark(cfg: &AppConfig) -> bool {
+    match cfg.appearance.theme {
+        ThemeMode::Dark => true,
+        ThemeMode::Light => false,
+        ThemeMode::System => is_windows_dark_mode(),
+    }
+}
+
 fn to_settings_data(
     cfg: &AppConfig,
     downloads_fallback: &std::path::Path,
@@ -1321,6 +1329,7 @@ fn to_settings_data(
         glass_effect: cfg.appearance.glass_effect,
         acrylic_opacity: f32::from(cfg.appearance.acrylic_opacity),
         window_opacity: f32::from(cfg.appearance.window_opacity),
+        overlay_sidebars: cfg.appearance.overlay_sidebars,
         chat_bg_preset: i32::from(cfg.appearance.chat_bg_preset),
         chat_bg_custom: cfg.appearance.chat_bg_custom.clone().into(),
         ptt_hotkey: cfg.general.ptt_hotkey.clone().into(),
@@ -2006,6 +2015,8 @@ fn run() -> Result<()> {
         parse_hex_color(&config.appearance.chat_bg_custom, init_bg_dark),
     );
     main_window.invoke_set_acrylic_opacity(f32::from(config.appearance.acrylic_opacity) / 100.0);
+    main_window.invoke_set_window_opacity(f32::from(config.appearance.window_opacity) / 100.0);
+    main_window.invoke_set_overlay_sidebars(config.appearance.overlay_sidebars);
     main_window.set_ptt_hotkey_label(config.general.ptt_hotkey.clone().into());
     main_window.set_settings(to_settings_data(
         &config,
@@ -2210,7 +2221,11 @@ fn run() -> Result<()> {
                         ui.window().set_minimized(false);
                         enable_drag_drop_by_title(&title);
                         if let Ok(g) = cfg_m.lock() {
-                            set_window_opacity_by_title(&title, g.appearance.window_opacity);
+                            set_window_opacity_by_title(
+                                &title,
+                                g.appearance.window_opacity,
+                                resolve_is_dark(&g),
+                            );
                         }
                         vis.store(true, Ordering::SeqCst);
                         unread.store(0, Ordering::SeqCst);
@@ -2289,9 +2304,10 @@ fn run() -> Result<()> {
     if !(args.minimized || config.general.start_minimized) {
         let title_dd = window_title.clone();
         let init_win_op = config.appearance.window_opacity;
+        let init_dark_dwm = init_bg_dark;
         slint::Timer::single_shot(Duration::from_millis(350), move || {
             enable_drag_drop_by_title(&title_dd);
-            set_window_opacity_by_title(&title_dd, init_win_op);
+            set_window_opacity_by_title(&title_dd, init_win_op, init_dark_dwm);
         });
     }
 
@@ -2319,6 +2335,7 @@ fn run() -> Result<()> {
                             let unread = unread_hk.clone();
                             let tray = tray_hk.clone();
                             let title = title_dd.clone();
+                            let cfg_hk = cfg_dd.clone();
                             let _ = slint::invoke_from_event_loop(move || {
                                 let Some(ui) = ui_w.upgrade() else {
                                     return;
@@ -2331,6 +2348,13 @@ fn run() -> Result<()> {
                                     let _ = ui.show();
                                     ui.window().set_minimized(false);
                                     enable_drag_drop_by_title(&title);
+                                    if let Ok(g) = cfg_hk.lock() {
+                                        set_window_opacity_by_title(
+                                            &title,
+                                            g.appearance.window_opacity,
+                                            resolve_is_dark(&g),
+                                        );
+                                    }
                                     vis.store(true, Ordering::SeqCst);
                                     unread.store(0, Ordering::SeqCst);
                                     tray.update_tooltip(0);
@@ -2394,10 +2418,16 @@ fn run() -> Result<()> {
                 sub_ticks = sub_ticks.wrapping_add(1);
                 let cur_os_dark = is_windows_dark_mode();
                 let cur_reduced_motion = is_windows_reduced_motion();
-                let (theme_mode, cur_auto_dnd) = cfg_away
+                let (theme_mode, win_op, cur_auto_dnd) = cfg_away
                     .lock()
-                    .map(|c| (c.appearance.theme, compute_auto_dnd(&c, &title_away)))
-                    .unwrap_or((ThemeMode::System, false));
+                    .map(|c| {
+                        (
+                            c.appearance.theme,
+                            c.appearance.window_opacity,
+                            compute_auto_dnd(&c, &title_away),
+                        )
+                    })
+                    .unwrap_or((ThemeMode::System, 100, false));
                 if cur_auto_dnd != last_auto_dnd {
                     last_auto_dnd = cur_auto_dnd;
                     dnd_auto_loop.store(cur_auto_dnd, Ordering::SeqCst);
@@ -2412,10 +2442,12 @@ fn run() -> Result<()> {
                     last_os_dark = cur_os_dark;
                     if theme_mode == ThemeMode::System {
                         let ui_w = ui_weak_away.clone();
+                        let t_theme = title_away.clone();
                         let _ = slint::invoke_from_event_loop(move || {
                             if let Some(ui) = ui_w.upgrade() {
                                 ui.invoke_set_os_dark_mode(cur_os_dark);
                                 ui.invoke_apply_theme_mode(0);
+                                set_window_opacity_by_title(&t_theme, win_op, cur_os_dark);
                             }
                         });
                     }
@@ -4632,6 +4664,7 @@ fn run() -> Result<()> {
                 cfg.appearance.glass_effect = s.glass_effect;
                 cfg.appearance.acrylic_opacity = s.acrylic_opacity.clamp(40.0, 100.0) as u8;
                 cfg.appearance.window_opacity = s.window_opacity.clamp(55.0, 100.0) as u8;
+                cfg.appearance.overlay_sidebars = s.overlay_sidebars;
                 cfg.appearance.chat_bg_preset = s.chat_bg_preset.clamp(0, 10) as u8;
                 let bg_hex_clean = s.chat_bg_custom.trim().trim_start_matches('#');
                 if bg_hex_clean.len() == 6 && bg_hex_clean.chars().all(|c| c.is_ascii_hexdigit()) {
@@ -4736,7 +4769,15 @@ fn run() -> Result<()> {
                     ui.invoke_set_acrylic_opacity(
                         f32::from(cfg.appearance.acrylic_opacity) / 100.0,
                     );
-                    set_window_opacity_by_title(&title_save, cfg.appearance.window_opacity);
+                    ui.invoke_set_window_opacity(
+                        f32::from(cfg.appearance.window_opacity) / 100.0,
+                    );
+                    ui.invoke_set_overlay_sidebars(cfg.appearance.overlay_sidebars);
+                    set_window_opacity_by_title(
+                        &title_save,
+                        cfg.appearance.window_opacity,
+                        bg_dark_now,
+                    );
                     show_ui_toast(&ui, &ts_save, "Configuración guardada.");
                     status_msg = ui.get_status_message().to_string();
                 }
@@ -4783,8 +4824,20 @@ fn run() -> Result<()> {
 
     {
         let title_op = window_title.clone();
+        let ui_weak_op = main_window.as_weak();
         main_window.on_preview_window_opacity(move |pct| {
-            set_window_opacity_by_title(&title_op, pct.clamp(55.0, 100.0) as u8);
+            let clamped = pct.clamp(55.0, 100.0) as u8;
+            let is_dark = if let Some(ui) = ui_weak_op.upgrade() {
+                ui.invoke_set_window_opacity(f32::from(clamped) / 100.0);
+                match ui.get_settings().theme_index {
+                    1 => false,
+                    2 => true,
+                    _ => is_windows_dark_mode(),
+                }
+            } else {
+                is_windows_dark_mode()
+            };
+            set_window_opacity_by_title(&title_op, clamped, is_dark);
         });
     }
 

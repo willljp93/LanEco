@@ -174,16 +174,18 @@ export component ChatView inherits Rectangle {
             : @linear-gradient(145deg, #EDE9FE 0%, #E0E7FF 55%, #F3E8FF 100%)) :
         Theme.chat-bg-preset == 10 ? Theme.chat-bg-custom-color :
         (root.layout-style == 4 ? Theme.wa-chat-bg :
-         root.layout-style == 5 ? Theme.tg-chat-bg : Theme.bg-canvas);
+         root.layout-style == 5 ? Theme.tg-chat-bg : transparent);
 
-    background: Theme.bg-canvas;
+    background: transparent;
     min-width: 0px;
 
     main-col := VerticalLayout {
         // 1) Cabecera Fluent 2 responsiva: fila única en ancho normal, 2 filas en ventanas estrechas
         Rectangle {
             height: header-col.preferred-height;
-            background: Theme.bg-canvas;
+            clip: true;
+            background: Theme.window-is-acrylic ? Theme.window-surface-low : Theme.bg-canvas;
+            backdrop-blur: Theme.window-is-acrylic ? Theme.blur-sm : 0px;
             min-width: 0px;
 
             header-col := VerticalLayout {
@@ -451,7 +453,9 @@ export component ChatView inherits Rectangle {
                 // Segunda fila de barra de herramientas cuando la ventana es estrecha
                 if root.compact-header: Rectangle {
                     height: 38px;
-                    background: Theme.surface-low;
+                    clip: true;
+                    background: Theme.window-surface-low;
+                    backdrop-blur: Theme.window-is-acrylic ? Theme.blur-sm : 0px;
 
                     Rectangle {
                         y: 0px;
@@ -572,7 +576,9 @@ export component ChatView inherits Rectangle {
         // 1.5) Pestañas superiores Expressive (Primary Tabs) con desplazamiento por rueda y flechas
         Rectangle {
             height: 46px;
-            background: Theme.surface-low;
+            clip: true;
+            background: Theme.window-surface-low;
+            backdrop-blur: Theme.window-is-acrylic ? Theme.blur-sm : 0px;
 
             TouchArea {
                 scroll-event(event) => {
@@ -901,10 +907,12 @@ export component ChatView inherits Rectangle {
             padding-top: Theme.space-2;
             Rectangle {
                 horizontal-stretch: 1;
+                clip: true;
                 border-radius: Theme.radius-md;
-                background: Theme.surface-med;
+                background: Theme.glass-enabled ? Theme.glass-surface : Theme.surface-med;
+                backdrop-blur: Theme.blur-sm;
                 border-width: 1px;
-                border-color: Theme.border-subtle;
+                border-color: Theme.glass-enabled ? Theme.glass-border : Theme.border-subtle;
                 VerticalLayout {
                     padding: Theme.space-3;
                     spacing: Theme.space-2;
@@ -996,8 +1004,10 @@ export component ChatView inherits Rectangle {
             padding-top: Theme.space-2;
             Rectangle {
                 horizontal-stretch: 1;
+                clip: true;
                 border-radius: Theme.radius-md;
                 background: Theme.warning-bg;
+                backdrop-blur: Theme.blur-sm;
                 border-width: 1px;
                 border-color: Theme.warning-border;
                 HorizontalLayout {
@@ -1049,8 +1059,10 @@ export component ChatView inherits Rectangle {
             padding-top: Theme.space-2;
             Rectangle {
                 horizontal-stretch: 1;
+                clip: true;
                 border-radius: Theme.radius-md;
                 background: Theme.info-bg;
+                backdrop-blur: Theme.blur-sm;
                 border-width: 1px;
                 border-color: Theme.accent-ink;
                 HorizontalLayout {
@@ -1097,10 +1109,12 @@ export component ChatView inherits Rectangle {
             padding-top: Theme.space-2;
             Rectangle {
                 horizontal-stretch: 1;
+                clip: true;
                 border-radius: Theme.radius-md;
-                background: Theme.surface-med;
+                background: Theme.glass-enabled ? Theme.glass-surface : Theme.surface-med;
+                backdrop-blur: Theme.blur-sm;
                 border-width: 1px;
-                border-color: Theme.border-subtle;
+                border-color: Theme.glass-enabled ? Theme.glass-border : Theme.border-subtle;
                 HorizontalLayout {
                     padding: Theme.space-2;
                     padding-left: Theme.space-3;
@@ -1157,10 +1171,12 @@ export component ChatView inherits Rectangle {
             padding-top: Theme.space-2;
             Rectangle {
                 horizontal-stretch: 1;
+                clip: true;
                 border-radius: Theme.radius-md;
-                background: Theme.surface-med;
+                background: Theme.glass-enabled ? Theme.glass-surface : Theme.surface-med;
+                backdrop-blur: Theme.blur-sm;
                 border-width: 1px;
-                border-color: Theme.border-subtle;
+                border-color: Theme.glass-enabled ? Theme.glass-border : Theme.border-subtle;
                 HorizontalLayout {
                     padding: Theme.space-2;
                     padding-left: Theme.space-3;
@@ -1715,8 +1731,10 @@ export component ChatView inherits Rectangle {
 
             Rectangle {
                 horizontal-stretch: 1;
+                clip: true;
                 border-radius: Theme.radius-md;
                 background: Theme.info-bg;
+                backdrop-blur: Theme.blur-sm;
                 border-width: 1px;
                 border-color: Theme.accent-ink;
 
@@ -1767,10 +1785,12 @@ export component ChatView inherits Rectangle {
 
             Rectangle {
                 horizontal-stretch: 1;
+                clip: true;
                 border-radius: Theme.radius-md;
-                background: Theme.surface-med;
+                background: Theme.glass-enabled ? Theme.glass-surface : Theme.surface-med;
+                backdrop-blur: Theme.blur-sm;
                 border-width: 1px;
-                border-color: Theme.border-subtle;
+                border-color: Theme.glass-enabled ? Theme.glass-border : Theme.border-subtle;
 
                 HorizontalLayout {
                     padding: Theme.space-2;
@@ -1812,8 +1832,10 @@ export component ChatView inherits Rectangle {
             Rectangle {
                 horizontal-stretch: 1;
                 height: 30px;
+                clip: true;
                 border-radius: Theme.radius-md;
                 background: Theme.warning-bg;
+                backdrop-blur: Theme.blur-sm;
                 border-width: 1px;
                 border-color: Theme.warning-border;
                 HorizontalLayout {
@@ -1848,8 +1870,10 @@ export component ChatView inherits Rectangle {
             Rectangle {
                 horizontal-stretch: 1;
                 height: 44px;
+                clip: true;
                 border-radius: Theme.radius-md;
                 background: root.voice-call-state == 3 ? Theme.channel-tint : Theme.info-bg;
+                backdrop-blur: Theme.blur-sm;
                 border-width: 1px;
                 border-color: root.voice-call-state == 3 ? Theme.channel-accent : Theme.accent-ink;
 

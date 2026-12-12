@@ -103,6 +103,7 @@ export component MainWindow inherits Window {
     in-out property <bool> show-mass-compose: false;
     in-out property <bool> show-details-panel: true;
     in-out property <int> details-tab: 0;
+    in-out property <bool> overlay-sidebars: false;
 
     callback send-input(string);
     callback typing-edited(string);
@@ -253,6 +254,14 @@ export component MainWindow inherits Window {
         Theme.acrylic-opacity = opacity;
     }
 
+    public function set-window-opacity(opacity: float) {
+        Theme.window-opacity = opacity;
+    }
+
+    public function set-overlay-sidebars(enabled: bool) {
+        root.overlay-sidebars = enabled;
+    }
+
     property <string> draft-text: "";
     in-out property <string> selected-peer-id: "";
     property <string> selected-peer-nick: "";
@@ -320,7 +329,7 @@ export component MainWindow inherits Window {
     title: root.window-title-text;
     icon: @image-url("../assets/icon.png");
     default-font-family: Theme.font-family-ui;
-    background: Theme.bg-canvas;
+    background: transparent;
     preferred-width: 1180px;
     preferred-height: 760px;
     min-width: 600px;
@@ -364,10 +373,230 @@ export component MainWindow inherits Window {
         }
     }
 
-    // Vista Principal (3 columnas Fluent con ambos paneles laterales auto-ocultables en ventanas estrechas)
-    if !root.show-settings: HorizontalLayout {
+    // Contenedor raíz con fondo Fluent Acrylic real (el desenfoque lo provee Windows DWM detrás de la ventana)
+    Rectangle {
+        width: 100%;
+        height: 100%;
+        background: Theme.window-bg;
+
+    // Vista Principal (3 columnas Fluent con modo acoplado o modo Overlay Acrylic sin redimensionar)
+    if !root.show-settings: Rectangle {
+        width: 100%;
+        height: 100%;
+        clip: true;
+
+        HorizontalLayout {
+            width: 100%;
+            height: 100%;
+
+            // Reservador izquierdo solo cuando los paneles están acoplados (docked)
+            Rectangle {
+                width: (!root.overlay-sidebars && root.effective-show-sidebar) ? 254px : 0px;
+            }
+
+            ChatView {
+                horizontal-stretch: 1;
+                active-channel: root.active-channel;
+                channel-topic: root.channel-topic;
+                private-target-id: root.private-target-id;
+                private-target-nick: root.private-target-nick;
+                selected-peer-id: root.selected-peer-id;
+                chat-tabs: root.chat-tabs;
+                messages: root.messages;
+                chat-font-px: root.chat-font-px;
+                layout-style: root.layout-style;
+                show-avatars-in-chat: root.show-avatars-in-chat;
+                message-density: root.message-density;
+                bubble-radius: root.bubble-radius;
+                typing-hint: root.typing-hint;
+                mass-banner: root.mass-banner;
+                show-firewall-banner: root.show-firewall-banner;
+                show-mass-compose <=> root.show-mass-compose;
+                show-channel-join <=> root.show-channel-join;
+                show-details-panel: root.effective-show-details;
+                show-sidebar: root.effective-show-sidebar;
+                transfers-count: root.transfers.length;
+                reply-to-id <=> root.reply-to-id;
+                reply-to-preview <=> root.reply-to-preview;
+                editing-db-id <=> root.editing-db-id;
+                editing-wire-id <=> root.editing-wire-id;
+                editing-preview <=> root.editing-preview;
+                scroll-seq: root.scroll-seq;
+                jump-seq: root.jump-seq;
+                active-search-index: root.active-search-index;
+                draft-text <=> root.draft-text;
+                is-recording: root.is-recording;
+                recording-duration: root.recording-duration;
+                show-in-chat-search <=> root.show-in-chat-search;
+                in-chat-search-query <=> root.in-chat-search-query;
+                in-chat-match-count: root.in-chat-match-count;
+                in-chat-current-match: root.in-chat-current-match;
+                pinned-banner-text: root.pinned-banner-text;
+                pinned-banner-count: root.pinned-banner-count;
+                pinned-banner-db-id: root.pinned-banner-db-id;
+                pinned-banner-wire-id: root.pinned-banner-wire-id;
+                offline-queue-count: root.offline-queue-count;
+                dnd-auto-active: root.dnd-auto-active;
+                voice-call-state: root.voice-call-state;
+                voice-call-peer-nick: root.voice-call-peer-nick;
+                voice-call-timer: root.voice-call-timer;
+                voice-call-muted <=> root.voice-call-muted;
+                voice-call-ptt-mode <=> root.voice-call-ptt-mode;
+                voice-call-ptt-held <=> root.voice-call-ptt-held;
+                voice-peer-speaking: root.voice-peer-speaking;
+                ptt-hotkey-label: root.ptt-hotkey-label;
+                selection-mode <=> root.selection-mode;
+                selected-count: root.selected-count;
+
+                send-input(txt) => { root.send-input(txt); }
+                typing-edited(txt) => { root.typing-edited(txt); }
+                nudge-clicked => { root.nudge-clicked(); }
+                mass-clicked(txt) => { root.mass-clicked(txt); }
+                join-channel-clicked(ch, pass) => {
+                    root.join-channel-clicked(ch, pass);
+                }
+                leave-channel-clicked(ch) => {
+                    root.leave-channel-clicked(ch);
+                }
+                exit-private-clicked => {
+                    root.select-chat-tab-clicked(root.active-channel, root.active-channel == "#Main" ? "main" : "channel");
+                }
+                select-chat-tab(id, kind) => {
+                    root.select-chat-tab-clicked(id, kind);
+                }
+                close-chat-tab(id, kind) => {
+                    root.close-chat-tab-clicked(id, kind);
+                }
+                clear-chat-clicked => {
+                    root.clear-chat-clicked();
+                }
+                open-private-chat(pid, pnick) => {
+                    root.open-private-clicked(pid, pnick);
+                }
+                native-emoji-clicked => {
+                    root.native-emoji-clicked();
+                }
+                copy-message-clicked(payload) => {
+                    root.copy-message-clicked(payload);
+                }
+                forward-message-clicked(txt, sender, url) => {
+                    root.forward-is-batch = false;
+                    root.forward-text = txt;
+                    root.forward-sender = sender;
+                    root.forward-link-url = url;
+                    root.show-forward-modal = true;
+                }
+                toggle-select-message(mid, did, wid) => {
+                    root.toggle-select-message(mid, did, wid);
+                }
+                select-all-messages => {
+                    root.select-all-messages();
+                }
+                clear-selection => {
+                    root.clear-selection();
+                }
+                copy-selected-clicked => {
+                    root.copy-selected-clicked();
+                }
+                forward-selected-clicked => {
+                    root.forward-is-batch = true;
+                    root.forward-sender = "Selección múltiple (" + root.selected-count + ")";
+                    root.forward-text = "Se reenviarán " + root.selected-count + " mensaje(s) seleccionado(s) incluyendo adjuntos multimedia.";
+                    root.forward-link-url = "";
+                    root.show-forward-modal = true;
+                }
+                delete-selected-clicked => {
+                    root.delete-selected-clicked();
+                }
+                edit-message-submitted(db-id, wire-id, new-text) => {
+                    root.edit-message-submitted(db-id, wire-id, new-text);
+                }
+                delete-message-clicked(db-id, wire-id, is-own) => {
+                    root.delete-message-clicked(db-id, wire-id, is-own);
+                }
+                in-chat-search-changed(q) => { root.in-chat-search-changed(q); }
+                in-chat-search-prev => { root.in-chat-search-prev(); }
+                in-chat-search-next => { root.in-chat-search-next(); }
+                unpin-banner-clicked(did, wid) => { root.pin-message-clicked(did, wid, false); }
+                open-global-search-clicked => {
+                    root.show-global-search = true;
+                    root.global-search-changed(root.global-search-query);
+                }
+                start-voice-call-clicked(pid) => { root.start-voice-call-clicked(pid); }
+                accept-voice-call-clicked => { root.accept-voice-call-clicked(); }
+                reject-voice-call-clicked => { root.reject-voice-call-clicked(); }
+                hangup-voice-call-clicked => { root.hangup-voice-call-clicked(); }
+                toggle-voice-mute-clicked => { root.toggle-voice-mute-clicked(); }
+                toggle-voice-ptt-mode-clicked => { root.toggle-voice-ptt-mode-clicked(); }
+                set-voice-ptt-held(h) => { root.set-voice-ptt-held(h); }
+                react-message-clicked(did, wid, em) => { root.react-message-clicked(did, wid, em); }
+                pin-message-clicked(did, wid, pin) => { root.pin-message-clicked(did, wid, pin); }
+                create-poll-clicked(q, o1, o2, o3, multi) => { root.create-poll-clicked(q, o1, o2, o3, multi); }
+                vote-poll-clicked(pid, oidx) => { root.vote-poll-clicked(pid, oidx); }
+                share-clipboard-clicked => { root.share-clipboard-clicked(); }
+                open-url-clicked(url) => { root.open-url-clicked(url); }
+                reveal-path-clicked(path) => { root.reveal-path-clicked(path); }
+                attach-images-clicked(pid) => { root.attach-images-clicked(pid); }
+                attach-files-clicked(pid) => { root.attach-files-clicked(pid); }
+                attach-folder-clicked(pid) => { root.attach-folder-clicked(pid); }
+                attach-audio-clicked(pid) => { root.attach-audio-clicked(pid); }
+                paste-screenshot-clicked(pid) => { root.paste-screenshot-clicked(pid); }
+                start-voice-record => { root.start-voice-record(); }
+                stop-voice-record => { root.stop-voice-record(); }
+                cancel-voice-record => { root.cancel-voice-record(); }
+                toggle-audio-clicked(path) => { root.toggle-audio-clicked(path); }
+                message-context-requested(mid, did, wid, snd, txt, url, is-own, has-att, is-pinned, is-deleted) => {
+                    root.context-msg-id = mid;
+                    root.context-msg-db-id = did;
+                    root.context-msg-wire-id = wid;
+                    root.context-msg-sender = snd;
+                    root.context-msg-text = txt;
+                    root.context-msg-url = url;
+                    root.context-msg-is-own = is-own;
+                    root.context-msg-has-att = has-att;
+                    root.context-msg-is-pinned = is-pinned;
+                    root.context-msg-is-deleted = is-deleted;
+                    root.show-msg-context = true;
+                }
+                fix-firewall-clicked => { root.fix-firewall-clicked(); }
+                dismiss-firewall-banner => { root.dismiss-firewall-banner(); }
+                dismiss-mass-banner => { root.dismiss-mass-banner(); }
+                toggle-details-panel => {
+                    if (root.width < 960px) {
+                        root.details-forced-open = !root.details-forced-open;
+                        if (root.details-forced-open && root.width < 840px) {
+                            root.sidebar-forced-open = false;
+                        }
+                    } else {
+                        root.user-hid-details = !root.user-hid-details;
+                    }
+                    root.show-details-panel = root.effective-show-details;
+                }
+                toggle-sidebar => {
+                    if (root.width < 840px) {
+                        root.sidebar-forced-open = !root.sidebar-forced-open;
+                        if (root.sidebar-forced-open) {
+                            root.details-forced-open = false;
+                            root.show-details-panel = false;
+                        }
+                    } else {
+                        root.user-hid-sidebar = !root.user-hid-sidebar;
+                    }
+                }
+            }
+
+            // Reservador derecho solo cuando los paneles están acoplados (docked)
+            Rectangle {
+                width: root.overlay-sidebars ? 0px : right-panel.width;
+            }
+        }
+
         if root.effective-show-sidebar: Sidebar {
+            x: 0px;
+            y: 0px;
+            height: 100%;
             sidebar-width: 254px;
+            overlay-mode: root.overlay-sidebars;
             nickname: root.nickname;
             status-index <=> root.status-index;
             status-message <=> root.status-message;
@@ -432,201 +661,21 @@ export component MainWindow inherits Window {
                 root.open-settings-requested();
                 root.show-settings = true;
             }
-        }
-
-        ChatView {
-            horizontal-stretch: 1;
-            active-channel: root.active-channel;
-            channel-topic: root.channel-topic;
-            private-target-id: root.private-target-id;
-            private-target-nick: root.private-target-nick;
-            selected-peer-id: root.selected-peer-id;
-            chat-tabs: root.chat-tabs;
-            messages: root.messages;
-            chat-font-px: root.chat-font-px;
-            layout-style: root.layout-style;
-            show-avatars-in-chat: root.show-avatars-in-chat;
-            message-density: root.message-density;
-            bubble-radius: root.bubble-radius;
-            typing-hint: root.typing-hint;
-            mass-banner: root.mass-banner;
-            show-firewall-banner: root.show-firewall-banner;
-            show-mass-compose <=> root.show-mass-compose;
-            show-channel-join <=> root.show-channel-join;
-            show-details-panel: root.effective-show-details;
-            show-sidebar: root.effective-show-sidebar;
-            transfers-count: root.transfers.length;
-            reply-to-id <=> root.reply-to-id;
-            reply-to-preview <=> root.reply-to-preview;
-            editing-db-id <=> root.editing-db-id;
-            editing-wire-id <=> root.editing-wire-id;
-            editing-preview <=> root.editing-preview;
-            scroll-seq: root.scroll-seq;
-            jump-seq: root.jump-seq;
-            active-search-index: root.active-search-index;
-            draft-text <=> root.draft-text;
-            is-recording: root.is-recording;
-            recording-duration: root.recording-duration;
-            show-in-chat-search <=> root.show-in-chat-search;
-            in-chat-search-query <=> root.in-chat-search-query;
-            in-chat-match-count: root.in-chat-match-count;
-            in-chat-current-match: root.in-chat-current-match;
-            pinned-banner-text: root.pinned-banner-text;
-            pinned-banner-count: root.pinned-banner-count;
-            pinned-banner-db-id: root.pinned-banner-db-id;
-            pinned-banner-wire-id: root.pinned-banner-wire-id;
-            offline-queue-count: root.offline-queue-count;
-            dnd-auto-active: root.dnd-auto-active;
-            voice-call-state: root.voice-call-state;
-            voice-call-peer-nick: root.voice-call-peer-nick;
-            voice-call-timer: root.voice-call-timer;
-            voice-call-muted <=> root.voice-call-muted;
-            voice-call-ptt-mode <=> root.voice-call-ptt-mode;
-            voice-call-ptt-held <=> root.voice-call-ptt-held;
-            voice-peer-speaking: root.voice-peer-speaking;
-            ptt-hotkey-label: root.ptt-hotkey-label;
-            selection-mode <=> root.selection-mode;
-            selected-count: root.selected-count;
-
-            send-input(txt) => { root.send-input(txt); }
-            typing-edited(txt) => { root.typing-edited(txt); }
-            nudge-clicked => { root.nudge-clicked(); }
-            mass-clicked(txt) => { root.mass-clicked(txt); }
-            join-channel-clicked(ch, pass) => {
-                root.join-channel-clicked(ch, pass);
-            }
-            leave-channel-clicked(ch) => {
-                root.leave-channel-clicked(ch);
-            }
-            exit-private-clicked => {
-                root.select-chat-tab-clicked(root.active-channel, root.active-channel == "#Main" ? "main" : "channel");
-            }
-            select-chat-tab(id, kind) => {
-                root.select-chat-tab-clicked(id, kind);
-            }
-            close-chat-tab(id, kind) => {
-                root.close-chat-tab-clicked(id, kind);
-            }
-            clear-chat-clicked => {
-                root.clear-chat-clicked();
-            }
-            open-private-chat(pid, pnick) => {
-                root.open-private-clicked(pid, pnick);
-            }
-            native-emoji-clicked => {
-                root.native-emoji-clicked();
-            }
-            copy-message-clicked(payload) => {
-                root.copy-message-clicked(payload);
-            }
-            forward-message-clicked(txt, sender, url) => {
-                root.forward-is-batch = false;
-                root.forward-text = txt;
-                root.forward-sender = sender;
-                root.forward-link-url = url;
-                root.show-forward-modal = true;
-            }
-            toggle-select-message(mid, did, wid) => {
-                root.toggle-select-message(mid, did, wid);
-            }
-            select-all-messages => {
-                root.select-all-messages();
-            }
-            clear-selection => {
-                root.clear-selection();
-            }
-            copy-selected-clicked => {
-                root.copy-selected-clicked();
-            }
-            forward-selected-clicked => {
-                root.forward-is-batch = true;
-                root.forward-sender = "Selección múltiple (" + root.selected-count + ")";
-                root.forward-text = "Se reenviarán " + root.selected-count + " mensaje(s) seleccionado(s) incluyendo adjuntos multimedia.";
-                root.forward-link-url = "";
-                root.show-forward-modal = true;
-            }
-            delete-selected-clicked => {
-                root.delete-selected-clicked();
-            }
-            edit-message-submitted(db-id, wire-id, new-text) => {
-                root.edit-message-submitted(db-id, wire-id, new-text);
-            }
-            delete-message-clicked(db-id, wire-id, is-own) => {
-                root.delete-message-clicked(db-id, wire-id, is-own);
-            }
-            in-chat-search-changed(q) => { root.in-chat-search-changed(q); }
-            in-chat-search-prev => { root.in-chat-search-prev(); }
-            in-chat-search-next => { root.in-chat-search-next(); }
-            unpin-banner-clicked(did, wid) => { root.pin-message-clicked(did, wid, false); }
-            open-global-search-clicked => {
-                root.show-global-search = true;
-                root.global-search-changed(root.global-search-query);
-            }
-            start-voice-call-clicked(pid) => { root.start-voice-call-clicked(pid); }
-            accept-voice-call-clicked => { root.accept-voice-call-clicked(); }
-            reject-voice-call-clicked => { root.reject-voice-call-clicked(); }
-            hangup-voice-call-clicked => { root.hangup-voice-call-clicked(); }
-            toggle-voice-mute-clicked => { root.toggle-voice-mute-clicked(); }
-            toggle-voice-ptt-mode-clicked => { root.toggle-voice-ptt-mode-clicked(); }
-            set-voice-ptt-held(h) => { root.set-voice-ptt-held(h); }
-            react-message-clicked(did, wid, em) => { root.react-message-clicked(did, wid, em); }
-            pin-message-clicked(did, wid, pin) => { root.pin-message-clicked(did, wid, pin); }
-            create-poll-clicked(q, o1, o2, o3, multi) => { root.create-poll-clicked(q, o1, o2, o3, multi); }
-            vote-poll-clicked(pid, oidx) => { root.vote-poll-clicked(pid, oidx); }
-            share-clipboard-clicked => { root.share-clipboard-clicked(); }
-            open-url-clicked(url) => { root.open-url-clicked(url); }
-            reveal-path-clicked(path) => { root.reveal-path-clicked(path); }
-            attach-images-clicked(pid) => { root.attach-images-clicked(pid); }
-            attach-files-clicked(pid) => { root.attach-files-clicked(pid); }
-            attach-folder-clicked(pid) => { root.attach-folder-clicked(pid); }
-            attach-audio-clicked(pid) => { root.attach-audio-clicked(pid); }
-            paste-screenshot-clicked(pid) => { root.paste-screenshot-clicked(pid); }
-            start-voice-record => { root.start-voice-record(); }
-            stop-voice-record => { root.stop-voice-record(); }
-            cancel-voice-record => { root.cancel-voice-record(); }
-            toggle-audio-clicked(path) => { root.toggle-audio-clicked(path); }
-            message-context-requested(mid, did, wid, snd, txt, url, is-own, has-att, is-pinned, is-deleted) => {
-                root.context-msg-id = mid;
-                root.context-msg-db-id = did;
-                root.context-msg-wire-id = wid;
-                root.context-msg-sender = snd;
-                root.context-msg-text = txt;
-                root.context-msg-url = url;
-                root.context-msg-is-own = is-own;
-                root.context-msg-has-att = has-att;
-                root.context-msg-is-pinned = is-pinned;
-                root.context-msg-is-deleted = is-deleted;
-                root.show-msg-context = true;
-            }
-            fix-firewall-clicked => { root.fix-firewall-clicked(); }
-            dismiss-firewall-banner => { root.dismiss-firewall-banner(); }
-            dismiss-mass-banner => { root.dismiss-mass-banner(); }
-            toggle-details-panel => {
-                if (root.width < 960px) {
-                    root.details-forced-open = !root.details-forced-open;
-                    if (root.details-forced-open && root.width < 840px) {
-                        root.sidebar-forced-open = false;
-                    }
-                } else {
-                    root.user-hid-details = !root.user-hid-details;
-                }
-                root.show-details-panel = root.effective-show-details;
-            }
-            toggle-sidebar => {
+            close-requested => {
                 if (root.width < 840px) {
-                    root.sidebar-forced-open = !root.sidebar-forced-open;
-                    if (root.sidebar-forced-open) {
-                        root.details-forced-open = false;
-                        root.show-details-panel = false;
-                    }
+                    root.sidebar-forced-open = false;
                 } else {
-                    root.user-hid-sidebar = !root.user-hid-sidebar;
+                    root.user-hid-sidebar = true;
                 }
             }
         }
 
-        TransferPanel {
+        right-panel := TransferPanel {
+            x: parent.width - self.width;
+            y: 0px;
+            height: 100%;
             panel-width: 296px;
+            overlay-mode: root.overlay-sidebars;
             is-open: root.effective-show-details;
             active-tab <=> root.details-tab;
             transfers: root.transfers;
@@ -1716,7 +1765,7 @@ export component MainWindow inherits Window {
 
     // Vista de Configuración Fluent 2 + Expressive con tarjetas agrupadas SurfaceCard
     if root.show-settings: Rectangle {
-        background: Theme.bg-canvas;
+        background: transparent;
         width: 100%;
         height: 100%;
 
@@ -1779,6 +1828,7 @@ export component MainWindow inherits Window {
                                 root.settings.chat-bg-preset,
                                 Theme.chat-bg-custom-color,
                             );
+                            root.set-overlay-sidebars(root.settings.overlay-sidebars);
                             root.show-settings = false;
                         }
                     }
@@ -1788,8 +1838,8 @@ export component MainWindow inherits Window {
             // Barra de pestañas Expressive con icono y etiqueta
             SurfaceCard {
                 vertical-stretch: 0;
-                card-bg: Theme.surface-low;
-                card-border: Theme.border-subtle;
+                card-bg: Theme.window-surface-low;
+                card-border: Theme.window-is-acrylic && Theme.glass-enabled ? Theme.glass-border : Theme.border-subtle;
                 card-radius: Theme.radius-lg;
 
                 tab-nav-scroll := ScrollView {
@@ -2785,6 +2835,7 @@ export component MainWindow inherits Window {
                                         }
                                     }
                                 }
+                                CheckBox { text: "Barras laterales superpuestas sobre el chat (Overlay Acrylic sin redimensionar)"; checked <=> root.settings.overlay-sidebars; }
                                 Rectangle { height: 1px; background: Theme.divider; }
                                 HorizontalLayout {
                                     spacing: Theme.space-3;
@@ -3185,5 +3236,6 @@ export component MainWindow inherits Window {
                 vertical-alignment: center;
             }
         }
+    }
     }
 }

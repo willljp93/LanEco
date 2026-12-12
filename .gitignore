@@ -20,13 +20,6 @@ portable.flag
 !scripts/*.exe
 *.zip
 
-# Node / entorno auxiliar
-node_modules/
-build/
-coverage/
-.env*
-!.env.example
-
 # IDEs y sistema
 .vscode/
 .idea/

@@ -14,7 +14,7 @@ El formato está basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1
 - **Cola de mensajes offline y entrega diferida:** Almacenamiento persistente en `pending_outbox` para mensajes privados cuando el contacto está desconectado (reloj pendiente), con entrega automática y confirmación doble check (ACK) al reconectarse.
 - **Buzón compartido en LAN y Portapapeles TOFU:** Nueva pestaña *Buzón* en el panel derecho para publicar y descargar archivos en la red local o compartir texto del portapapeles únicamente con pares verificados.
 - Sistema de diseño integral **Fluent 2 + Expressive** en `ui/theme.slint` con tokens centralizados para superficies Mica, acrílico/desenfoque, tipografía, espaciado en base 4 px, radios diferenciados, iconos vectoriales (`FluentIcon`), `IconButton`, `SectionHeader` y `SurfaceCard`.
-- Soporte nativo en Windows para **Reduce Motion** mediante `SPI_GETCLIENTAREAANIMATION` (`src/platform/windows.rs`) y preferencia `@media (prefers-reduced-motion: reduce)` en la vista previa web.
+- Soporte nativo en Windows para **Reduce Motion** mediante `SPI_GETCLIENTAREAANIMATION` (`src/platform/windows.rs`).
 - Ocultación automática responsiva del panel lateral derecho (*Detalles / Envíos / Buzón*) en ventanas estrechas (`< 960 px`), replicando el comportamiento del panel izquierdo (`< 840 px`), con anchos fijos para evitar saltos o reacomodos de elementos al redimensionar.
 - Documentación completa del repositorio para GitHub (`README.md`, `CHANGELOG.md`, `LICENSE`, `CONTRIBUTING.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md` y plantillas de Issues y Pull Requests).
 

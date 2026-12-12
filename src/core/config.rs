@@ -273,6 +273,7 @@ pub struct AppearanceConfig {
     pub glass_effect: bool,
     pub acrylic_opacity: u8,
     pub window_opacity: u8,
+    pub overlay_sidebars: bool,
     pub chat_bg_preset: u8,
     pub chat_bg_custom: String,
 }
@@ -292,6 +293,7 @@ impl Default for AppearanceConfig {
             glass_effect: true,
             acrylic_opacity: 85,
             window_opacity: 100,
+            overlay_sidebars: false,
             chat_bg_preset: 0,
             chat_bg_custom: "#1E293B".to_string(),
         }

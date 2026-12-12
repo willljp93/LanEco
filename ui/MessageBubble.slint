@@ -196,7 +196,8 @@ export component MessageBubble inherits VerticalLayout {
             background: root.highlighted-active ? Theme.warning-bg :
                 root.is-wa ? Theme.wa-peer-bg :
                 root.is-tg ? Theme.tg-peer-bg :
-                root.has-wallpaper ? Theme.glass-surface : Theme.surface-low;
+                ((root.has-wallpaper || Theme.window-is-acrylic) && Theme.glass-enabled ? Theme.glass-surface : Theme.surface-low);
+            backdrop-blur: (root.has-wallpaper || Theme.window-is-acrylic) && !root.is-wa && !root.is-tg ? Theme.blur-sm : 0px;
             border-width: root.highlighted-active ? 2px : 1px;
             border-color: root.highlighted-active ? Theme.warning-border :
                 root.is-wa ? Theme.wa-peer-border :

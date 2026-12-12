@@ -658,7 +658,86 @@ mod win32_impl {
         }
     }
 
-    pub fn set_window_opacity_by_title(window_title: &str, opacity_pct: u8) {
+    #[repr(C)]
+    struct DwmMargins {
+        cx_left_width: i32,
+        cx_right_width: i32,
+        cy_top_height: i32,
+        cy_bottom_height: i32,
+    }
+
+    #[repr(C)]
+    struct AccentPolicy {
+        accent_state: u32,
+        accent_flags: u32,
+        gradient_color: u32,
+        animation_id: u32,
+    }
+
+    #[repr(C)]
+    struct WindowCompositionAttribData {
+        attrib: u32,
+        pv_data: *mut std::ffi::c_void,
+        cb_data: usize,
+    }
+
+    type DwmIsCompositionEnabledFn = unsafe extern "system" fn(*mut i32) -> i32;
+    type DwmExtendFrameFn = unsafe extern "system" fn(HWND, *const DwmMargins) -> i32;
+    type DwmSetAttrFn =
+        unsafe extern "system" fn(HWND, u32, *const std::ffi::c_void, u32) -> i32;
+    type SetWinCompAttrFn =
+        unsafe extern "system" fn(HWND, *mut WindowCompositionAttribData) -> i32;
+
+    #[derive(Clone, Copy)]
+    struct DwmBackdropApi {
+        is_composition_enabled: Option<DwmIsCompositionEnabledFn>,
+        extend_frame: Option<DwmExtendFrameFn>,
+        set_attr: Option<DwmSetAttrFn>,
+        set_comp_attr: Option<SetWinCompAttrFn>,
+    }
+
+    fn load_dwm_backdrop_api() -> &'static DwmBackdropApi {
+        static API: OnceLock<DwmBackdropApi> = OnceLock::new();
+        API.get_or_init(|| unsafe {
+            let mut api = DwmBackdropApi {
+                is_composition_enabled: None,
+                extend_frame: None,
+                set_attr: None,
+                set_comp_attr: None,
+            };
+            if let Ok(dwm) = LoadLibraryW(w!("dwmapi.dll")) {
+                if let Some(p) = GetProcAddress(dwm, s!("DwmIsCompositionEnabled")) {
+                    api.is_composition_enabled = Some(std::mem::transmute::<
+                        unsafe extern "system" fn() -> isize,
+                        DwmIsCompositionEnabledFn,
+                    >(p));
+                }
+                if let Some(p) = GetProcAddress(dwm, s!("DwmExtendFrameIntoClientArea")) {
+                    api.extend_frame = Some(std::mem::transmute::<
+                        unsafe extern "system" fn() -> isize,
+                        DwmExtendFrameFn,
+                    >(p));
+                }
+                if let Some(p) = GetProcAddress(dwm, s!("DwmSetWindowAttribute")) {
+                    api.set_attr = Some(std::mem::transmute::<
+                        unsafe extern "system" fn() -> isize,
+                        DwmSetAttrFn,
+                    >(p));
+                }
+            }
+            if let Ok(u32_mod) = LoadLibraryW(w!("user32.dll"))
+                && let Some(p) = GetProcAddress(u32_mod, s!("SetWindowCompositionAttribute"))
+            {
+                api.set_comp_attr = Some(std::mem::transmute::<
+                    unsafe extern "system" fn() -> isize,
+                    SetWinCompAttrFn,
+                >(p));
+            }
+            api
+        })
+    }
+
+    pub fn set_window_opacity_by_title(window_title: &str, opacity_pct: u8, is_dark: bool) {
         let title_w = HSTRING::from(window_title);
         let Ok(hwnd) = (unsafe { FindWindowW(PCWSTR::null(), &title_w) }) else {
             return;
@@ -667,6 +746,117 @@ mod win32_impl {
             return;
         }
         let clamped = opacity_pct.clamp(55, 100);
+        let api = load_dwm_backdrop_api();
+
+        let dwm_enabled = unsafe {
+            if let Some(f) = api.is_composition_enabled {
+                let mut enabled: i32 = 0;
+                f(&mut enabled) >= 0 && enabled != 0
+            } else {
+                false
+            }
+        };
+
+        if dwm_enabled {
+            unsafe {
+                let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+                let layered_flag = WS_EX_LAYERED.0 as isize;
+                if (ex_style & layered_flag) != 0 {
+                    let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA);
+                    SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex_style & !layered_flag);
+                }
+
+                const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
+                const DWMWA_SYSTEMBACKDROP_TYPE: u32 = 38;
+                const DWMSBT_AUTO: u32 = 0;
+                const DWMSBT_TRANSIENTWINDOW: u32 = 3;
+                const WCA_ACCENT_POLICY: u32 = 19;
+                const ACCENT_DISABLED: u32 = 0;
+                const ACCENT_ENABLE_ACRYLICBLURBEHIND: u32 = 4;
+
+                if let Some(set_attr) = api.set_attr {
+                    let dark_flag: u32 = u32::from(is_dark);
+                    let _ = set_attr(
+                        hwnd,
+                        DWMWA_USE_IMMERSIVE_DARK_MODE,
+                        (&raw const dark_flag).cast(),
+                        size_of::<u32>() as u32,
+                    );
+                }
+
+                if clamped >= 100 {
+                    if let Some(extend) = api.extend_frame {
+                        let margins = DwmMargins {
+                            cx_left_width: 0,
+                            cx_right_width: 0,
+                            cy_top_height: 0,
+                            cy_bottom_height: 0,
+                        };
+                        let _ = extend(hwnd, &margins);
+                    }
+                    if let Some(set_attr) = api.set_attr {
+                        let backdrop = DWMSBT_AUTO;
+                        let _ = set_attr(
+                            hwnd,
+                            DWMWA_SYSTEMBACKDROP_TYPE,
+                            (&raw const backdrop).cast(),
+                            size_of::<u32>() as u32,
+                        );
+                    }
+                    if let Some(set_comp) = api.set_comp_attr {
+                        let mut policy = AccentPolicy {
+                            accent_state: ACCENT_DISABLED,
+                            accent_flags: 0,
+                            gradient_color: 0,
+                            animation_id: 0,
+                        };
+                        let mut data = WindowCompositionAttribData {
+                            attrib: WCA_ACCENT_POLICY,
+                            pv_data: (&raw mut policy).cast(),
+                            cb_data: size_of::<AccentPolicy>(),
+                        };
+                        let _ = set_comp(hwnd, &mut data);
+                    }
+                } else {
+                    if let Some(extend) = api.extend_frame {
+                        let margins = DwmMargins {
+                            cx_left_width: -1,
+                            cx_right_width: -1,
+                            cy_top_height: -1,
+                            cy_bottom_height: -1,
+                        };
+                        let _ = extend(hwnd, &margins);
+                    }
+                    let mut win11_ok = false;
+                    if let Some(set_attr) = api.set_attr {
+                        let backdrop = DWMSBT_TRANSIENTWINDOW;
+                        win11_ok = set_attr(
+                            hwnd,
+                            DWMWA_SYSTEMBACKDROP_TYPE,
+                            (&raw const backdrop).cast(),
+                            size_of::<u32>() as u32,
+                        ) >= 0;
+                    }
+                    if !win11_ok && let Some(set_comp) = api.set_comp_attr {
+                        let tint = if is_dark { 0x28_20_18_16 } else { 0x28_FA_F6_F4 };
+                        let mut policy = AccentPolicy {
+                            accent_state: ACCENT_ENABLE_ACRYLICBLURBEHIND,
+                            accent_flags: 0x02,
+                            gradient_color: tint,
+                            animation_id: 0,
+                        };
+                        let mut data = WindowCompositionAttribData {
+                            attrib: WCA_ACCENT_POLICY,
+                            pv_data: (&raw mut policy).cast(),
+                            cb_data: size_of::<AccentPolicy>(),
+                        };
+                        let _ = set_comp(hwnd, &mut data);
+                    }
+                }
+            }
+            return;
+        }
+
         unsafe {
             let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
             let layered_flag = WS_EX_LAYERED.0 as isize;
@@ -1236,7 +1426,7 @@ mod win32_impl {
         Ok(())
     }
     pub fn enable_drag_drop_by_title(_title: &str) {}
-    pub fn set_window_opacity_by_title(_title: &str, _opacity_pct: u8) {}
+    pub fn set_window_opacity_by_title(_title: &str, _opacity_pct: u8, _is_dark: bool) {}
     pub fn start_system_event_listener(_hotkey_spec: String, _tx: Sender<WinSystemEvent>) {}
     pub fn open_native_emoji_picker() {}
     pub fn start_voice_recording() -> Result<()> {

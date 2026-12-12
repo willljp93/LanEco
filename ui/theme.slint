@@ -185,6 +185,7 @@ export struct SettingsData {
     glass-effect: bool,
     acrylic-opacity: float,
     window-opacity: float,
+    overlay-sidebars: bool,
     chat-bg-preset: int,
     chat-bg-custom: string,
     ptt-hotkey: string,
@@ -225,6 +226,7 @@ export global Theme {
     in-out property <bool> system-is-dark: false;
     in-out property <bool> glass-enabled: true;
     in-out property <float> acrylic-opacity: 0.85;
+    in-out property <float> window-opacity: 1.0;
     in-out property <bool> reduced-motion: false;
     in-out property <int> chat-bg-preset: 0; // 0=Auto, 1..4=Sólidos, 5..9=Degradados, 10=Personalizado
     in-out property <color> chat-bg-custom-color: #1E293B;
@@ -289,6 +291,20 @@ export global Theme {
     out property <color> own-bubble-border: root.accent-ink.transparentize(root.is-dark ? 0.54 : 0.62);
 
     // Materiales Acrylic / Mica calibrados para desenfoque real estilo Windows 11
+    out property <bool> window-is-acrylic: root.window-opacity < 0.995;
+    out property <float> win-transp: Math.max(0.0, Math.min(0.48, 1.0 - root.window-opacity));
+    out property <color> window-bg: root.window-is-acrylic
+        ? root.bg-canvas.transparentize(root.win-transp)
+        : root.bg-canvas;
+    out property <color> window-sidebar-bg: root.window-is-acrylic
+        ? root.bg-sidebar.transparentize(Math.min(0.56, root.win-transp + 0.08))
+        : root.bg-sidebar;
+    out property <color> window-surface-low: root.window-is-acrylic
+        ? root.surface-low.transparentize(Math.min(0.52, root.win-transp + 0.06))
+        : root.surface-low;
+    out property <color> window-surface-med: root.glass-enabled && root.window-is-acrylic
+        ? root.glass-surface
+        : (root.window-is-acrylic ? root.bg-surface.transparentize(Math.min(0.45, root.win-transp)) : root.bg-surface);
     out property <color> glass-base: root.glass-enabled
         ? (root.is-dark ? #161821.transparentize(Math.max(0.05, Math.min(0.75, 1.0 - root.acrylic-opacity))) : #FFFFFF.transparentize(Math.max(0.05, Math.min(0.75, 1.0 - root.acrylic-opacity))))
         : (root.is-dark ? #22242A : #FFFFFF);
@@ -579,10 +595,11 @@ export component SectionHeader inherits HorizontalLayout {
 }
 
 export component SurfaceCard inherits Rectangle {
-    in property <brush> card-bg: Theme.surface-med;
-    in property <brush> card-border: Theme.border-subtle;
+    in property <brush> card-bg: Theme.window-surface-med;
+    in property <brush> card-border: Theme.window-is-acrylic && Theme.glass-enabled ? Theme.glass-border : Theme.border-subtle;
     in property <length> card-radius: Theme.radius-lg;
 
+    clip: true;
     border-radius: root.card-radius;
     background: root.card-bg;
     border-width: 1px;

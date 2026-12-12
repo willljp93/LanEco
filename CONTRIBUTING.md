@@ -9,9 +9,6 @@
 - **Toolchain:** Rust estable (`>= 1.96`) con el target `x86_64-pc-windows-msvc`, `rustfmt` y `clippy`.
 - **Compilador C/C++:** Visual Studio Build Tools (carga de trabajo *Desarrollo para el escritorio con C++*).
 
-### Vista previa web (opcional)
-- **Node.js** 20+ y `npm` para validar cambios en `src/App.tsx`.
-
 ## Flujo de trabajo
 
 1. Haz un *fork* del repositorio y crea una rama descriptiva desde `main` (por ejemplo, `feat/mejora-ui` o `fix/mdns-nic`).
@@ -23,13 +20,6 @@
    cargo clippy --workspace --all-targets --no-deps -- -D warnings
    cargo test --workspace
    cargo build --release
-   ```
-
-   Si además modificaste la vista previa web (`src/App.tsx` o `src/index.css`):
-
-   ```bash
-   npm run lint
-   npm run build
    ```
 
 4. Actualiza `CHANGELOG.md` bajo la sección `[No publicado]` cuando añadas funciones, mejoras visuales o correcciones visibles para el usuario.
