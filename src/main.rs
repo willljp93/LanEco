@@ -8672,16 +8672,14 @@ fn run() -> Result<()> {
                                     ui.set_voice_call_ptt_held(false);
 
                                     if prev_st == 2 && !t_short.is_empty() {
-                                        let miss_txt = format!(
-                                            "Llamada de voz perdida de {t_nick}"
-                                        );
+                                        let miss_txt = format!("Llamada de voz perdida de {t_nick}");
                                         let (sc_type, sc_name) = match c_scope {
                                             Some(ChatScope::Channel(ref ch)) => {
                                                 ("channel", ch.as_str())
                                             }
                                             _ => ("private", t_short.as_str()),
                                         };
-                                        let _ = hist_events.insert_message(&StoredMessage {
+                                        let _ = hist_ui.insert_message(&StoredMessage {
                                             id: 0,
                                             scope_type: sc_type.to_string(),
                                             scope_name: sc_name.to_string(),
@@ -8704,16 +8702,14 @@ fn run() -> Result<()> {
                                             system_chat(&ui, "Sistema", miss_txt);
                                         }
                                     } else if prev_st == 1 && !t_short.is_empty() {
-                                        let canc_txt = format!(
-                                            "Llamada no contestada o rechazada por {t_nick}"
-                                        );
+                                        let canc_txt = format!("Llamada rechazada por {t_nick}");
                                         let (sc_type, sc_name) = match c_scope {
                                             Some(ChatScope::Channel(ref ch)) => {
                                                 ("channel", ch.as_str())
                                             }
                                             _ => ("private", t_short.as_str()),
                                         };
-                                        let _ = hist_events.insert_message(&StoredMessage {
+                                        let _ = hist_ui.insert_message(&StoredMessage {
                                             id: 0,
                                             scope_type: sc_type.to_string(),
                                             scope_name: sc_name.to_string(),
