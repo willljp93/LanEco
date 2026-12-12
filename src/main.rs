@@ -6694,10 +6694,8 @@ fn run() -> Result<()> {
                     is_pinned: false,
                     delivery_status: DELIVERY_SENT,
                 });
-                if (sc_type == "private"
-                    && ui.get_private_target_id().as_str() == sc_name)
-                    || (sc_type == "channel"
-                        && ui.get_active_channel().as_str() == sc_name)
+                if (sc_type == "private" && ui.get_private_target_id().as_str() == sc_name)
+                    || (sc_type == "channel" && ui.get_active_channel().as_str() == sc_name)
                 {
                     system_chat(&ui, "Sistema", miss_txt);
                 }
@@ -6732,26 +6730,26 @@ fn run() -> Result<()> {
             };
             rt_ring_hg.stop();
             play_ui_action_sound(&cfg_hg);
-            let (call_id, tp, scope, prev_st, t_short, t_nick) =
-                if let Ok(mut vs) = voice_hg.lock() {
-                    let info = (
-                        vs.call_id,
-                        vs.target_peer,
-                        vs.scope.clone(),
-                        vs.state,
-                        vs.target_short.clone(),
-                        vs.target_nick.clone(),
-                    );
-                    vs.mic = None;
-                    *vs = VoiceCallSession {
-                        muted: vs.muted,
-                        ptt_mode: vs.ptt_mode,
-                        ..VoiceCallSession::default()
-                    };
-                    info
-                } else {
-                    return;
+            let (call_id, tp, scope, prev_st, t_short, t_nick) = if let Ok(mut vs) = voice_hg.lock()
+            {
+                let info = (
+                    vs.call_id,
+                    vs.target_peer,
+                    vs.scope.clone(),
+                    vs.state,
+                    vs.target_short.clone(),
+                    vs.target_nick.clone(),
+                );
+                vs.mic = None;
+                *vs = VoiceCallSession {
+                    muted: vs.muted,
+                    ptt_mode: vs.ptt_mode,
+                    ..VoiceCallSession::default()
                 };
+                info
+            } else {
+                return;
+            };
             ui.set_voice_call_state(0);
             ui.set_voice_call_peer_nick("".into());
             ui.set_voice_call_timer("0:00".into());
@@ -6778,10 +6776,8 @@ fn run() -> Result<()> {
                     is_pinned: false,
                     delivery_status: DELIVERY_SENT,
                 });
-                if (sc_type == "private"
-                    && ui.get_private_target_id().as_str() == sc_name)
-                    || (sc_type == "channel"
-                        && ui.get_active_channel().as_str() == sc_name)
+                if (sc_type == "private" && ui.get_private_target_id().as_str() == sc_name)
+                    || (sc_type == "channel" && ui.get_active_channel().as_str() == sc_name)
                 {
                     system_chat(&ui, "Sistema", canc_txt);
                 }

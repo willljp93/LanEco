@@ -620,12 +620,7 @@ impl HistoryStore {
                 "DELETE FROM message_reactions
                  WHERE scope_type = ?1 AND scope_name = ?2 AND wire_msg_id = ?3
                    AND sender_peer_id = ?4",
-                params![
-                    scope_type,
-                    scope_name,
-                    wire_msg_id as i64,
-                    sender_peer_id
-                ],
+                params![scope_type, scope_name, wire_msg_id as i64, sender_peer_id],
             )?;
             guard.execute(
                 "INSERT INTO message_reactions (
