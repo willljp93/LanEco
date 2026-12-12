@@ -1525,7 +1525,7 @@ export component ChatView inherits Rectangle {
                                         icon-color: sel-fwd-t.has-hover && root.selected-count > 0 ? Theme.accent-fg : Theme.accent-ink;
                                     }
                                 }
-                                if root.width >= 440px: Text {
+                                Text {
                                     text: "Reenviar";
                                     color: sel-fwd-t.has-hover && root.selected-count > 0 ? Theme.accent-fg : Theme.accent-ink;
                                     font-size: Theme.type-caption;
@@ -1563,7 +1563,7 @@ export component ChatView inherits Rectangle {
                                         icon-color: sel-del-t.has-hover && root.selected-count > 0 ? Theme.accent-fg : Theme.danger-fg;
                                     }
                                 }
-                                if root.width >= 440px: Text {
+                                Text {
                                     text: "Eliminar";
                                     color: sel-del-t.has-hover && root.selected-count > 0 ? Theme.accent-fg : Theme.danger-fg;
                                     font-size: Theme.type-caption;
