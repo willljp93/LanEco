@@ -111,6 +111,7 @@ export component ChatView inherits Rectangle {
     callback forward-selected-clicked();
     callback delete-selected-clicked();
     callback message-context-requested(int, int, string, string, string, string, bool, bool, bool, bool);
+    callback open-private-chat(string, string);
 
     changed scroll-seq => {
         chat-scroll.content-y = Math.min(0px, chat-scroll.visible-height - chat-scroll.content-height);
@@ -283,7 +284,7 @@ export component ChatView inherits Rectangle {
                         }
                         Text {
                             text: root.is-private-scope
-                                ? "Conversación privada cifrada 1 a 1 · Arrastra archivos para enviar"
+                                ? "Conversación privada cifrada 1 a 1"
                                 : root.channel-topic;
                             color: Theme.text-secondary;
                             font-size: Theme.type-caption;
@@ -463,7 +464,7 @@ export component ChatView inherits Rectangle {
                         padding-left: Theme.space-2;
                         padding-right: Theme.space-2;
                         spacing: root.width < 320px ? 2px : Theme.space-1;
-                        alignment: start;
+                        alignment: end;
 
                         if root.callable-peer-id != "" && root.voice-call-state == 0: VerticalLayout {
                             alignment: center;
@@ -568,26 +569,44 @@ export component ChatView inherits Rectangle {
             }
         }
 
-        // 1.5) Pestañas superiores Expressive (Primary Tabs) con indicador de acento animado
+        // 1.5) Pestañas superiores Expressive (Primary Tabs) con desplazamiento por rueda y flechas
         Rectangle {
-            height: 44px;
+            height: 46px;
             background: Theme.surface-low;
+
+            TouchArea {
+                scroll-event(event) => {
+                    if (tab-scroll.content-width > tab-scroll.visible-width) {
+                        tab-scroll.content-x = Math.min(
+                            0px,
+                            Math.max(
+                                tab-scroll.visible-width - tab-scroll.content-width,
+                                tab-scroll.content-x + (event.delta-x != 0px ? event.delta-x : event.delta-y)
+                            )
+                        );
+                        return EventResult.accept;
+                    }
+                    return EventResult.reject;
+                }
+            }
 
             tab-scroll := ScrollView {
                 width: parent.width;
-                height: 44px;
+                height: 46px;
+                horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+                vertical-scrollbar-policy: ScrollBarPolicy.always-off;
 
                 HorizontalLayout {
                     height: 44px;
                     padding-left: Theme.space-3;
                     padding-right: Theme.space-3;
                     padding-top: 4px;
-                    padding-bottom: 4px;
+                    padding-bottom: 5px;
                     spacing: Theme.space-1;
                     alignment: start;
 
                     for tab in root.chat-tabs: Rectangle {
-                        height: 36px;
+                        height: 35px;
                         min-width: 108px;
                         border-radius: Theme.radius-md;
                         background: ((tab.kind == "private" && root.private-target-id == tab.id) || (tab.kind != "private" && root.private-target-id == "" && root.active-channel == tab.id))
@@ -603,6 +622,19 @@ export component ChatView inherits Rectangle {
                         tab-touch := TouchArea {
                             mouse-cursor: pointer;
                             clicked => { root.select-chat-tab(tab.id, tab.kind); }
+                            scroll-event(event) => {
+                                if (tab-scroll.content-width > tab-scroll.visible-width) {
+                                    tab-scroll.content-x = Math.min(
+                                        0px,
+                                        Math.max(
+                                            tab-scroll.visible-width - tab-scroll.content-width,
+                                            tab-scroll.content-x + (event.delta-x != 0px ? event.delta-x : event.delta-y)
+                                        )
+                                    );
+                                    return EventResult.accept;
+                                }
+                                return EventResult.reject;
+                            }
                         }
 
                         HorizontalLayout {
@@ -676,6 +708,19 @@ export component ChatView inherits Rectangle {
                                     tab-close := TouchArea {
                                         mouse-cursor: pointer;
                                         clicked => { root.close-chat-tab(tab.id, tab.kind); }
+                                        scroll-event(event) => {
+                                            if (tab-scroll.content-width > tab-scroll.visible-width) {
+                                                tab-scroll.content-x = Math.min(
+                                                    0px,
+                                                    Math.max(
+                                                        tab-scroll.visible-width - tab-scroll.content-width,
+                                                        tab-scroll.content-x + (event.delta-x != 0px ? event.delta-x : event.delta-y)
+                                                    )
+                                                );
+                                                return EventResult.accept;
+                                            }
+                                            return EventResult.reject;
+                                        }
                                         changed has-hover => {
                                             if (self.has-hover) {
                                                 TooltipBar.show(
@@ -711,6 +756,69 @@ export component ChatView inherits Rectangle {
                         }
                     }
                 }
+            }
+
+            if tab-scroll.content-width > tab-scroll.visible-width && tab-scroll.content-x < -2px: Rectangle {
+                x: 2px;
+                y: 6px;
+                width: 24px;
+                height: 32px;
+                border-radius: Theme.radius-sm;
+                background: tab-left-t.has-hover ? Theme.glass-base : Theme.surface-low;
+                border-width: 1px;
+                border-color: Theme.border-subtle;
+                Text {
+                    text: "‹";
+                    color: Theme.text-primary;
+                    font-size: 16px;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                tab-left-t := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        tab-scroll.content-x = Math.min(0px, tab-scroll.content-x + 140px);
+                    }
+                }
+            }
+
+            if tab-scroll.content-width > tab-scroll.visible-width && tab-scroll.content-x > (tab-scroll.visible-width - tab-scroll.content-width + 2px): Rectangle {
+                x: parent.width - 26px;
+                y: 6px;
+                width: 24px;
+                height: 32px;
+                border-radius: Theme.radius-sm;
+                background: tab-right-t.has-hover ? Theme.glass-base : Theme.surface-low;
+                border-width: 1px;
+                border-color: Theme.border-subtle;
+                Text {
+                    text: "›";
+                    color: Theme.text-primary;
+                    font-size: 16px;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                tab-right-t := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        tab-scroll.content-x = Math.max(
+                            tab-scroll.visible-width - tab-scroll.content-width,
+                            tab-scroll.content-x - 140px
+                        );
+                    }
+                }
+            }
+
+            if tab-scroll.content-width > tab-scroll.visible-width: Rectangle {
+                y: parent.height - 3px;
+                x: 4px + (-tab-scroll.content-x / Math.max(1px, tab-scroll.content-width)) * (parent.width - 8px);
+                width: Math.max(24px, (tab-scroll.visible-width / Math.max(1px, tab-scroll.content-width)) * (parent.width - 8px));
+                height: 2px;
+                border-radius: 1px;
+                background: Theme.text-muted;
+                opacity: 0.45;
             }
 
             Rectangle {
@@ -1233,6 +1341,9 @@ export component ChatView inherits Rectangle {
                         }
                         message-context-requested(mid, did, wid, snd, txt, url, is-own, has-att, is-pinned, is-deleted) => {
                             root.message-context-requested(mid, did, wid, snd, txt, url, is-own, has-att, is-pinned, is-deleted);
+                        }
+                        open-dm(pid, pnick) => {
+                            root.open-private-chat(pid, pnick);
                         }
                     }
                 }
@@ -1772,14 +1883,88 @@ export component ChatView inherits Rectangle {
                         vertical-alignment: center;
                     }
 
-                    if root.voice-call-state == 2: Button {
-                        text: "Aceptar";
-                        primary: true;
-                        clicked => { root.accept-voice-call-clicked(); }
+                    if root.voice-call-state == 2: VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            height: 28px;
+                            border-radius: Theme.radius-sm;
+                            background: call-acc-touch.pressed ? #15803D :
+                                call-acc-touch.has-hover ? #16A34A : #22C55E;
+                            animate background { duration: Theme.dur-fast; }
+
+                            call-acc-touch := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.accept-voice-call-clicked(); }
+                            }
+
+                            HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 12px;
+                                spacing: 5px;
+                                alignment: center;
+
+                                VerticalLayout {
+                                    alignment: center;
+                                    FluentIcon {
+                                        width: 13px;
+                                        height: 13px;
+                                        icon-name: "phone";
+                                        icon-color: #FFFFFF;
+                                    }
+                                }
+
+                                Text {
+                                    text: "Aceptar";
+                                    color: #FFFFFF;
+                                    font-size: Theme.type-body;
+                                    font-weight: 700;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
                     }
-                    if root.voice-call-state == 2: Button {
-                        text: "Rechazar";
-                        clicked => { root.reject-voice-call-clicked(); }
+
+                    if root.voice-call-state == 2: VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            height: 28px;
+                            border-radius: Theme.radius-sm;
+                            background: call-rej-touch.pressed ? Theme.danger-bg :
+                                call-rej-touch.has-hover ? Theme.surface-pressed : Theme.surface-med;
+                            border-width: 1px;
+                            border-color: call-rej-touch.has-hover ? Theme.danger-fg : Theme.border-subtle;
+                            animate background, border-color { duration: Theme.dur-fast; }
+
+                            call-rej-touch := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.reject-voice-call-clicked(); }
+                            }
+
+                            HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 12px;
+                                spacing: 5px;
+                                alignment: center;
+
+                                VerticalLayout {
+                                    alignment: center;
+                                    FluentIcon {
+                                        width: 13px;
+                                        height: 13px;
+                                        icon-name: "phone-off";
+                                        icon-color: Theme.danger-fg;
+                                    }
+                                }
+
+                                Text {
+                                    text: "Rechazar";
+                                    color: Theme.danger-fg;
+                                    font-size: Theme.type-body;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
                     }
 
                     if root.voice-call-state == 3: IconButton {

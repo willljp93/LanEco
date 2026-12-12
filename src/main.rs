@@ -37,9 +37,9 @@ use platform::windows::{
     is_ptt_hotkey_pressed, is_windows_dark_mode, is_windows_reduced_motion, local_hour_24,
     open_external_url, open_local_file, open_native_emoji_picker, read_clipboard_text,
     register_windows_toast_identity, request_firewall_rule_uac, resolve_profile_paths,
-    reveal_in_explorer, save_clipboard_image_to_temp, set_windows_startup, shake_window_by_title,
-    show_toast_notification, start_system_event_listener, start_voice_recording,
-    stop_and_save_voice_recording,
+    reveal_in_explorer, save_clipboard_image_to_temp, set_window_opacity_by_title,
+    set_windows_startup, shake_window_by_title, show_toast_notification,
+    start_system_event_listener, start_voice_recording, stop_and_save_voice_recording,
 };
 use slint::{CloseRequestResponse, ComponentHandle, Model, ModelRc, VecModel};
 use std::collections::HashMap;
@@ -1319,6 +1319,8 @@ fn to_settings_data(
         message_density: i32::from(cfg.appearance.message_density),
         bubble_radius: i32::from(cfg.appearance.bubble_radius),
         glass_effect: cfg.appearance.glass_effect,
+        acrylic_opacity: f32::from(cfg.appearance.acrylic_opacity),
+        window_opacity: f32::from(cfg.appearance.window_opacity),
         chat_bg_preset: i32::from(cfg.appearance.chat_bg_preset),
         chat_bg_custom: cfg.appearance.chat_bg_custom.clone().into(),
         ptt_hotkey: cfg.general.ptt_hotkey.clone().into(),
@@ -2003,6 +2005,7 @@ fn run() -> Result<()> {
         i32::from(config.appearance.chat_bg_preset),
         parse_hex_color(&config.appearance.chat_bg_custom, init_bg_dark),
     );
+    main_window.invoke_set_acrylic_opacity(f32::from(config.appearance.acrylic_opacity) / 100.0);
     main_window.set_ptt_hotkey_label(config.general.ptt_hotkey.clone().into());
     main_window.set_settings(to_settings_data(
         &config,
@@ -2206,6 +2209,9 @@ fn run() -> Result<()> {
                         let _ = ui.show();
                         ui.window().set_minimized(false);
                         enable_drag_drop_by_title(&title);
+                        if let Ok(g) = cfg_m.lock() {
+                            set_window_opacity_by_title(&title, g.appearance.window_opacity);
+                        }
                         vis.store(true, Ordering::SeqCst);
                         unread.store(0, Ordering::SeqCst);
                     }
@@ -2282,8 +2288,10 @@ fn run() -> Result<()> {
 
     if !(args.minimized || config.general.start_minimized) {
         let title_dd = window_title.clone();
+        let init_win_op = config.appearance.window_opacity;
         slint::Timer::single_shot(Duration::from_millis(350), move || {
             enable_drag_drop_by_title(&title_dd);
+            set_window_opacity_by_title(&title_dd, init_win_op);
         });
     }
 
@@ -4622,6 +4630,8 @@ fn run() -> Result<()> {
                 cfg.appearance.message_density = s.message_density.clamp(0, 2) as u8;
                 cfg.appearance.bubble_radius = s.bubble_radius.clamp(0, 2) as u8;
                 cfg.appearance.glass_effect = s.glass_effect;
+                cfg.appearance.acrylic_opacity = s.acrylic_opacity.clamp(40.0, 100.0) as u8;
+                cfg.appearance.window_opacity = s.window_opacity.clamp(55.0, 100.0) as u8;
                 cfg.appearance.chat_bg_preset = s.chat_bg_preset.clamp(0, 10) as u8;
                 let bg_hex_clean = s.chat_bg_custom.trim().trim_start_matches('#');
                 if bg_hex_clean.len() == 6 && bg_hex_clean.chars().all(|c| c.is_ascii_hexdigit()) {
@@ -4723,6 +4733,10 @@ fn run() -> Result<()> {
                         bg_preset,
                         bg_custom_color,
                     );
+                    ui.invoke_set_acrylic_opacity(
+                        f32::from(cfg.appearance.acrylic_opacity) / 100.0,
+                    );
+                    set_window_opacity_by_title(&title_save, cfg.appearance.window_opacity);
                     show_ui_toast(&ui, &ts_save, "Configuración guardada.");
                     status_msg = ui.get_status_message().to_string();
                 }
@@ -4764,6 +4778,13 @@ fn run() -> Result<()> {
                         .await;
                 });
             }
+        });
+    }
+
+    {
+        let title_op = window_title.clone();
+        main_window.on_preview_window_opacity(move |pct| {
+            set_window_opacity_by_title(&title_op, pct.clamp(55.0, 100.0) as u8);
         });
     }
 
@@ -6623,14 +6644,21 @@ fn run() -> Result<()> {
         let cfg_rej = shared_config.clone();
         let voice_rej = voice_state.clone();
         let rt_ring_rej = ringtone_player.clone();
+        let hist_rej = history.clone();
         main_window.on_reject_voice_call_clicked(move || {
             let Some(ui) = ui_weak.upgrade() else {
                 return;
             };
             rt_ring_rej.stop();
             play_ui_action_sound(&cfg_rej);
-            let (call_id, tp, scope) = if let Ok(mut vs) = voice_rej.lock() {
-                let info = (vs.call_id, vs.target_peer, vs.scope.clone());
+            let (call_id, tp, scope, t_short, t_nick) = if let Ok(mut vs) = voice_rej.lock() {
+                let info = (
+                    vs.call_id,
+                    vs.target_peer,
+                    vs.scope.clone(),
+                    vs.target_short.clone(),
+                    vs.target_nick.clone(),
+                );
                 vs.mic = None;
                 *vs = VoiceCallSession {
                     muted: vs.muted,
@@ -6645,6 +6673,35 @@ fn run() -> Result<()> {
             ui.set_voice_call_peer_nick("".into());
             ui.set_voice_call_timer("0:00".into());
             ui.set_voice_peer_speaking(false);
+            if !t_short.is_empty() {
+                let miss_txt = format!("Llamada de voz rechazada de {t_nick}");
+                let (sc_type, sc_name) = match scope.as_ref() {
+                    Some(ChatScope::Channel(ch)) => ("channel", ch.as_str()),
+                    _ => ("private", t_short.as_str()),
+                };
+                let _ = hist_rej.insert_message(&StoredMessage {
+                    id: 0,
+                    scope_type: sc_type.to_string(),
+                    scope_name: sc_name.to_string(),
+                    sender_peer_id: t_short.clone(),
+                    sender_nick: t_nick.clone(),
+                    body: miss_txt.clone(),
+                    is_system: true,
+                    timestamp_unix_ms: now_unix_ms(),
+                    wire_msg_id: 0,
+                    is_edited: false,
+                    is_deleted: false,
+                    is_pinned: false,
+                    delivery_status: DELIVERY_SENT,
+                });
+                if (sc_type == "private"
+                    && ui.get_private_target_id().as_str() == sc_name)
+                    || (sc_type == "channel"
+                        && ui.get_active_channel().as_str() == sc_name)
+                {
+                    system_chat(&ui, "Sistema", miss_txt);
+                }
+            }
             if call_id > 0 {
                 let hc = h.clone();
                 rt_h.spawn(async move {
@@ -6668,29 +6725,67 @@ fn run() -> Result<()> {
         let cfg_hg = shared_config.clone();
         let voice_hg = voice_state.clone();
         let rt_ring_hg = ringtone_player.clone();
+        let hist_hg = history.clone();
         main_window.on_hangup_voice_call_clicked(move || {
             let Some(ui) = ui_weak.upgrade() else {
                 return;
             };
             rt_ring_hg.stop();
             play_ui_action_sound(&cfg_hg);
-            let (call_id, tp, scope) = if let Ok(mut vs) = voice_hg.lock() {
-                let info = (vs.call_id, vs.target_peer, vs.scope.clone());
-                vs.mic = None;
-                *vs = VoiceCallSession {
-                    muted: vs.muted,
-                    ptt_mode: vs.ptt_mode,
-                    ..VoiceCallSession::default()
+            let (call_id, tp, scope, prev_st, t_short, t_nick) =
+                if let Ok(mut vs) = voice_hg.lock() {
+                    let info = (
+                        vs.call_id,
+                        vs.target_peer,
+                        vs.scope.clone(),
+                        vs.state,
+                        vs.target_short.clone(),
+                        vs.target_nick.clone(),
+                    );
+                    vs.mic = None;
+                    *vs = VoiceCallSession {
+                        muted: vs.muted,
+                        ptt_mode: vs.ptt_mode,
+                        ..VoiceCallSession::default()
+                    };
+                    info
+                } else {
+                    return;
                 };
-                info
-            } else {
-                return;
-            };
             ui.set_voice_call_state(0);
             ui.set_voice_call_peer_nick("".into());
             ui.set_voice_call_timer("0:00".into());
             ui.set_voice_peer_speaking(false);
             ui.set_voice_call_ptt_held(false);
+            if prev_st == 1 && !t_short.is_empty() {
+                let canc_txt = format!("Llamada cancelada a {t_nick}");
+                let (sc_type, sc_name) = match scope.as_ref() {
+                    Some(ChatScope::Channel(ch)) => ("channel", ch.as_str()),
+                    _ => ("private", t_short.as_str()),
+                };
+                let _ = hist_hg.insert_message(&StoredMessage {
+                    id: 0,
+                    scope_type: sc_type.to_string(),
+                    scope_name: sc_name.to_string(),
+                    sender_peer_id: "system".to_string(),
+                    sender_nick: "Sistema".to_string(),
+                    body: canc_txt.clone(),
+                    is_system: true,
+                    timestamp_unix_ms: now_unix_ms(),
+                    wire_msg_id: 0,
+                    is_edited: false,
+                    is_deleted: false,
+                    is_pinned: false,
+                    delivery_status: DELIVERY_SENT,
+                });
+                if (sc_type == "private"
+                    && ui.get_private_target_id().as_str() == sc_name)
+                    || (sc_type == "channel"
+                        && ui.get_active_channel().as_str() == sc_name)
+                {
+                    system_chat(&ui, "Sistema", canc_txt);
+                }
+            }
             if call_id > 0 {
                 let hc = h.clone();
                 rt_h.spawn(async move {
@@ -7757,6 +7852,7 @@ fn run() -> Result<()> {
                         reply_to_msg_id,
                         timestamp_unix_ms,
                     } => {
+                        ui.set_typing_hint("".into());
                         let ch_kind = if channel == "#Main" {
                             "main"
                         } else {
@@ -7816,6 +7912,7 @@ fn run() -> Result<()> {
                         reply_to_msg_id,
                         timestamp_unix_ms,
                     } => {
+                        ui.set_typing_hint("".into());
                         let short = from_peer.short_hex();
                         ensure_chat_tab(&ui, &short, &from_nick, "private");
                         if ui.get_private_target_id().as_str() == short {
@@ -7992,7 +8089,21 @@ fn run() -> Result<()> {
                         is_typing,
                     } => {
                         if is_typing {
-                            ui.set_typing_hint(format!("{from_nick} está escribiendo...").into());
+                            ui.set_typing_hint(
+                                format!("{from_nick} está escribiendo...").into(),
+                            );
+                            let ui_typing_weak = ui.as_weak();
+                            tokio::spawn(async move {
+                                tokio::time::sleep(
+                                    tokio::time::Duration::from_millis(3500),
+                                )
+                                .await;
+                                let _ = slint::invoke_from_event_loop(move || {
+                                    if let Some(u) = ui_typing_weak.upgrade() {
+                                        u.set_typing_hint("".into());
+                                    }
+                                });
+                            });
                         } else {
                             ui.set_typing_hint("".into());
                         }
@@ -8536,22 +8647,26 @@ fn run() -> Result<()> {
                                 }
                             }
                             VoiceSignalKind::Reject | VoiceSignalKind::Hangup => {
-                                let ended = voice_ui
+                                let (ended, prev_st, t_short, t_nick, c_scope) = voice_ui
                                     .lock()
                                     .map(|mut vs| {
                                         if vs.state != 0 && vs.call_id == call_id {
+                                            let st = vs.state;
+                                            let sh = vs.target_short.clone();
+                                            let nk = vs.target_nick.clone();
+                                            let sc = vs.scope.clone();
                                             vs.mic = None;
                                             *vs = VoiceCallSession {
                                                 muted: vs.muted,
                                                 ptt_mode: vs.ptt_mode,
                                                 ..VoiceCallSession::default()
                                             };
-                                            true
+                                            (true, st, sh, nk, sc)
                                         } else {
-                                            false
+                                            (false, 0, String::new(), String::new(), None)
                                         }
                                     })
-                                    .unwrap_or(false);
+                                    .unwrap_or((false, 0, String::new(), String::new(), None));
                                 if ended {
                                     ringtone_ui.stop();
                                     ui.set_voice_call_state(0);
@@ -8559,6 +8674,72 @@ fn run() -> Result<()> {
                                     ui.set_voice_call_timer("0:00".into());
                                     ui.set_voice_peer_speaking(false);
                                     ui.set_voice_call_ptt_held(false);
+
+                                    if prev_st == 2 && !t_short.is_empty() {
+                                        let miss_txt = format!(
+                                            "Llamada de voz perdida de {t_nick}"
+                                        );
+                                        let (sc_type, sc_name) = match c_scope {
+                                            Some(ChatScope::Channel(ref ch)) => {
+                                                ("channel", ch.as_str())
+                                            }
+                                            _ => ("private", t_short.as_str()),
+                                        };
+                                        let _ = hist_events.insert_message(&StoredMessage {
+                                            id: 0,
+                                            scope_type: sc_type.to_string(),
+                                            scope_name: sc_name.to_string(),
+                                            sender_peer_id: t_short.clone(),
+                                            sender_nick: t_nick.clone(),
+                                            body: miss_txt.clone(),
+                                            is_system: true,
+                                            timestamp_unix_ms: now_unix_ms(),
+                                            wire_msg_id: 0,
+                                            is_edited: false,
+                                            is_deleted: false,
+                                            is_pinned: false,
+                                            delivery_status: DELIVERY_SENT,
+                                        });
+                                        if (sc_type == "private"
+                                            && ui.get_private_target_id().as_str() == sc_name)
+                                            || (sc_type == "channel"
+                                                && ui.get_active_channel().as_str() == sc_name)
+                                        {
+                                            system_chat(&ui, "Sistema", miss_txt);
+                                        }
+                                    } else if prev_st == 1 && !t_short.is_empty() {
+                                        let canc_txt = format!(
+                                            "Llamada no contestada o rechazada por {t_nick}"
+                                        );
+                                        let (sc_type, sc_name) = match c_scope {
+                                            Some(ChatScope::Channel(ref ch)) => {
+                                                ("channel", ch.as_str())
+                                            }
+                                            _ => ("private", t_short.as_str()),
+                                        };
+                                        let _ = hist_events.insert_message(&StoredMessage {
+                                            id: 0,
+                                            scope_type: sc_type.to_string(),
+                                            scope_name: sc_name.to_string(),
+                                            sender_peer_id: "system".to_string(),
+                                            sender_nick: "Sistema".to_string(),
+                                            body: canc_txt.clone(),
+                                            is_system: true,
+                                            timestamp_unix_ms: now_unix_ms(),
+                                            wire_msg_id: 0,
+                                            is_edited: false,
+                                            is_deleted: false,
+                                            is_pinned: false,
+                                            delivery_status: DELIVERY_SENT,
+                                        });
+                                        if (sc_type == "private"
+                                            && ui.get_private_target_id().as_str() == sc_name)
+                                            || (sc_type == "channel"
+                                                && ui.get_active_channel().as_str() == sc_name)
+                                        {
+                                            system_chat(&ui, "Sistema", canc_txt);
+                                        }
+                                    }
                                 }
                             }
                             VoiceSignalKind::Speaking(sp) => {

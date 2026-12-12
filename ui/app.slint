@@ -4,6 +4,7 @@ import {
     CheckBox,
     ComboBox,
     ScrollView,
+    Slider,
     Palette,
 } from "std-widgets.slint";
 import {
@@ -182,6 +183,7 @@ export component MainWindow inherits Window {
     callback dropzone-download-clicked(string, string);
     callback share-clipboard-clicked();
     callback copy-shared-clipboard-clicked();
+    callback preview-window-opacity(float);
 
     property <int> scroll-seq: 0;
     property <int> jump-seq: 0;
@@ -245,6 +247,10 @@ export component MainWindow inherits Window {
         Theme.glass-enabled = glass;
         Theme.chat-bg-preset = bg-preset;
         Theme.chat-bg-custom-color = bg-custom;
+    }
+
+    public function set-acrylic-opacity(opacity: float) {
+        Theme.acrylic-opacity = opacity;
     }
 
     property <string> draft-text: "";
@@ -503,6 +509,9 @@ export component MainWindow inherits Window {
             }
             clear-chat-clicked => {
                 root.clear-chat-clicked();
+            }
+            open-private-chat(pid, pnick) => {
+                root.open-private-clicked(pid, pnick);
             }
             native-emoji-clicked => {
                 root.native-emoji-clicked();
@@ -2710,6 +2719,72 @@ export component MainWindow inherits Window {
                                 CheckBox { text: "Mostrar marcas de tiempo en chat"; checked <=> root.settings.show-timestamps; }
                                 CheckBox { text: "Formato corto de hora (HH:MM sin segundos)"; checked <=> root.settings.short-timestamps; }
                                 CheckBox { text: "Transparencia con desenfoque en ventanas flotantes y tooltips (Efecto cristal)"; checked <=> root.settings.glass-effect; }
+                                if root.settings.glass-effect: HorizontalLayout {
+                                    spacing: Theme.space-3;
+                                    Text {
+                                        text: "Transparencia Acrylic (pop-ups, avisos y notificaciones):";
+                                        color: Theme.text-primary;
+                                        font-size: Theme.type-body;
+                                        font-weight: 600;
+                                        width: root.width < 860px ? 155px : 210px;
+                                        wrap: word-wrap;
+                                        vertical-alignment: center;
+                                    }
+                                    HorizontalLayout {
+                                        horizontal-stretch: 1;
+                                        spacing: 10px;
+                                        Slider {
+                                            minimum: 40;
+                                            maximum: 100;
+                                            value <=> root.settings.acrylic-opacity;
+                                            horizontal-stretch: 1;
+                                            changed(val) => {
+                                                Theme.acrylic-opacity = val / 100.0;
+                                            }
+                                        }
+                                        Text {
+                                            text: "" + Math.round(root.settings.acrylic-opacity) + "%";
+                                            color: Theme.accent-ink;
+                                            font-size: Theme.type-body;
+                                            font-weight: 700;
+                                            min-width: 44px;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+                                HorizontalLayout {
+                                    spacing: Theme.space-3;
+                                    Text {
+                                        text: "Opacidad general de la ventana:";
+                                        color: Theme.text-primary;
+                                        font-size: Theme.type-body;
+                                        font-weight: 600;
+                                        width: root.width < 860px ? 155px : 210px;
+                                        wrap: word-wrap;
+                                        vertical-alignment: center;
+                                    }
+                                    HorizontalLayout {
+                                        horizontal-stretch: 1;
+                                        spacing: 10px;
+                                        Slider {
+                                            minimum: 55;
+                                            maximum: 100;
+                                            value <=> root.settings.window-opacity;
+                                            horizontal-stretch: 1;
+                                            changed(val) => {
+                                                root.preview-window-opacity(val);
+                                            }
+                                        }
+                                        Text {
+                                            text: "" + Math.round(root.settings.window-opacity) + "%";
+                                            color: Theme.accent-ink;
+                                            font-size: Theme.type-body;
+                                            font-weight: 700;
+                                            min-width: 44px;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
                                 Rectangle { height: 1px; background: Theme.divider; }
                                 HorizontalLayout {
                                     spacing: Theme.space-3;

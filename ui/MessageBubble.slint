@@ -90,6 +90,7 @@ export component MessageBubble inherits VerticalLayout {
     callback toggle-select-clicked(int, int, string);
     callback message-context-requested(int, int, string, string, string, string, bool, bool, bool, bool);
     callback jump-requested(length, length);
+    callback open-dm(string, string);
 
     changed jump-trigger => {
         if (root.is-search-active || root.msg.is-search-active) {
@@ -377,14 +378,24 @@ export component MessageBubble inherits VerticalLayout {
                 vertical-alignment: top;
             }
 
-            Text {
-                text: "<" + root.msg.sender + ">";
-                color: root.msg.is-own ? Theme.accent-ink : Theme.channel-accent;
-                font-size: root.font-px - 1px;
-                font-weight: 700;
-                max-width: root.row-width < 360px ? 92px : 140px;
-                overflow: elide;
-                vertical-alignment: top;
+            Rectangle {
+                width: irc-txt.width;
+                height: irc-txt.height;
+                irc-txt := Text {
+                    text: "<" + root.msg.sender + ">";
+                    color: root.msg.is-own ? Theme.accent-ink : Theme.channel-accent;
+                    font-size: root.font-px - 1px;
+                    font-weight: 700;
+                    max-width: root.row-width < 360px ? 92px : 140px;
+                    overflow: elide;
+                    vertical-alignment: top;
+                }
+                if !root.msg.is-own && !root.msg.is-system: TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        root.open-dm(root.msg.sender-id, root.msg.sender);
+                    }
+                }
             }
 
             VerticalLayout {
@@ -840,6 +851,13 @@ export component MessageBubble inherits VerticalLayout {
                         icon-color: root.is-wa ? Theme.wa-accent :
                             root.is-tg ? Theme.tg-accent : Theme.accent-ink;
                     }
+
+                    if !root.msg.is-own && !root.msg.is-system: TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.open-dm(root.msg.sender-id, root.msg.sender);
+                        }
+                    }
                 }
             }
 
@@ -920,16 +938,27 @@ export component MessageBubble inherits VerticalLayout {
                         min-width: 0px;
                         spacing: 6px;
 
-                        if !root.is-wa-tg || !root.msg.is-own: Text {
-                            text: root.msg.sender;
-                            color: root.is-wa ? (root.msg.is-own ? Theme.wa-accent : Theme.wa-peer-sender) :
-                                root.is-tg ? (root.msg.is-own ? Theme.tg-accent : Theme.tg-peer-sender) :
-                                (root.msg.is-own ? Theme.accent-ink : Theme.text-primary);
-                            font-size: Theme.type-secondary;
-                            font-weight: 700;
-                            overflow: elide;
+                        if !root.is-wa-tg || !root.msg.is-own: Rectangle {
                             min-width: 0px;
-                            vertical-alignment: center;
+                            width: bubble-sender-txt.width;
+                            height: bubble-sender-txt.height;
+                            bubble-sender-txt := Text {
+                                text: root.msg.sender;
+                                color: root.is-wa ? (root.msg.is-own ? Theme.wa-accent : Theme.wa-peer-sender) :
+                                    root.is-tg ? (root.msg.is-own ? Theme.tg-accent : Theme.tg-peer-sender) :
+                                    (root.msg.is-own ? Theme.accent-ink : Theme.text-primary);
+                                font-size: Theme.type-secondary;
+                                font-weight: 700;
+                                overflow: elide;
+                                min-width: 0px;
+                                vertical-alignment: center;
+                            }
+                            if !root.msg.is-own && !root.msg.is-system: TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    root.open-dm(root.msg.sender-id, root.msg.sender);
+                                }
+                            }
                         }
                         if !root.is-wa-tg && root.msg.timestamp != "": Text {
                             text: root.msg.timestamp;

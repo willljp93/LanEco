@@ -8,6 +8,8 @@ import {
   Check,
   CheckCheck,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   ChevronUp,
   Clipboard,
   Clock,
@@ -218,6 +220,8 @@ interface SettingsState {
   messageDensity: number; // 0 = Normal, 1 = Compacta, 2 = Amplia
   bubbleRadius: number; // 0 = Recto, 1 = Medio, 2 = Redondeado
   glassEffect: boolean;
+  acrylicOpacity: number; // 40..100
+  windowOpacity: number; // 55..100
   chatBgPreset: number; // 0=Auto, 1..4=Sólidos, 5..9=Degradados, 10=Personalizado
   chatBgCustom: string;
 }
@@ -636,6 +640,8 @@ export default function App() {
       messageDensity: 0,
       bubbleRadius: 1,
       glassEffect: true,
+      acrylicOpacity: 85,
+      windowOpacity: 100,
       chatBgPreset: 0,
       chatBgCustom: '#1E293B',
     };
@@ -768,6 +774,15 @@ export default function App() {
   const chatAudioInputRef = useRef<HTMLInputElement>(null);
   const activeAudioRef = useRef<HTMLAudioElement | null>(null);
   const voiceTimerRef = useRef<number | null>(null);
+  const typingTimerRef = useRef<number | null>(null);
+  const tabsNavRef = useRef<HTMLElement>(null);
+  const [tabsScrollState, setTabsScrollState] = useState({
+    canLeft: false,
+    canRight: false,
+    hasOverflow: false,
+    thumbLeftPct: 0,
+    thumbWidthPct: 100,
+  });
   const nextMsgIdRef = useRef<number>(100);
   const audioCtxRef = useRef<AudioContext | null>(null);
 
@@ -807,101 +822,102 @@ export default function App() {
 
   const accentPreset = ACCENT_PRESETS[activeSettings.accentIndex] ?? ACCENT_PRESETS[0];
 
-  const palette = useMemo(
-    () =>
-      isDark
-        ? {
-            bgBase: '#18191D',
-            bgSidebar: '#121316',
-            surfaceLow: '#1C1D22',
-            bgSurface: '#22242A',
-            bgSurfaceAlt: '#2A2C33',
-            surfaceHigh: '#30333B',
-            bgInput: '#191A1F',
-            bgControl: '#2A2C33',
-            bgHover: 'rgba(255,255,255,0.07)',
-            bgSelected: `${accentPreset.dark}2E`,
-            divider: 'rgba(255,255,255,0.08)',
-            borderSubtle: 'rgba(255,255,255,0.10)',
-            borderStrong: 'rgba(255,255,255,0.21)',
-            textPrimary: '#F3F4F6',
-            textSecondary: '#B5BAC5',
-            textMuted: '#868D9B',
-            accent: accentPreset.dark,
-            accentSolid: accentPreset.darkSolid,
-            accentFg: accentPreset.darkFg,
-            ownBubbleBg: `${accentPreset.dark}2B`,
-            ownBubbleBorder: `${accentPreset.dark}75`,
-            warningBg: 'rgba(245, 158, 11, 0.17)',
-            infoBg: `${accentPreset.dark}2B`,
-            dangerBg: 'rgba(239, 68, 68, 0.18)',
-            dangerFg: '#F87171',
-            channelAccent: '#34D399',
-            channelTint: 'rgba(16, 185, 129, 0.16)',
-            privateAccent: '#C084FC',
-            privateTint: 'rgba(168, 85, 247, 0.16)',
-            waChatBg: '#0B141A',
-            waOwnBg: '#005C4B',
-            waOwnBorder: '#027A66',
-            waOtherBg: '#202C33',
-            waTick: '#53BDEB',
-            tgChatBg: '#0E1621',
-            tgOwnBg: '#2B5278',
-            tgOwnBorder: '#3A6A98',
-            tgOtherBg: '#182533',
-            tgTick: '#64B5F6',
-            glassBase: 'rgba(30, 32, 38, 0.80)',
-            glassSurface: 'rgba(38, 41, 50, 0.78)',
-            glassTooltipBg: 'rgba(24, 26, 32, 0.86)',
-            glassBorder: 'rgba(255, 255, 255, 0.16)',
-          }
-        : {
-            bgBase: '#F3F4F6',
-            bgSidebar: '#EAECEF',
-            surfaceLow: '#F8F9FB',
-            bgSurface: '#FFFFFF',
-            bgSurfaceAlt: '#F1F3F6',
-            surfaceHigh: '#FFFFFF',
-            bgInput: '#FFFFFF',
-            bgControl: '#F8F9FB',
-            bgHover: 'rgba(0,0,0,0.05)',
-            bgSelected: `${accentPreset.light}21`,
-            divider: 'rgba(0,0,0,0.09)',
-            borderSubtle: 'rgba(0,0,0,0.10)',
-            borderStrong: 'rgba(0,0,0,0.20)',
-            textPrimary: '#111827',
-            textSecondary: '#4B5563',
-            textMuted: '#6B7280',
-            accent: accentPreset.light,
-            accentSolid: accentPreset.lightSolid,
-            accentFg: accentPreset.lightFg,
-            ownBubbleBg: `${accentPreset.light}1F`,
-            ownBubbleBorder: `${accentPreset.light}61`,
-            warningBg: 'rgba(245, 158, 11, 0.14)',
-            infoBg: `${accentPreset.light}1F`,
-            dangerBg: 'rgba(239, 68, 68, 0.13)',
-            dangerFg: '#DC2626',
-            channelAccent: '#059669',
-            channelTint: 'rgba(16, 185, 129, 0.12)',
-            privateAccent: '#9333EA',
-            privateTint: 'rgba(168, 85, 247, 0.12)',
-            waChatBg: '#EFEAE2',
-            waOwnBg: '#D9FDD3',
-            waOwnBorder: '#B8E7B0',
-            waOtherBg: '#FFFFFF',
-            waTick: '#0284C7',
-            tgChatBg: '#E7EBF0',
-            tgOwnBg: '#EFFDDE',
-            tgOwnBorder: '#CBE9B4',
-            tgOtherBg: '#FFFFFF',
-            tgTick: '#3390EC',
-            glassBase: 'rgba(255, 255, 255, 0.84)',
-            glassSurface: 'rgba(249, 250, 251, 0.84)',
-            glassTooltipBg: 'rgba(255, 255, 255, 0.90)',
-            glassBorder: 'rgba(0, 0, 0, 0.14)',
-          },
-    [isDark, accentPreset],
-  );
+  const palette = useMemo(() => {
+    const acrylicAlpha = Math.max(0.4, Math.min(0.98, (activeSettings.acrylicOpacity ?? 85) / 100));
+    const surfaceAlpha = Math.max(0.38, acrylicAlpha - 0.04);
+    const tipAlpha = Math.min(0.98, acrylicAlpha + 0.06);
+    return isDark
+      ? {
+          bgBase: '#18191D',
+          bgSidebar: '#121316',
+          surfaceLow: '#1C1D22',
+          bgSurface: '#22242A',
+          bgSurfaceAlt: '#2A2C33',
+          surfaceHigh: '#30333B',
+          bgInput: '#191A1F',
+          bgControl: '#2A2C33',
+          bgHover: 'rgba(255,255,255,0.07)',
+          bgSelected: `${accentPreset.dark}2E`,
+          divider: 'rgba(255,255,255,0.08)',
+          borderSubtle: 'rgba(255,255,255,0.10)',
+          borderStrong: 'rgba(255,255,255,0.21)',
+          textPrimary: '#F3F4F6',
+          textSecondary: '#B5BAC5',
+          textMuted: '#868D9B',
+          accent: accentPreset.dark,
+          accentSolid: accentPreset.darkSolid,
+          accentFg: accentPreset.darkFg,
+          ownBubbleBg: `${accentPreset.dark}2B`,
+          ownBubbleBorder: `${accentPreset.dark}75`,
+          warningBg: 'rgba(245, 158, 11, 0.17)',
+          infoBg: `${accentPreset.dark}2B`,
+          dangerBg: 'rgba(239, 68, 68, 0.18)',
+          dangerFg: '#F87171',
+          channelAccent: '#34D399',
+          channelTint: 'rgba(16, 185, 129, 0.16)',
+          privateAccent: '#C084FC',
+          privateTint: 'rgba(168, 85, 247, 0.16)',
+          waChatBg: '#0B141A',
+          waOwnBg: '#005C4B',
+          waOwnBorder: '#027A66',
+          waOtherBg: '#202C33',
+          waTick: '#53BDEB',
+          tgChatBg: '#0E1621',
+          tgOwnBg: '#2B5278',
+          tgOwnBorder: '#3A6A98',
+          tgOtherBg: '#182533',
+          tgTick: '#64B5F6',
+          glassBase: `rgba(30, 32, 38, ${acrylicAlpha.toFixed(2)})`,
+          glassSurface: `rgba(38, 41, 50, ${surfaceAlpha.toFixed(2)})`,
+          glassTooltipBg: `rgba(24, 26, 32, ${tipAlpha.toFixed(2)})`,
+          glassBorder: 'rgba(255, 255, 255, 0.16)',
+        }
+      : {
+          bgBase: '#F3F4F6',
+          bgSidebar: '#EAECEF',
+          surfaceLow: '#F8F9FB',
+          bgSurface: '#FFFFFF',
+          bgSurfaceAlt: '#F1F3F6',
+          surfaceHigh: '#FFFFFF',
+          bgInput: '#FFFFFF',
+          bgControl: '#F8F9FB',
+          bgHover: 'rgba(0,0,0,0.05)',
+          bgSelected: `${accentPreset.light}21`,
+          divider: 'rgba(0,0,0,0.09)',
+          borderSubtle: 'rgba(0,0,0,0.10)',
+          borderStrong: 'rgba(0,0,0,0.20)',
+          textPrimary: '#111827',
+          textSecondary: '#4B5563',
+          textMuted: '#6B7280',
+          accent: accentPreset.light,
+          accentSolid: accentPreset.lightSolid,
+          accentFg: accentPreset.lightFg,
+          ownBubbleBg: `${accentPreset.light}1F`,
+          ownBubbleBorder: `${accentPreset.light}61`,
+          warningBg: 'rgba(245, 158, 11, 0.14)',
+          infoBg: `${accentPreset.light}1F`,
+          dangerBg: 'rgba(239, 68, 68, 0.13)',
+          dangerFg: '#DC2626',
+          channelAccent: '#059669',
+          channelTint: 'rgba(16, 185, 129, 0.12)',
+          privateAccent: '#9333EA',
+          privateTint: 'rgba(168, 85, 247, 0.12)',
+          waChatBg: '#EFEAE2',
+          waOwnBg: '#D9FDD3',
+          waOwnBorder: '#B8E7B0',
+          waOtherBg: '#FFFFFF',
+          waTick: '#0284C7',
+          tgChatBg: '#E7EBF0',
+          tgOwnBg: '#EFFDDE',
+          tgOwnBorder: '#CBE9B4',
+          tgOtherBg: '#FFFFFF',
+          tgTick: '#3390EC',
+          glassBase: `rgba(255, 255, 255, ${acrylicAlpha.toFixed(2)})`,
+          glassSurface: `rgba(249, 250, 251, ${acrylicAlpha.toFixed(2)})`,
+          glassTooltipBg: `rgba(255, 255, 255, ${tipAlpha.toFixed(2)})`,
+          glassBorder: 'rgba(0, 0, 0, 0.14)',
+        };
+  }, [isDark, accentPreset, activeSettings.acrylicOpacity]);
 
   const visibleMessages = useMemo(() => {
     return privateTargetId
@@ -1148,6 +1164,7 @@ export default function App() {
   useEffect(() => {
     return () => {
       if (voiceTimerRef.current) window.clearInterval(voiceTimerRef.current);
+      if (typingTimerRef.current) window.clearTimeout(typingTimerRef.current);
       if (activeAudioRef.current) {
         activeAudioRef.current.pause();
         activeAudioRef.current = null;
@@ -1158,6 +1175,31 @@ export default function App() {
       }
     };
   }, []);
+
+  const updateTabsScrollState = () => {
+    const el = tabsNavRef.current;
+    if (!el) return;
+    const maxScroll = Math.max(0, el.scrollWidth - el.clientWidth);
+    const hasOverflow = maxScroll > 2;
+    const thumbWidthPct = hasOverflow
+      ? Math.max(18, Math.round((el.clientWidth / el.scrollWidth) * 100))
+      : 100;
+    const thumbLeftPct = hasOverflow
+      ? Math.round((el.scrollLeft / maxScroll) * (100 - thumbWidthPct))
+      : 0;
+    setTabsScrollState({
+      canLeft: el.scrollLeft > 2,
+      canRight: el.scrollLeft < maxScroll - 2,
+      hasOverflow,
+      thumbLeftPct,
+      thumbWidthPct,
+    });
+  };
+
+  useEffect(() => {
+    const raf = window.requestAnimationFrame(updateTabsScrollState);
+    return () => window.cancelAnimationFrame(raf);
+  }, [chatTabs.length, windowSize.width, effectiveShowSidebar, effectiveShowDetails]);
 
   // Simular progreso de transferencia activa
   useEffect(() => {
@@ -1296,6 +1338,14 @@ export default function App() {
         poll: opts?.poll,
       },
     ]);
+
+    if (!opts?.isSystem && !own) {
+      if (typingTimerRef.current) {
+        window.clearTimeout(typingTimerRef.current);
+        typingTimerRef.current = null;
+      }
+      setTypingHint('');
+    }
 
     if (own && initialStatus === 1 && msgId > 0) {
       window.setTimeout(() => {
@@ -1478,6 +1528,11 @@ export default function App() {
     });
     playWebSound('ui');
     setReplyTo(null);
+    if (typingTimerRef.current) {
+      window.clearTimeout(typingTimerRef.current);
+      typingTimerRef.current = null;
+    }
+    setTypingHint('');
 
     if (privateTargetId && offlinePeerIds.includes(privateTargetId)) {
       showNotice('Contacto desconectado: mensaje guardado en cola de envío diferido.');
@@ -1486,7 +1541,10 @@ export default function App() {
 
     if (!privateTargetId && peers.length > 0 && settings.sendTyping) {
       setTypingHint(`${peers[0].nickname} está escribiendo...`);
-      window.setTimeout(() => setTypingHint(''), 1400);
+      typingTimerRef.current = window.setTimeout(() => {
+        typingTimerRef.current = null;
+        setTypingHint('');
+      }, 1400);
     }
   };
 
@@ -1495,18 +1553,14 @@ export default function App() {
     setMessages((prev) =>
       prev.map((m) => {
         if (m.msgId !== msgId || m.isDeleted) return m;
-        const current = m.reactions ? { ...m.reactions } : {};
-        const users = current[emoji] ? [...current[emoji]] : [];
-        const idx = users.indexOf(settings.nickname);
-        if (idx >= 0) {
-          users.splice(idx, 1);
-        } else {
-          users.push(settings.nickname);
-        }
-        if (users.length === 0) {
-          delete current[emoji];
-        } else {
-          current[emoji] = users;
+        const current: Record<string, string[]> = {};
+        const alreadyHasSame = (m.reactions?.[emoji] ?? []).includes(settings.nickname);
+        Object.entries(m.reactions ?? {}).forEach(([k, list]) => {
+          const filtered = list.filter((u) => u !== settings.nickname);
+          if (filtered.length > 0) current[k] = filtered;
+        });
+        if (!alreadyHasSame) {
+          current[emoji] = [...(current[emoji] ?? []), settings.nickname];
         }
         return { ...m, reactions: current };
       }),
@@ -1585,6 +1639,20 @@ export default function App() {
 
   const hangupVoiceCall = () => {
     playWebSound('ui');
+    const prevState = voiceCallState;
+    const targetId = voiceCallPeerId;
+    const targetNick = voiceCallPeerNick || 'Contacto';
+    if (prevState === 2) {
+      pushMessage(`Llamada de voz rechazada de ${targetNick}`, {
+        isSystem: true,
+        privatePeerId: targetId || undefined,
+      });
+    } else if (prevState === 1) {
+      pushMessage(`Llamada cancelada a ${targetNick}`, {
+        isSystem: true,
+        privatePeerId: targetId || undefined,
+      });
+    }
     setVoiceCallState(0);
     setVoiceCallPeerId('');
     setVoiceCallPeerNick('');
@@ -2350,6 +2418,7 @@ export default function App() {
         background: palette.bgBase,
         color: palette.textPrimary,
         fontFamily: '"Segoe UI Variable", "Segoe UI", system-ui, sans-serif',
+        opacity: Math.max(0.55, Math.min(1, (activeSettings.windowOpacity ?? 100) / 100)),
       }}
     >
       {/* Barra superior del preview (simula marco nativo Windows 11 + selector rápido de tema) */}
@@ -3042,7 +3111,7 @@ export default function App() {
                         style={{ color: palette.textSecondary }}
                       >
                         {isPrivate
-                          ? 'Conversación privada cifrada 1 a 1 · Arrastra archivos para enviar'
+                          ? 'Conversación privada cifrada 1 a 1'
                           : 'Canal general P2P'}
                       </div>
                     </div>
@@ -3051,7 +3120,7 @@ export default function App() {
               })()}
               </div>
 
-              <div className="flex items-center flex-wrap gap-1 shrink-0 ml-auto">
+              <div className="flex items-center justify-end flex-wrap gap-1 shrink-0 ml-auto">
                 {(privateTargetId || selectedPeerId) && voiceCallState === 0 && (
                   <button
                     type="button"
@@ -3182,90 +3251,152 @@ export default function App() {
             </header>
 
             {/* Primary Tabs (Main / Canales / Privados) */}
-            <nav
-              className="h-11 px-3 flex items-stretch gap-1 overflow-x-auto shrink-0"
+            <div
+              className="relative h-11 flex items-stretch shrink-0"
               style={{
                 background: palette.surfaceLow,
                 borderBottom: `1px solid ${palette.divider}`,
               }}
             >
-              {chatTabs.map((tab) => {
-                const active =
-                  (tab.kind === 'private' && privateTargetId === tab.id) ||
-                  (tab.kind !== 'private' && !privateTargetId && activeChannel === tab.id);
-                const accentColor =
-                  tab.kind === 'private'
-                    ? palette.privateAccent
-                    : tab.kind === 'main'
-                      ? palette.accent
-                      : palette.channelAccent;
-                const tintBg =
-                  tab.kind === 'private'
-                    ? palette.privateTint
-                    : tab.kind === 'main'
-                      ? palette.infoBg
-                      : palette.channelTint;
-                return (
-                  <div
-                    key={`${tab.kind}-${tab.id}`}
-                    onClick={() => selectChatTab(tab.id, tab.kind)}
-                    className="relative min-w-[112px] px-3 flex items-center justify-center gap-1.5 cursor-pointer shrink-0 transition"
-                    style={{
-                      background: active ? tintBg : 'transparent',
-                      color: active ? palette.textPrimary : palette.textSecondary,
-                    }}
-                  >
-                    {tab.kind === 'private' ? (
-                      <Lock
-                        className="w-3.5 h-3.5 shrink-0"
-                        style={{ color: active ? accentColor : palette.textSecondary }}
-                      />
-                    ) : tab.kind === 'main' ? (
-                      <Globe
-                        className="w-3.5 h-3.5 shrink-0"
-                        style={{ color: active ? accentColor : palette.textSecondary }}
-                      />
-                    ) : (
-                      <Hash
-                        className="w-3.5 h-3.5 shrink-0"
-                        style={{ color: active ? accentColor : palette.textSecondary }}
-                      />
-                    )}
-                    <span className={`text-xs truncate ${active ? 'font-bold' : 'font-medium'}`}>
-                      {tab.title}
-                    </span>
-                    {tab.unread > 0 && (
-                      <span
-                        className="min-w-[18px] h-4 px-1.5 rounded-full text-[10px] font-bold flex items-center justify-center"
-                        style={{ background: accentColor, color: palette.accentFg }}
-                      >
-                        {tab.unread}
+              {tabsScrollState.canLeft && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    tabsNavRef.current?.scrollBy({ left: -140, behavior: 'smooth' });
+                  }}
+                  title="Desplazar pestañas a la izquierda"
+                  className="w-7 flex items-center justify-center shrink-0 cursor-pointer hover:opacity-90 z-10"
+                  style={{
+                    background: palette.surfaceLow,
+                    color: palette.textPrimary,
+                    borderRight: `1px solid ${palette.borderSubtle}`,
+                  }}
+                >
+                  <ChevronLeft className="w-4 h-4" />
+                </button>
+              )}
+              <nav
+                ref={tabsNavRef}
+                onScroll={updateTabsScrollState}
+                onWheel={(e) => {
+                  const el = tabsNavRef.current;
+                  if (!el) return;
+                  const delta = Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? e.deltaY : e.deltaX;
+                  if (delta !== 0 && el.scrollWidth > el.clientWidth) {
+                    e.preventDefault();
+                    el.scrollLeft += delta;
+                    updateTabsScrollState();
+                  }
+                }}
+                className="flex-1 min-w-0 px-3 flex items-stretch gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+              >
+                {chatTabs.map((tab) => {
+                  const active =
+                    (tab.kind === 'private' && privateTargetId === tab.id) ||
+                    (tab.kind !== 'private' && !privateTargetId && activeChannel === tab.id);
+                  const accentColor =
+                    tab.kind === 'private'
+                      ? palette.privateAccent
+                      : tab.kind === 'main'
+                        ? palette.accent
+                        : palette.channelAccent;
+                  const tintBg =
+                    tab.kind === 'private'
+                      ? palette.privateTint
+                      : tab.kind === 'main'
+                        ? palette.infoBg
+                        : palette.channelTint;
+                  return (
+                    <div
+                      key={`${tab.kind}-${tab.id}`}
+                      onClick={() => selectChatTab(tab.id, tab.kind)}
+                      className="relative min-w-[112px] px-3 flex items-center justify-center gap-1.5 cursor-pointer shrink-0 transition"
+                      style={{
+                        background: active ? tintBg : 'transparent',
+                        color: active ? palette.textPrimary : palette.textSecondary,
+                      }}
+                    >
+                      {tab.kind === 'private' ? (
+                        <Lock
+                          className="w-3.5 h-3.5 shrink-0"
+                          style={{ color: active ? accentColor : palette.textSecondary }}
+                        />
+                      ) : tab.kind === 'main' ? (
+                        <Globe
+                          className="w-3.5 h-3.5 shrink-0"
+                          style={{ color: active ? accentColor : palette.textSecondary }}
+                        />
+                      ) : (
+                        <Hash
+                          className="w-3.5 h-3.5 shrink-0"
+                          style={{ color: active ? accentColor : palette.textSecondary }}
+                        />
+                      )}
+                      <span className={`text-xs truncate ${active ? 'font-bold' : 'font-medium'}`}>
+                        {tab.title}
                       </span>
-                    )}
-                    {tab.closable && (
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          closeChatTab(tab.id, tab.kind);
-                        }}
-                        className="w-5 h-5 rounded-full flex items-center justify-center cursor-pointer hover:opacity-80"
-                        style={{ color: palette.textMuted }}
-                        title="Cerrar pestaña"
-                      >
-                        <X className="w-3 h-3" />
-                      </button>
-                    )}
-                    {active && (
-                      <span
-                        className="absolute bottom-0 left-2.5 right-2.5 h-[3px] rounded-t-full"
-                        style={{ background: accentColor }}
-                      />
-                    )}
-                  </div>
-                );
-              })}
-            </nav>
+                      {tab.unread > 0 && (
+                        <span
+                          className="min-w-[18px] h-4 px-1.5 rounded-full text-[10px] font-bold flex items-center justify-center"
+                          style={{ background: accentColor, color: palette.accentFg }}
+                        >
+                          {tab.unread}
+                        </span>
+                      )}
+                      {tab.closable && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            closeChatTab(tab.id, tab.kind);
+                          }}
+                          className="w-5 h-5 rounded-full flex items-center justify-center cursor-pointer hover:opacity-80"
+                          style={{ color: palette.textMuted }}
+                          title="Cerrar pestaña"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      )}
+                      {active && (
+                        <span
+                          className="absolute bottom-0 left-2.5 right-2.5 h-[3px] rounded-t-full"
+                          style={{ background: accentColor }}
+                        />
+                      )}
+                    </div>
+                  );
+                })}
+              </nav>
+              {tabsScrollState.canRight && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    tabsNavRef.current?.scrollBy({ left: 140, behavior: 'smooth' });
+                  }}
+                  title="Desplazar pestañas a la derecha"
+                  className="w-7 flex items-center justify-center shrink-0 cursor-pointer hover:opacity-90 z-10"
+                  style={{
+                    background: palette.surfaceLow,
+                    color: palette.textPrimary,
+                    borderLeft: `1px solid ${palette.borderSubtle}`,
+                  }}
+                >
+                  <ChevronRight className="w-4 h-4" />
+                </button>
+              )}
+              {tabsScrollState.hasOverflow && (
+                <div className="pointer-events-none absolute bottom-0 left-0 right-0 h-[2px]">
+                  <div
+                    className="h-full rounded-full transition-all duration-100"
+                    style={{
+                      width: `${tabsScrollState.thumbWidthPct}%`,
+                      marginLeft: `${tabsScrollState.thumbLeftPct}%`,
+                      background: palette.borderStrong,
+                    }}
+                  />
+                </div>
+              )}
+            </div>
 
             {/* Banners Contextuales */}
             {voiceCallState !== 0 && (
@@ -3343,26 +3474,28 @@ export default function App() {
                     )}
                   </>
                 )}
-                {voiceCallState === 2 && (
+                <div className="flex items-center gap-2 shrink-0 py-0.5">
+                  {voiceCallState === 2 && (
+                    <button
+                      type="button"
+                      onClick={acceptIncomingVoiceCall}
+                      className="h-7 px-3 rounded-md text-[11px] font-bold flex items-center gap-1.5 cursor-pointer shadow-xs"
+                      style={{ background: '#16A34A', color: '#FFFFFF' }}
+                    >
+                      <PhoneCall className="w-3.5 h-3.5 shrink-0" />
+                      <span>Aceptar</span>
+                    </button>
+                  )}
                   <button
                     type="button"
-                    onClick={acceptIncomingVoiceCall}
-                    className="h-7 px-2.5 rounded text-[11px] font-bold flex items-center gap-1 cursor-pointer"
-                    style={{ background: '#16A34A', color: '#FFFFFF' }}
+                    onClick={hangupVoiceCall}
+                    className="h-7 px-3 rounded-md text-[11px] font-bold flex items-center gap-1.5 cursor-pointer shadow-xs"
+                    style={{ background: '#DC2626', color: '#FFFFFF' }}
                   >
-                    <PhoneCall className="w-3.5 h-3.5" />
-                    <span>Aceptar</span>
+                    <PhoneOff className="w-3.5 h-3.5 shrink-0" />
+                    <span>{voiceCallState === 2 ? 'Rechazar' : 'Colgar'}</span>
                   </button>
-                )}
-                <button
-                  type="button"
-                  onClick={hangupVoiceCall}
-                  className="h-7 px-2.5 rounded text-[11px] font-bold flex items-center gap-1 cursor-pointer"
-                  style={{ background: '#DC2626', color: '#FFFFFF' }}
-                >
-                  <PhoneOff className="w-3.5 h-3.5" />
-                  <span>{voiceCallState === 2 ? 'Rechazar' : 'Colgar'}</span>
-                </button>
+                </div>
               </div>
             )}
 
@@ -3895,6 +4028,18 @@ export default function App() {
                       e.stopPropagation();
                       toggleSelectMessage(msg.msgId);
                     }
+                  };
+                  const senderPeer =
+                    (msg.senderId ? peers.find((p) => p.peerId === msg.senderId) : undefined) ??
+                    peers.find((p) => p.nickname === msg.sender);
+                  const canOpenSenderDm =
+                    !msg.isOwn && !msg.isSystem && Boolean(senderPeer || msg.senderId);
+                  const openSenderDm = (e: React.MouseEvent) => {
+                    if (!canOpenSenderDm) return;
+                    e.stopPropagation();
+                    const pid = senderPeer?.peerId || msg.senderId || '';
+                    const pnick = senderPeer?.nickname || msg.sender;
+                    if (pid) openPrivateChat(pid, pnick);
                   };
 
                   const selectionCheckbox = inSelectionMode && msg.msgId > 0 ? (
@@ -4445,7 +4590,9 @@ export default function App() {
                           </span>
                         )}
                         <span
-                          className="text-xs font-bold shrink-0"
+                          onClick={openSenderDm}
+                          title={canOpenSenderDm ? `Abrir chat privado con ${msg.sender}` : undefined}
+                          className={`text-xs font-bold shrink-0 ${canOpenSenderDm ? 'cursor-pointer hover:underline' : ''}`}
                           style={{ color: msg.isOwn ? palette.accent : palette.channelAccent }}
                         >
                           &lt;{msg.sender}&gt;
@@ -4521,7 +4668,11 @@ export default function App() {
                           <div className="flex items-center flex-wrap gap-2 mb-1 min-w-0">
                             {activeSettings.showAvatarsInChat && (
                               <div
-                                className="w-6 h-6 rounded-full flex items-center justify-center overflow-hidden shrink-0"
+                                onClick={openSenderDm}
+                                title={canOpenSenderDm ? `Abrir chat privado con ${msg.sender}` : undefined}
+                                className={`w-6 h-6 rounded-full flex items-center justify-center overflow-hidden shrink-0 ${
+                                  canOpenSenderDm ? 'cursor-pointer hover:scale-105 transition' : ''
+                                }`}
                                 style={{
                                   background: palette.bgBase,
                                   border: `1px solid ${palette.borderSubtle}`,
@@ -4536,7 +4687,9 @@ export default function App() {
                               </div>
                             )}
                             <span
-                              className="text-xs font-bold truncate"
+                              onClick={openSenderDm}
+                              title={canOpenSenderDm ? `Abrir chat privado con ${msg.sender}` : undefined}
+                              className={`text-xs font-bold truncate ${canOpenSenderDm ? 'cursor-pointer hover:underline' : ''}`}
                               style={{ color: msg.isOwn ? palette.accent : palette.textPrimary }}
                             >
                               {msg.sender}
@@ -4634,7 +4787,11 @@ export default function App() {
                       {selectionCheckbox}
                       {activeSettings.showAvatarsInChat && !(msg.isOwn && isBubbles) && (
                         <div
-                          className="w-7.5 h-7.5 rounded-full flex items-center justify-center overflow-hidden shrink-0 mt-0.5"
+                          onClick={openSenderDm}
+                          title={canOpenSenderDm ? `Abrir chat privado con ${msg.sender}` : undefined}
+                          className={`w-7.5 h-7.5 rounded-full flex items-center justify-center overflow-hidden shrink-0 mt-0.5 ${
+                            canOpenSenderDm ? 'cursor-pointer hover:scale-105 transition' : ''
+                          }`}
                           style={{
                             background: palette.bgSurface,
                             border: `1px solid ${palette.borderSubtle}`,
@@ -4665,7 +4822,9 @@ export default function App() {
                       >
                         <div className="flex items-center flex-wrap gap-1.5 mb-1 min-w-0">
                           <span
-                            className="text-xs font-bold truncate"
+                            onClick={openSenderDm}
+                            title={canOpenSenderDm ? `Abrir chat privado con ${msg.sender}` : undefined}
+                            className={`text-xs font-bold truncate ${canOpenSenderDm ? 'cursor-pointer hover:underline' : ''}`}
                             style={{
                               color: isWa
                                 ? msg.isOwn
@@ -7699,6 +7858,64 @@ export default function App() {
                     label="Transparencia con desenfoque en ventanas flotantes y tooltips (Efecto cristal)"
                     palette={palette}
                   />
+                  <SettingRow
+                    label="Transparencia Acrylic (pop-ups y avisos):"
+                    labelWidth={labelWidth}
+                    textColor={palette.textPrimary}
+                  >
+                    <div className="flex-1 flex items-center gap-2.5">
+                      <input
+                        type="range"
+                        min={40}
+                        max={100}
+                        step={5}
+                        value={draftSettings.acrylicOpacity}
+                        onChange={(e) =>
+                          setDraftSettings((s) => ({
+                            ...s,
+                            acrylicOpacity: Number(e.target.value),
+                          }))
+                        }
+                        className="flex-1 cursor-pointer accent-current"
+                        style={{ color: palette.accent }}
+                      />
+                      <span
+                        className="w-10 text-right text-xs font-bold tabular-nums shrink-0"
+                        style={{ color: palette.textPrimary }}
+                      >
+                        {draftSettings.acrylicOpacity}%
+                      </span>
+                    </div>
+                  </SettingRow>
+                  <SettingRow
+                    label="Opacidad general de la ventana:"
+                    labelWidth={labelWidth}
+                    textColor={palette.textPrimary}
+                  >
+                    <div className="flex-1 flex items-center gap-2.5">
+                      <input
+                        type="range"
+                        min={55}
+                        max={100}
+                        step={5}
+                        value={draftSettings.windowOpacity}
+                        onChange={(e) =>
+                          setDraftSettings((s) => ({
+                            ...s,
+                            windowOpacity: Number(e.target.value),
+                          }))
+                        }
+                        className="flex-1 cursor-pointer accent-current"
+                        style={{ color: palette.accent }}
+                      />
+                      <span
+                        className="w-10 text-right text-xs font-bold tabular-nums shrink-0"
+                        style={{ color: palette.textPrimary }}
+                      >
+                        {draftSettings.windowOpacity}%
+                      </span>
+                    </div>
+                  </SettingRow>
                   <div className="pt-2 flex flex-col gap-2">
                     <span className="text-xs font-semibold" style={{ color: palette.textPrimary }}>
                       Fondo del área de chat (sólidos, degradados y personalizado):

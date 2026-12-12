@@ -183,6 +183,8 @@ export struct SettingsData {
     message-density: int,
     bubble-radius: int,
     glass-effect: bool,
+    acrylic-opacity: float,
+    window-opacity: float,
     chat-bg-preset: int,
     chat-bg-custom: string,
     ptt-hotkey: string,
@@ -222,6 +224,7 @@ export global Theme {
     in-out property <int> accent-index: 0; // 0=Azul, 1=Esmeralda, 2=Violeta, 3=Ámbar, 4=Coral
     in-out property <bool> system-is-dark: false;
     in-out property <bool> glass-enabled: true;
+    in-out property <float> acrylic-opacity: 0.85;
     in-out property <bool> reduced-motion: false;
     in-out property <int> chat-bg-preset: 0; // 0=Auto, 1..4=Sólidos, 5..9=Degradados, 10=Personalizado
     in-out property <color> chat-bg-custom-color: #1E293B;
@@ -287,13 +290,13 @@ export global Theme {
 
     // Materiales Acrylic / Mica calibrados para desenfoque real estilo Windows 11
     out property <color> glass-base: root.glass-enabled
-        ? (root.is-dark ? #161821.transparentize(0.34) : #FFFFFF.transparentize(0.24))
+        ? (root.is-dark ? #161821.transparentize(Math.max(0.05, Math.min(0.75, 1.0 - root.acrylic-opacity))) : #FFFFFF.transparentize(Math.max(0.05, Math.min(0.75, 1.0 - root.acrylic-opacity))))
         : (root.is-dark ? #22242A : #FFFFFF);
     out property <color> glass-surface: root.glass-enabled
-        ? (root.is-dark ? #1D202A.transparentize(0.42) : #FFFFFF.transparentize(0.30))
+        ? (root.is-dark ? #1D202A.transparentize(Math.max(0.08, Math.min(0.80, 1.0 - root.acrylic-opacity * 0.9))) : #FFFFFF.transparentize(Math.max(0.08, Math.min(0.80, 1.0 - root.acrylic-opacity * 0.9))))
         : (root.is-dark ? #2A2C34 : #FFFFFF);
     out property <color> glass-tooltip-bg: root.glass-enabled
-        ? (root.is-dark ? #14161E.transparentize(0.24) : #FFFFFF.transparentize(0.18))
+        ? (root.is-dark ? #14161E.transparentize(Math.max(0.05, Math.min(0.65, 1.0 - root.acrylic-opacity))) : #FFFFFF.transparentize(Math.max(0.05, Math.min(0.65, 1.0 - root.acrylic-opacity))))
         : (root.is-dark ? #1E2026 : #FFFFFF);
     out property <color> glass-border: root.glass-enabled
         ? (root.is-dark ? #FFFFFF.transparentize(0.78) : #000000.transparentize(0.84))

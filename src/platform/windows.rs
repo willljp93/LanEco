@@ -180,8 +180,8 @@ mod win32_impl {
     use std::sync::mpsc::Sender;
     use tauri_winrt_notification::Toast;
     use windows::Win32::Foundation::{
-        CloseHandle, ERROR_ALREADY_EXISTS, ERROR_SUCCESS, GetLastError, HANDLE, HMODULE, HWND,
-        LPARAM, LRESULT, RECT, WPARAM,
+        COLORREF, CloseHandle, ERROR_ALREADY_EXISTS, ERROR_SUCCESS, GetLastError, HANDLE, HMODULE,
+        HWND, LPARAM, LRESULT, RECT, WPARAM,
     };
     use windows::Win32::System::Console::{ATTACH_PARENT_PROCESS, AllocConsole, AttachConsole};
     use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
@@ -203,12 +203,13 @@ mod win32_impl {
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         CallWindowProcW, CreateWindowExW, DefWindowProcW, DispatchMessageW, FLASHW_TIMERNOFG,
-        FLASHW_TRAY, FLASHWINFO, FindWindowW, FlashWindowEx, GWLP_WNDPROC, GetForegroundWindow,
-        GetMessageW, GetSystemMetrics, GetWindowRect, MSG, PBT_APMRESUMEAUTOMATIC,
-        PBT_APMRESUMESUSPEND, RegisterClassExW, SM_CXSCREEN, SM_CYSCREEN,
-        SPI_GETCLIENTAREAANIMATION, SW_HIDE, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOSIZE,
-        SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos, SystemParametersInfoW, TranslateMessage,
-        WM_DROPFILES, WM_HOTKEY, WM_POWERBROADCAST, WNDCLASSEXW, WNDPROC, WS_OVERLAPPEDWINDOW,
+        FLASHW_TRAY, FLASHWINFO, FindWindowW, FlashWindowEx, GWL_EXSTYLE, GWLP_WNDPROC,
+        GetForegroundWindow, GetMessageW, GetSystemMetrics, GetWindowLongPtrW, GetWindowRect,
+        LWA_ALPHA, MSG, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, RegisterClassExW,
+        SM_CXSCREEN, SM_CYSCREEN, SPI_GETCLIENTAREAANIMATION, SW_HIDE, SW_SHOWNORMAL,
+        SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetLayeredWindowAttributes, SetWindowLongPtrW,
+        SetWindowPos, SystemParametersInfoW, TranslateMessage, WM_DROPFILES, WM_HOTKEY,
+        WM_POWERBROADCAST, WNDCLASSEXW, WNDPROC, WS_EX_LAYERED, WS_OVERLAPPEDWINDOW,
     };
     use windows::core::{HSTRING, PCWSTR, PWSTR, s, w};
 
@@ -653,6 +654,33 @@ mod win32_impl {
             if prev != 0 && prev != new_proc {
                 let _ =
                     PREV_MAIN_WNDPROC.compare_exchange(0, prev, Ordering::SeqCst, Ordering::SeqCst);
+            }
+        }
+    }
+
+    pub fn set_window_opacity_by_title(window_title: &str, opacity_pct: u8) {
+        let title_w = HSTRING::from(window_title);
+        let Ok(hwnd) = (unsafe { FindWindowW(PCWSTR::null(), &title_w) }) else {
+            return;
+        };
+        if hwnd.0.is_null() {
+            return;
+        }
+        let clamped = opacity_pct.clamp(55, 100);
+        unsafe {
+            let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            let layered_flag = WS_EX_LAYERED.0 as isize;
+            if clamped >= 100 {
+                if (ex_style & layered_flag) != 0 {
+                    let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA);
+                    SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex_style & !layered_flag);
+                }
+            } else {
+                if (ex_style & layered_flag) == 0 {
+                    SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex_style | layered_flag);
+                }
+                let alpha = ((u16::from(clamped) * 255) / 100) as u8;
+                let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), alpha, LWA_ALPHA);
             }
         }
     }
@@ -1208,6 +1236,7 @@ mod win32_impl {
         Ok(())
     }
     pub fn enable_drag_drop_by_title(_title: &str) {}
+    pub fn set_window_opacity_by_title(_title: &str, _opacity_pct: u8) {}
     pub fn start_system_event_listener(_hotkey_spec: String, _tx: Sender<WinSystemEvent>) {}
     pub fn open_native_emoji_picker() {}
     pub fn start_voice_recording() -> Result<()> {
@@ -1242,6 +1271,7 @@ pub use win32_impl::{
     is_fullscreen_app_active, is_ptt_hotkey_pressed, is_windows_dark_mode,
     is_windows_reduced_motion, local_hour_24, open_external_url, open_local_file,
     open_native_emoji_picker, register_windows_toast_identity, request_firewall_rule_uac,
-    reveal_in_explorer, set_windows_startup, shake_window_by_title, show_toast_notification,
-    start_system_event_listener, start_voice_recording, stop_and_save_voice_recording,
+    reveal_in_explorer, set_window_opacity_by_title, set_windows_startup, shake_window_by_title,
+    show_toast_notification, start_system_event_listener, start_voice_recording,
+    stop_and_save_voice_recording,
 };
