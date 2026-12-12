@@ -5539,11 +5539,8 @@ fn run() -> Result<()> {
     {
         fn apply_in_chat_search(ui: &MainWindow, query: &str, step_delta: Option<isize>) {
             let q = query.trim().to_ascii_lowercase();
-            let Some(model) = ui
-                .get_messages()
-                .as_any()
-                .downcast_ref::<VecModel<ChatMessageItem>>()
-            else {
+            let msg_rc = ui.get_messages();
+            let Some(model) = msg_rc.as_any().downcast_ref::<VecModel<ChatMessageItem>>() else {
                 ui.set_in_chat_match_count(0);
                 ui.set_in_chat_current_match(0);
                 ui.set_active_search_index(-1);
