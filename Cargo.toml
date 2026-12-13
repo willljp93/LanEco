@@ -50,7 +50,7 @@ rusqlite = { version = "0.35", features = ["bundled"] }
 
 # Audio, System Tray, Portapapeles y Diálogos Nativos
 tray-icon = "0.21"
-muda = "0.17"
+muda = "0.21"
 rodio = { version = "0.20", default-features = false, features = ["wav"] }
 arboard = "3.7"
 rfd = "0.17"

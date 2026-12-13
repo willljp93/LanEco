@@ -3425,7 +3425,7 @@ dependencies = [
  "ed25519-dalek",
  "if-addrs 0.15.0",
  "mdns-sd",
- "muda 0.17.2",
+ "muda 0.21.2",
  "postcard",
  "quinn",
  "rand 0.8.8",
@@ -3817,7 +3817,9 @@ checksum = "4340e89c178916e62879c5c36b7f699019369be413e496178a6983ce91b8bc03"
 dependencies = [
  "crossbeam-channel",
  "dpi",
+ "gtk",
  "keyboard-types 0.8.3",
+ "libc",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-core-foundation",
