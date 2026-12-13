@@ -26,7 +26,7 @@ rcgen = "0.14"
 # Descubrimiento de red e interfaces (NIC)
 mdns-sd = "0.17"
 socket2 = "0.6"
-if-addrs = "0.15"
+if-addrs = "0.16"
 
 # Criptografía e integridad
 ed25519-dalek = { version = "2.2", features = ["rand_core", "pkcs8"] }
