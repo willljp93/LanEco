@@ -1,88 +1,48 @@
+mod discovery;
+mod transfers;
+
+pub use discovery::{NetworkInterfaceInfo, list_network_interfaces};
+pub use transfers::{is_audio_file_ext, is_image_file_ext};
+
+use self::discovery::{DiscoveryRateLimiter, run_udp_discovery, start_mdns_discovery};
+use self::transfers::{
+    PendingInboundTransfer, PendingOutboundTransfer, handle_file_offer_response,
+    handle_inbound_file_stream, initiate_file_offer, offer_is_folder, folder_name_from_rel,
+    run_outbound_file_stream,
+};
 use crate::core::config::{NetworkConfig, PrivacyConfig, TransfersConfig};
 use crate::core::crypto::{
-    NodeIdentity, TofuDecision, build_quic_configs, decrypt_channel_message,
-    encrypt_channel_message, evaluate_peer_trust, verify_tls_binding,
+    HandshakeRole, NodeIdentity, TLS_EXPORTER_LABEL, TofuDecision, build_quic_configs,
+    decrypt_channel_message_with_key, derive_channel_key_for_channel,
+    encrypt_channel_message_with_key, evaluate_peer_trust, verify_tls_binding,
 };
-use crate::core::files::{
-    OutboundFileSource, TransferControl, collect_outbound_sources, hash_file_streaming,
-    resolve_safe_destination, sanitize_relative_path, should_auto_accept, throttle_bandwidth,
-    write_verified_part_chunk,
-};
+use crate::core::files::{TransferControl, should_auto_accept};
 use crate::core::protocol::{
-    CAP_ALL, ChannelBody, ChatScope, DiscoveryBeacon, FILE_CHUNK_SIZE, FileAcceptPayload,
-    FileChunkPacket, FileOfferEntry, FileOfferHeader, HandshakeAck, HandshakeHello,
-    MAX_FRAME_BYTES, PROTOCOL_VERSION, PeerId, PresenceStatus, VoiceSignalKind, WireEnvelope,
-    WirePayload, decode_envelope_body, encode_envelope,
+    CAP_ALL, ChannelBody, ChatScope, MAX_FRAME_BYTES, PROTOCOL_VERSION, PeerId, PresenceStatus,
+    VoiceSignalKind, WireEnvelope, WirePayload, decode_envelope_body, encode_envelope,
 };
 use anyhow::{Context, Result, anyhow};
-use mdns_sd::{ServiceDaemon, ServiceEvent, ServiceInfo};
 use quinn::{Connection, Endpoint, RecvStream, SendStream};
-use socket2::{Domain, Protocol, SockAddr, Socket, Type};
-use std::collections::{HashMap, HashSet};
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
-use std::path::{Path, PathBuf};
+use rand::RngCore;
+use rand::rngs::OsRng;
+use rustls_pki_types::CertificateDer;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
+use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tokio::io::{AsyncReadExt, AsyncSeekExt, SeekFrom};
-use tokio::net::UdpSocket;
-use tokio::sync::{RwLock, mpsc};
+use tokio::sync::{RwLock, Semaphore, mpsc};
 use tokio::time::{Instant, interval};
 use tracing::{debug, info, warn};
 
-const MDNS_SERVICE_TYPE: &str = "_laneco._udp.local.";
-const DISCOVERY_INTERVAL_SECS: u64 = 12;
 const NUDGE_COOLDOWN_SECS: u64 = 10;
-
-#[derive(Debug, Clone)]
-pub struct NetworkInterfaceInfo {
-    pub name: String,
-    pub ip: Ipv4Addr,
-    pub is_loopback: bool,
-    pub is_likely_virtual: bool,
-}
-
-pub fn list_network_interfaces() -> Vec<NetworkInterfaceInfo> {
-    let Ok(ifaces) = if_addrs::get_if_addrs() else {
-        return Vec::new();
-    };
-
-    ifaces
-        .into_iter()
-        .filter_map(|iface| match iface.addr.ip() {
-            IpAddr::V4(ip) => {
-                let is_loopback = iface.is_loopback();
-                let lower = iface.name.to_ascii_lowercase();
-                let is_likely_virtual = lower.contains("docker")
-                    || lower.contains("wsl")
-                    || lower.contains("vethernet")
-                    || lower.contains("virtualbox")
-                    || lower.contains("vmware")
-                    || lower.contains("vbox");
-                Some(NetworkInterfaceInfo {
-                    name: iface.name,
-                    ip,
-                    is_loopback,
-                    is_likely_virtual,
-                })
-            }
-            IpAddr::V6(_) => None,
-        })
-        .collect()
-}
-
-fn resolve_preferred_ipv4(preferred_iface: Option<&str>) -> Ipv4Addr {
-    let list = list_network_interfaces();
-    if let Some(pref) = preferred_iface
-        && let Some(found) = list.iter().find(|n| n.name == pref)
-    {
-        return found.ip;
-    }
-    list.iter()
-        .find(|n| !n.is_loopback && !n.is_likely_virtual)
-        .map(|n| n.ip)
-        .unwrap_or(Ipv4Addr::UNSPECIFIED)
-}
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_CONCURRENT_INBOUND_HANDSHAKES: usize = 64;
+const MAX_REPLAY_WINDOW_IDS: usize = 4096;
+const MAX_FUTURE_CLOCK_SKEW_MS: u64 = 5 * 60 * 1000;
+const MAX_PAST_MSG_AGE_MS: u64 = 10 * 60 * 1000;
+const DECRYPT_RATE_WINDOW: Duration = Duration::from_secs(1);
+const MAX_DECRYPTS_PER_WINDOW: usize = 40;
 
 #[derive(Debug, Clone)]
 pub struct ConnectedPeerInfo {
@@ -194,12 +154,14 @@ pub enum NetEvent {
     ReactionToggled {
         from_peer: PeerId,
         scope: ChatScope,
+        target_sender_peer_id: PeerId,
         target_msg_id: u64,
         emoji: String,
     },
     MessagePinned {
         from_peer: PeerId,
         scope: ChatScope,
+        target_sender_peer_id: PeerId,
         target_msg_id: u64,
         pinned: bool,
     },
@@ -253,6 +215,10 @@ pub enum NetEvent {
         call_id: u64,
         seq: u32,
         pcm_i16_le: Vec<u8>,
+    },
+    ChannelSecurityWarning {
+        channel: String,
+        message: String,
     },
     DiscoveryWarning(String),
 }
@@ -336,12 +302,14 @@ pub enum NetCommand {
     ToggleReaction {
         scope: ChatScope,
         target_peer: Option<PeerId>,
+        target_sender_peer_id: PeerId,
         target_msg_id: u64,
         emoji: String,
     },
     PinMessage {
         scope: ChatScope,
         target_peer: Option<PeerId>,
+        target_sender_peer_id: PeerId,
         target_msg_id: u64,
         pinned: bool,
     },
@@ -413,23 +381,65 @@ struct ActivePeerSession {
     connection: Connection,
 }
 
-struct PendingOutboundTransfer {
-    peer_id: PeerId,
-    scope: ChatScope,
-    sources: Vec<OutboundFileSource>,
-    display_local_path: Option<PathBuf>,
-    file_count: usize,
-    is_folder: bool,
-    total_bytes: u64,
-    control: TransferControl,
+#[derive(Default)]
+struct PeerReplayWindow {
+    seen_order: VecDeque<u64>,
+    seen_set: HashSet<u64>,
 }
 
-struct PendingInboundTransfer {
-    peer_id: PeerId,
-    offer: FileOfferHeader,
+impl PeerReplayWindow {
+    fn check_and_insert(&mut self, msg_id: u64, timestamp_unix_ms: u64, now_ms: u64) -> bool {
+        if msg_id == 0 {
+            return false;
+        }
+        if timestamp_unix_ms > now_ms.saturating_add(MAX_FUTURE_CLOCK_SKEW_MS) {
+            return false;
+        }
+        if now_ms > timestamp_unix_ms.saturating_add(MAX_PAST_MSG_AGE_MS) {
+            return false;
+        }
+        if self.seen_set.contains(&msg_id) {
+            return false;
+        }
+        if self.seen_order.len() >= MAX_REPLAY_WINDOW_IDS
+            && let Some(evicted) = self.seen_order.pop_front()
+        {
+            self.seen_set.remove(&evicted);
+        }
+        self.seen_order.push_back(msg_id);
+        self.seen_set.insert(msg_id);
+        true
+    }
 }
 
-struct SharedState {
+#[derive(Debug)]
+struct DecryptRateLimiter {
+    window_start: Instant,
+    count: usize,
+}
+
+impl DecryptRateLimiter {
+    fn new() -> Self {
+        Self {
+            window_start: Instant::now(),
+            count: 0,
+        }
+    }
+
+    fn allow_now(&mut self, now: Instant) -> bool {
+        if now.duration_since(self.window_start) >= DECRYPT_RATE_WINDOW {
+            self.window_start = now;
+            self.count = 0;
+        }
+        if self.count >= MAX_DECRYPTS_PER_WINDOW {
+            return false;
+        }
+        self.count += 1;
+        true
+    }
+}
+
+pub(super) struct SharedState {
     identity: NodeIdentity,
     network_cfg: NetworkConfig,
     privacy_cfg: RwLock<PrivacyConfig>,
@@ -440,32 +450,44 @@ struct SharedState {
     status: RwLock<PresenceStatus>,
     status_message: RwLock<String>,
     avatar_bytes: RwLock<Option<Vec<u8>>>,
-    channel_keys: RwLock<HashMap<String, Option<String>>>,
+    channel_keys: RwLock<HashMap<String, Option<[u8; 32]>>>,
+    peer_channels: RwLock<HashMap<PeerId, HashSet<String>>>,
     peers: RwLock<HashMap<PeerId, ActivePeerSession>>,
     connecting_addrs: RwLock<HashSet<SocketAddr>>,
     outbound_transfers: RwLock<HashMap<u64, PendingOutboundTransfer>>,
     inbound_transfers: RwLock<HashMap<u64, PendingInboundTransfer>>,
     transfer_controls: RwLock<HashMap<u64, TransferControl>>,
     last_nudge_from: RwLock<HashMap<PeerId, Instant>>,
+    replay_windows: RwLock<HashMap<PeerId, PeerReplayWindow>>,
+    discovery_limiter: RwLock<DiscoveryRateLimiter>,
     event_tx: mpsc::Sender<NetEvent>,
-    next_msg_id: AtomicU64,
 }
 
 impl SharedState {
     fn next_id(&self) -> u64 {
-        self.next_msg_id.fetch_add(1, Ordering::Relaxed)
+        loop {
+            // 63 bits positivos no-cero para evitar desbordamientos de signo al persistir en SQLite i64.
+            let candidate = OsRng.next_u64() & ((1u64 << 63) - 1);
+            if candidate != 0 {
+                return candidate;
+            }
+        }
     }
 
     async fn emit(&self, ev: NetEvent) {
         let _ = self.event_tx.send(ev).await;
     }
 
-    async fn build_hello(&self) -> HandshakeHello {
-        HandshakeHello {
+    async fn build_hello(&self, tls_exporter: &[u8; 32]) -> crate::core::protocol::HandshakeHello {
+        crate::core::protocol::HandshakeHello {
             peer_id: self.identity.peer_id(),
             ed25519_pubkey: self.identity.public_key_bytes(),
             tls_cert_blake3: self.cert_blake3,
-            ed25519_signature: self.identity.sign_tls_binding(&self.cert_blake3),
+            ed25519_signature: self.identity.sign_tls_binding(
+                HandshakeRole::Client,
+                &self.cert_blake3,
+                tls_exporter,
+            ),
             nickname: self.nickname.read().await.clone(),
             status: *self.status.read().await,
             status_message: self.status_message.read().await.clone(),
@@ -474,13 +496,22 @@ impl SharedState {
         }
     }
 
-    async fn build_ack(&self, accepted: bool, reject_reason: Option<String>) -> HandshakeAck {
-        HandshakeAck {
+    async fn build_ack(
+        &self,
+        accepted: bool,
+        reject_reason: Option<String>,
+        tls_exporter: &[u8; 32],
+    ) -> crate::core::protocol::HandshakeAck {
+        crate::core::protocol::HandshakeAck {
             accepted,
             peer_id: self.identity.peer_id(),
             ed25519_pubkey: self.identity.public_key_bytes(),
             tls_cert_blake3: self.cert_blake3,
-            ed25519_signature: self.identity.sign_tls_binding(&self.cert_blake3),
+            ed25519_signature: self.identity.sign_tls_binding(
+                HandshakeRole::Server,
+                &self.cert_blake3,
+                tls_exporter,
+            ),
             nickname: self.nickname.read().await.clone(),
             status: *self.status.read().await,
             status_message: self.status_message.read().await.clone(),
@@ -534,14 +565,16 @@ impl P2pEngine {
             status_message: RwLock::new(String::new()),
             avatar_bytes: RwLock::new(None),
             channel_keys: RwLock::new(initial_channels),
+            peer_channels: RwLock::new(HashMap::new()),
             peers: RwLock::new(HashMap::new()),
             connecting_addrs: RwLock::new(HashSet::new()),
             outbound_transfers: RwLock::new(HashMap::new()),
             inbound_transfers: RwLock::new(HashMap::new()),
             transfer_controls: RwLock::new(HashMap::new()),
             last_nudge_from: RwLock::new(HashMap::new()),
+            replay_windows: RwLock::new(HashMap::new()),
+            discovery_limiter: RwLock::new(DiscoveryRateLimiter::new()),
             event_tx,
-            next_msg_id: AtomicU64::new(1),
         });
 
         let handle = P2pHandle {
@@ -557,18 +590,52 @@ impl P2pEngine {
 
             let accept_endpoint = endpoint.clone();
             let accept_state = state.clone();
+            let inbound_sem = Arc::new(Semaphore::new(MAX_CONCURRENT_INBOUND_HANDSHAKES));
             tokio::spawn(async move {
                 while let Some(incoming) = accept_endpoint.accept().await {
+                    let Ok(permit) = inbound_sem.clone().try_acquire_owned() else {
+                        debug!("Límite de handshakes concurrentes alcanzado; rechazando conexión");
+                        incoming.refuse();
+                        continue;
+                    };
                     let st = accept_state.clone();
                     tokio::spawn(async move {
-                        match incoming.await {
-                            Ok(conn) => {
-                                if let Err(err) = handle_inbound_connection(st, conn).await {
-                                    debug!(error = %err, "Conexión entrante cerrada");
+                        let res = tokio::time::timeout(HANDSHAKE_TIMEOUT, async move {
+                            let conn = incoming
+                                .await
+                                .context("Error aceptando conexión QUIC")?;
+                            Ok::<Connection, anyhow::Error>(conn)
+                        })
+                        .await;
+                        match res {
+                            Ok(Ok(conn)) => {
+                                let hs_res = handle_inbound_connection_with_timeout(
+                                    st.clone(),
+                                    conn.clone(),
+                                    HANDSHAKE_TIMEOUT,
+                                )
+                                .await;
+                                drop(permit);
+                                match hs_res {
+                                    Ok((send, recv, info)) => {
+                                        if let Err(err) =
+                                            run_peer_session(st, conn, send, recv, info).await
+                                        {
+                                            debug!(error = %err, "Sesión entrante cerrada");
+                                        }
+                                    }
+                                    Err(err) => {
+                                        debug!(error = %err, "Handshake entrante rechazado/cerrado");
+                                    }
                                 }
                             }
-                            Err(err) => {
+                            Ok(Err(err)) => {
+                                drop(permit);
                                 debug!(error = %err, "Error aceptando conexión QUIC");
+                            }
+                            Err(_) => {
+                                drop(permit);
+                                debug!("Timeout aceptando conexión TLS/QUIC entrante");
                             }
                         }
                     });
@@ -604,7 +671,7 @@ impl P2pEngine {
                 let ep = endpoint.clone();
                 let target = *addr;
                 tokio::spawn(async move {
-                    try_connect_peer(st, ep, target).await;
+                    try_connect_peer(st, ep, target, None).await;
                 });
             }
 
@@ -619,18 +686,59 @@ impl P2pEngine {
                             let ep = endpoint.clone();
                             let target = *addr;
                             tokio::spawn(async move {
-                                try_connect_peer(st, ep, target).await;
+                                try_connect_peer(st, ep, target, None).await;
                             });
                         }
                     }
                     Some(cmd) = cmd_rx.recv() => {
                         match cmd {
                             NetCommand::JoinChannel { channel, password } => {
-                                state.channel_keys.write().await.insert(channel, password);
+                                let derived_key = match password {
+                                    Some(pw) => {
+                                        let ch_clone = channel.clone();
+                                        match tokio::task::spawn_blocking(move || {
+                                            derive_channel_key_for_channel(&ch_clone, &pw)
+                                        })
+                                        .await
+                                        {
+                                            Ok(Ok(key)) => Some(key),
+                                            Ok(Err(err)) => {
+                                                warn!(error = %err, channel = %channel, "Error derivando clave Argon2 del canal");
+                                                continue;
+                                            }
+                                            Err(err) => {
+                                                warn!(error = %err, channel = %channel, "Error ejecutando tarea KDF del canal");
+                                                continue;
+                                            }
+                                        }
+                                    }
+                                    None => None,
+                                };
+                                state.channel_keys.write().await.insert(channel.clone(), derived_key);
+                                let upd = WireEnvelope {
+                                    protocol_version: PROTOCOL_VERSION,
+                                    msg_id: state.next_id(),
+                                    timestamp_unix_ms: now_unix_ms(),
+                                    payload: WirePayload::ChannelMembershipUpdate {
+                                        channel,
+                                        joined: true,
+                                    },
+                                };
+                                broadcast_envelope(&state, upd).await;
                             }
                             NetCommand::LeaveChannel(channel) => {
                                 if channel != "#Main" {
                                     state.channel_keys.write().await.remove(&channel);
+                                    let upd = WireEnvelope {
+                                        protocol_version: PROTOCOL_VERSION,
+                                        msg_id: state.next_id(),
+                                        timestamp_unix_ms: now_unix_ms(),
+                                        payload: WirePayload::ChannelMembershipUpdate {
+                                            channel,
+                                            joined: false,
+                                        },
+                                    };
+                                    broadcast_envelope(&state, upd).await;
                                 }
                             }
                             NetCommand::SendChannelMessage {
@@ -647,8 +755,16 @@ impl P2pEngine {
                                     .cloned()
                                     .flatten();
 
+                                let msg_id = client_msg_id.unwrap_or_else(|| state.next_id());
+                                let local_peer = state.identity.peer_id();
                                 let body = match key_opt {
-                                    Some(pass) => match encrypt_channel_message(&pass, &text) {
+                                    Some(key) => match encrypt_channel_message_with_key(
+                                        &key,
+                                        &channel,
+                                        &local_peer,
+                                        msg_id,
+                                        &text,
+                                    ) {
                                         Ok(enc) => enc,
                                         Err(err) => {
                                             warn!(error = %err, "Error cifrando canal");
@@ -660,15 +776,15 @@ impl P2pEngine {
 
                                 let env = WireEnvelope {
                                     protocol_version: PROTOCOL_VERSION,
-                                    msg_id: client_msg_id.unwrap_or_else(|| state.next_id()),
+                                    msg_id,
                                     timestamp_unix_ms: now_unix_ms(),
                                     payload: WirePayload::ChannelMessage {
-                                        channel,
+                                        channel: channel.clone(),
                                         body,
                                         reply_to_msg_id,
                                     },
                                 };
-                                broadcast_envelope(&state, env).await;
+                                broadcast_to_channel_members(&state, &channel, env).await;
                             }
                             NetCommand::SendPrivateMessage {
                                 target_peer,
@@ -694,6 +810,7 @@ impl P2pEngine {
                                 target_msg_id,
                                 new_text,
                             } => {
+                                let scope_clone = scope.clone();
                                 let env = WireEnvelope {
                                     protocol_version: PROTOCOL_VERSION,
                                     msg_id: state.next_id(),
@@ -704,16 +821,14 @@ impl P2pEngine {
                                         new_text,
                                     },
                                 };
-                                match target_peer {
-                                    Some(p) => send_to_peer(&state, p, env).await,
-                                    None => broadcast_envelope(&state, env).await,
-                                }
+                                dispatch_scoped(&state, target_peer, &scope_clone, env).await;
                             }
                             NetCommand::DeleteMessage {
                                 scope,
                                 target_peer,
                                 target_msg_id,
                             } => {
+                                let scope_clone = scope.clone();
                                 let env = WireEnvelope {
                                     protocol_version: PROTOCOL_VERSION,
                                     msg_id: state.next_id(),
@@ -723,31 +838,29 @@ impl P2pEngine {
                                         target_msg_id,
                                     },
                                 };
-                                match target_peer {
-                                    Some(p) => send_to_peer(&state, p, env).await,
-                                    None => broadcast_envelope(&state, env).await,
-                                }
+                                dispatch_scoped(&state, target_peer, &scope_clone, env).await;
                             }
                             NetCommand::SetChannelTopic { channel, topic } => {
                                 let env = WireEnvelope {
                                     protocol_version: PROTOCOL_VERSION,
                                     msg_id: state.next_id(),
                                     timestamp_unix_ms: now_unix_ms(),
-                                    payload: WirePayload::ChannelTopic { channel, topic },
+                                    payload: WirePayload::ChannelTopic {
+                                        channel: channel.clone(),
+                                        topic,
+                                    },
                                 };
-                                broadcast_envelope(&state, env).await;
+                                broadcast_to_channel_members(&state, &channel, env).await;
                             }
                             NetCommand::SendNudge { target_peer, scope } => {
+                                let scope_clone = scope.clone();
                                 let env = WireEnvelope {
                                     protocol_version: PROTOCOL_VERSION,
                                     msg_id: state.next_id(),
                                     timestamp_unix_ms: now_unix_ms(),
                                     payload: WirePayload::Nudge { scope },
                                 };
-                                match target_peer {
-                                    Some(p) => send_to_peer(&state, p, env).await,
-                                    None => broadcast_envelope(&state, env).await,
-                                }
+                                dispatch_scoped(&state, target_peer, &scope_clone, env).await;
                             }
                             NetCommand::SendMassMessage { text, urgent_popup } => {
                                 let env = WireEnvelope {
@@ -759,16 +872,14 @@ impl P2pEngine {
                                 broadcast_envelope(&state, env).await;
                             }
                             NetCommand::SendTyping { target_peer, scope, is_typing } => {
+                                let scope_clone = scope.clone();
                                 let env = WireEnvelope {
                                     protocol_version: PROTOCOL_VERSION,
                                     msg_id: state.next_id(),
                                     timestamp_unix_ms: now_unix_ms(),
                                     payload: WirePayload::TypingIndicator { scope, is_typing },
                                 };
-                                match target_peer {
-                                    Some(p) => send_to_peer(&state, p, env).await,
-                                    None => broadcast_envelope(&state, env).await,
-                                }
+                                dispatch_scoped(&state, target_peer, &scope_clone, env).await;
                             }
                             NetCommand::OfferFiles { target_peer, scope, paths } => {
                                 let st = state.clone();
@@ -837,7 +948,7 @@ impl P2pEngine {
                                     let ep = endpoint.clone();
                                     let target = *addr;
                                     tokio::spawn(async move {
-                                        try_connect_peer(st, ep, target).await;
+                                        try_connect_peer(st, ep, target, None).await;
                                     });
                                 }
                             }
@@ -848,51 +959,51 @@ impl P2pEngine {
                                     let ep = endpoint.clone();
                                     let target = *addr;
                                     tokio::spawn(async move {
-                                        try_connect_peer(st, ep, target).await;
+                                        try_connect_peer(st, ep, target, None).await;
                                     });
                                 }
                             }
                             NetCommand::ToggleReaction {
                                 scope,
                                 target_peer,
+                                target_sender_peer_id,
                                 target_msg_id,
                                 emoji,
                             } => {
+                                let scope_clone = scope.clone();
                                 let env = WireEnvelope {
                                     protocol_version: PROTOCOL_VERSION,
                                     msg_id: state.next_id(),
                                     timestamp_unix_ms: now_unix_ms(),
                                     payload: WirePayload::ReactionToggle {
                                         scope,
+                                        target_sender_peer_id,
                                         target_msg_id,
                                         emoji,
                                     },
                                 };
-                                match target_peer {
-                                    Some(p) => send_to_peer(&state, p, env).await,
-                                    None => broadcast_envelope(&state, env).await,
-                                }
+                                dispatch_scoped(&state, target_peer, &scope_clone, env).await;
                             }
                             NetCommand::PinMessage {
                                 scope,
                                 target_peer,
+                                target_sender_peer_id,
                                 target_msg_id,
                                 pinned,
                             } => {
+                                let scope_clone = scope.clone();
                                 let env = WireEnvelope {
                                     protocol_version: PROTOCOL_VERSION,
                                     msg_id: state.next_id(),
                                     timestamp_unix_ms: now_unix_ms(),
                                     payload: WirePayload::PinMessage {
                                         scope,
+                                        target_sender_peer_id,
                                         target_msg_id,
                                         pinned,
                                     },
                                 };
-                                match target_peer {
-                                    Some(p) => send_to_peer(&state, p, env).await,
-                                    None => broadcast_envelope(&state, env).await,
-                                }
+                                dispatch_scoped(&state, target_peer, &scope_clone, env).await;
                             }
                             NetCommand::CreatePoll {
                                 scope,
@@ -902,6 +1013,7 @@ impl P2pEngine {
                                 options,
                                 allow_multiple,
                             } => {
+                                let scope_clone = scope.clone();
                                 let env = WireEnvelope {
                                     protocol_version: PROTOCOL_VERSION,
                                     msg_id: state.next_id(),
@@ -914,10 +1026,7 @@ impl P2pEngine {
                                         allow_multiple,
                                     },
                                 };
-                                match target_peer {
-                                    Some(p) => send_to_peer(&state, p, env).await,
-                                    None => broadcast_envelope(&state, env).await,
-                                }
+                                dispatch_scoped(&state, target_peer, &scope_clone, env).await;
                             }
                             NetCommand::VotePoll {
                                 scope,
@@ -925,6 +1034,7 @@ impl P2pEngine {
                                 poll_id,
                                 option_index,
                             } => {
+                                let scope_clone = scope.clone();
                                 let env = WireEnvelope {
                                     protocol_version: PROTOCOL_VERSION,
                                     msg_id: state.next_id(),
@@ -935,10 +1045,7 @@ impl P2pEngine {
                                         option_index,
                                     },
                                 };
-                                match target_peer {
-                                    Some(p) => send_to_peer(&state, p, env).await,
-                                    None => broadcast_envelope(&state, env).await,
-                                }
+                                dispatch_scoped(&state, target_peer, &scope_clone, env).await;
                             }
                             NetCommand::BroadcastDropzoneOffer {
                                 item_id,
@@ -1006,6 +1113,7 @@ impl P2pEngine {
                                 call_id,
                                 signal,
                             } => {
+                                let scope_clone = scope.clone();
                                 let env = WireEnvelope {
                                     protocol_version: PROTOCOL_VERSION,
                                     msg_id: state.next_id(),
@@ -1016,10 +1124,7 @@ impl P2pEngine {
                                         signal,
                                     },
                                 };
-                                match target_peer {
-                                    Some(p) => send_to_peer(&state, p, env).await,
-                                    None => broadcast_envelope(&state, env).await,
-                                }
+                                dispatch_scoped(&state, target_peer, &scope_clone, env).await;
                             }
                             NetCommand::SendVoiceFrame {
                                 target_peer,
@@ -1068,7 +1173,7 @@ impl P2pEngine {
                                 let st = state.clone();
                                 let ep = endpoint.clone();
                                 tokio::spawn(async move {
-                                    try_connect_peer(st, ep, addr).await;
+                                    try_connect_peer(st, ep, addr, None).await;
                                 });
                             }
                             NetCommand::Shutdown => {
@@ -1091,515 +1196,18 @@ impl P2pEngine {
     }
 }
 
-async fn initiate_file_offer(
-    state: Arc<SharedState>,
-    target_peer: PeerId,
-    scope: ChatScope,
-    paths: Vec<PathBuf>,
-) -> Result<()> {
-    let (sources, total_bytes) = collect_outbound_sources(&paths).await?;
-    let transfer_id = state.next_id();
-    let entries: Vec<FileOfferEntry> = sources.iter().map(|s| s.entry.clone()).collect();
-    let is_folder = offer_is_folder(&entries) || (paths.len() == 1 && paths[0].is_dir());
-    let file_count = sources.len();
-    let display_local_path = if paths.len() == 1 && paths[0].is_dir() {
-        Some(paths[0].clone())
-    } else {
-        sources.first().map(|s| s.local_path.clone())
-    };
-    let ctrl = TransferControl::new();
-
-    state
-        .transfer_controls
-        .write()
-        .await
-        .insert(transfer_id, ctrl.clone());
-    state.outbound_transfers.write().await.insert(
-        transfer_id,
-        PendingOutboundTransfer {
-            peer_id: target_peer,
-            scope: scope.clone(),
-            sources,
-            display_local_path,
-            file_count,
-            is_folder,
-            total_bytes,
-            control: ctrl,
-        },
-    );
-
-    let env = WireEnvelope {
-        protocol_version: PROTOCOL_VERSION,
-        msg_id: state.next_id(),
-        timestamp_unix_ms: now_unix_ms(),
-        payload: WirePayload::FileOffer(FileOfferHeader {
-            transfer_id,
-            scope,
-            total_bytes,
-            entries,
-        }),
-    };
-    send_to_peer(&state, target_peer, env).await;
-    Ok(())
-}
-
-async fn handle_file_offer_response(
-    state: &Arc<SharedState>,
-    transfer_id: u64,
-    accept: bool,
-    reject_reason: Option<String>,
+async fn dispatch_scoped(
+    state: &SharedState,
+    target_peer: Option<PeerId>,
+    scope: &ChatScope,
+    env: WireEnvelope,
 ) {
-    let peer_id_opt = state
-        .inbound_transfers
-        .read()
-        .await
-        .get(&transfer_id)
-        .map(|t| t.peer_id);
-
-    let Some(peer_id) = peer_id_opt else {
-        return;
-    };
-
-    if accept {
-        let env = WireEnvelope {
-            protocol_version: PROTOCOL_VERSION,
-            msg_id: state.next_id(),
-            timestamp_unix_ms: now_unix_ms(),
-            payload: WirePayload::FileAccept(FileAcceptPayload {
-                transfer_id,
-                resume_from_entry: 0,
-                resume_offset_bytes: 0,
-            }),
-        };
-        send_to_peer(state, peer_id, env).await;
-    } else {
-        state.inbound_transfers.write().await.remove(&transfer_id);
-        state.transfer_controls.write().await.remove(&transfer_id);
-        let env = WireEnvelope {
-            protocol_version: PROTOCOL_VERSION,
-            msg_id: state.next_id(),
-            timestamp_unix_ms: now_unix_ms(),
-            payload: WirePayload::FileReject {
-                transfer_id,
-                reason: reject_reason.unwrap_or_else(|| "Rechazado por el usuario".to_string()),
-            },
-        };
-        send_to_peer(state, peer_id, env).await;
-    }
-}
-
-async fn run_outbound_file_stream(
-    state: Arc<SharedState>,
-    transfer_id: u64,
-    resume_entry: u32,
-    resume_offset: u64,
-) {
-    let pending = state.outbound_transfers.write().await.remove(&transfer_id);
-    let Some(mut transfer) = pending else {
-        return;
-    };
-
-    let conn_opt = state
-        .peers
-        .read()
-        .await
-        .get(&transfer.peer_id)
-        .map(|p| p.connection.clone());
-    let Some(conn) = conn_opt else {
-        state
-            .emit(NetEvent::FileTransferFailed {
-                transfer_id,
-                reason: "El par se desconectó antes de iniciar transferencia".to_string(),
-            })
-            .await;
-        return;
-    };
-
-    let Ok(mut send_stream) = conn.open_uni().await else {
-        state
-            .emit(NetEvent::FileTransferFailed {
-                transfer_id,
-                reason: "No se pudo abrir stream QUIC de archivo".to_string(),
-            })
-            .await;
-        return;
-    };
-
-    let summary_name = if transfer.is_folder {
-        transfer
-            .sources
-            .first()
-            .and_then(|s| folder_name_from_rel(&s.entry.relative_path))
-            .unwrap_or_else(|| "carpeta".to_string())
-    } else {
-        transfer
-            .sources
-            .first()
-            .map(|s| s.entry.relative_path.clone())
-            .unwrap_or_else(|| "archivos".to_string())
-    };
-    let limit_kbps = state.transfers_cfg.read().await.bandwidth_limit_kbps;
-
-    let mut sent_total: u64 = 0;
-    let mut bundle_hasher = blake3::Hasher::new();
-    let mut buf = vec![0u8; FILE_CHUNK_SIZE];
-
-    for (idx, src) in transfer.sources.iter().enumerate() {
-        if (idx as u32) < resume_entry {
-            continue;
+    match (target_peer, scope) {
+        (Some(p), _) => send_to_peer(state, p, env).await,
+        (None, ChatScope::Channel(ch)) | (None, ChatScope::Group(ch)) => {
+            broadcast_to_channel_members(state, ch, env).await;
         }
-
-        let mut file = match tokio::fs::File::open(&src.local_path).await {
-            Ok(f) => f,
-            Err(err) => {
-                state
-                    .emit(NetEvent::FileTransferFailed {
-                        transfer_id,
-                        reason: format!("No se pudo leer {:?}: {err}", src.local_path),
-                    })
-                    .await;
-                return;
-            }
-        };
-
-        let mut offset = if (idx as u32) == resume_entry {
-            resume_offset
-        } else {
-            0
-        };
-        if offset > 0 && file.seek(SeekFrom::Start(offset)).await.is_err() {
-            offset = 0;
-        }
-        sent_total = sent_total.saturating_add(offset);
-
-        loop {
-            if !transfer.control.wait_if_paused().await {
-                let cancel_env = WireEnvelope {
-                    protocol_version: PROTOCOL_VERSION,
-                    msg_id: state.next_id(),
-                    timestamp_unix_ms: now_unix_ms(),
-                    payload: WirePayload::FileCancel { transfer_id },
-                };
-                let _ = write_frame(&mut send_stream, &cancel_env).await;
-                let _ = send_stream.finish();
-                state
-                    .emit(NetEvent::FileTransferFailed {
-                        transfer_id,
-                        reason: "Transferencia cancelada".to_string(),
-                    })
-                    .await;
-                state.transfer_controls.write().await.remove(&transfer_id);
-                return;
-            }
-
-            let n = match file.read(&mut buf).await {
-                Ok(n) => n,
-                Err(err) => {
-                    state
-                        .emit(NetEvent::FileTransferFailed {
-                            transfer_id,
-                            reason: format!("Error leyendo disco: {err}"),
-                        })
-                        .await;
-                    return;
-                }
-            };
-            if n == 0 {
-                if offset == 0 {
-                    let pkt = WireEnvelope {
-                        protocol_version: PROTOCOL_VERSION,
-                        msg_id: state.next_id(),
-                        timestamp_unix_ms: now_unix_ms(),
-                        payload: WirePayload::FileChunk(FileChunkPacket {
-                            transfer_id,
-                            entry_index: idx as u32,
-                            offset_bytes: 0,
-                            chunk_blake3: *blake3::hash(&[]).as_bytes(),
-                            data: Vec::new(),
-                        }),
-                    };
-                    if let Err(err) = write_frame(&mut send_stream, &pkt).await {
-                        state
-                            .emit(NetEvent::FileTransferFailed {
-                                transfer_id,
-                                reason: format!("Error enviando chunk QUIC: {err}"),
-                            })
-                            .await;
-                        return;
-                    }
-                }
-                break;
-            }
-
-            let chunk_slice = &buf[..n];
-            let chunk_hash = *blake3::hash(chunk_slice).as_bytes();
-            bundle_hasher.update(chunk_slice);
-
-            let pkt = WireEnvelope {
-                protocol_version: PROTOCOL_VERSION,
-                msg_id: state.next_id(),
-                timestamp_unix_ms: now_unix_ms(),
-                payload: WirePayload::FileChunk(FileChunkPacket {
-                    transfer_id,
-                    entry_index: idx as u32,
-                    offset_bytes: offset,
-                    chunk_blake3: chunk_hash,
-                    data: chunk_slice.to_vec(),
-                }),
-            };
-
-            if let Err(err) = write_frame(&mut send_stream, &pkt).await {
-                state
-                    .emit(NetEvent::FileTransferFailed {
-                        transfer_id,
-                        reason: format!("Error enviando chunk QUIC: {err}"),
-                    })
-                    .await;
-                return;
-            }
-
-            offset = offset.saturating_add(n as u64);
-            sent_total = sent_total.saturating_add(n as u64);
-
-            state
-                .emit(NetEvent::FileTransferProgress {
-                    transfer_id,
-                    file_name: src.entry.relative_path.clone(),
-                    bytes_transferred: sent_total,
-                    total_bytes: transfer.total_bytes,
-                    outbound: true,
-                })
-                .await;
-
-            throttle_bandwidth(n, limit_kbps).await;
-        }
-    }
-
-    let complete_env = WireEnvelope {
-        protocol_version: PROTOCOL_VERSION,
-        msg_id: state.next_id(),
-        timestamp_unix_ms: now_unix_ms(),
-        payload: WirePayload::FileComplete {
-            transfer_id,
-            bundle_blake3: *bundle_hasher.finalize().as_bytes(),
-        },
-    };
-    let _ = write_frame(&mut send_stream, &complete_env).await;
-    let _ = send_stream.finish();
-    let _ = send_stream.stopped().await;
-
-    state.transfer_controls.write().await.remove(&transfer_id);
-    let peer_nick = state
-        .peers
-        .read()
-        .await
-        .get(&transfer.peer_id)
-        .map(|p| p.info.nickname.clone())
-        .unwrap_or_else(|| transfer.peer_id.short_hex());
-    state
-        .emit(NetEvent::FileTransferCompleted {
-            transfer_id,
-            peer_id: transfer.peer_id,
-            from_nick: peer_nick,
-            scope: transfer.scope,
-            summary_name,
-            file_count: transfer.file_count,
-            is_folder: transfer.is_folder,
-            saved_path: transfer.display_local_path,
-            outbound: true,
-        })
-        .await;
-}
-
-async fn handle_inbound_file_stream(
-    state: Arc<SharedState>,
-    peer_id: PeerId,
-    mut recv: RecvStream,
-) -> Result<()> {
-    let mut active_transfer_id: Option<u64> = None;
-    let mut offer_opt: Option<FileOfferHeader> = None;
-    let mut received_total: u64 = 0;
-    let mut part_files: HashMap<u32, (PathBuf, PathBuf)> = HashMap::new();
-
-    let (download_root, conflict_policy) = {
-        let cfg = state.transfers_cfg.read().await;
-        let dir = cfg
-            .download_dir
-            .clone()
-            .unwrap_or_else(|| state.downloads_dir.clone());
-        (dir, cfg.conflict_policy)
-    };
-
-    loop {
-        let env = read_frame(&mut recv).await?;
-        match env.payload {
-            WirePayload::FileChunk(chunk) => {
-                if active_transfer_id.is_none() {
-                    active_transfer_id = Some(chunk.transfer_id);
-                    let inbound = state.inbound_transfers.read().await;
-                    let pending = inbound
-                        .get(&chunk.transfer_id)
-                        .filter(|p| p.peer_id == peer_id)
-                        .ok_or_else(|| {
-                            anyhow!("Transferencia no autorizada {}", chunk.transfer_id)
-                        })?;
-                    offer_opt = Some(pending.offer.clone());
-                }
-
-                let transfer_id = active_transfer_id.unwrap_or(chunk.transfer_id);
-                if let Some(ctrl) = state
-                    .transfer_controls
-                    .read()
-                    .await
-                    .get(&transfer_id)
-                    .cloned()
-                    && ctrl.is_cancelled()
-                {
-                    return Err(anyhow!("Transferencia cancelada localmente"));
-                }
-
-                let offer = offer_opt
-                    .as_ref()
-                    .ok_or_else(|| anyhow!("Oferta de transferencia ausente"))?;
-                let entry = offer
-                    .entries
-                    .get(chunk.entry_index as usize)
-                    .ok_or_else(|| anyhow!("Índice de archivo inválido {}", chunk.entry_index))?;
-
-                let (part_path, final_path) =
-                    if let Some(paths) = part_files.get(&chunk.entry_index) {
-                        paths.clone()
-                    } else {
-                        let sanitized = sanitize_relative_path(&entry.relative_path)?;
-                        let Some(dest) =
-                            resolve_safe_destination(&download_root, &sanitized, conflict_policy)?
-                        else {
-                            continue;
-                        };
-                        let mut part_os = dest.as_os_str().to_os_string();
-                        part_os.push(".laneco.part");
-                        let part = PathBuf::from(part_os);
-                        part_files.insert(chunk.entry_index, (part.clone(), dest.clone()));
-                        (part, dest)
-                    };
-
-                write_verified_part_chunk(
-                    &part_path,
-                    chunk.offset_bytes,
-                    &chunk.chunk_blake3,
-                    &chunk.data,
-                )
-                .await?;
-
-                received_total = received_total.saturating_add(chunk.data.len() as u64);
-                state
-                    .emit(NetEvent::FileTransferProgress {
-                        transfer_id,
-                        file_name: final_path
-                            .file_name()
-                            .and_then(|n| n.to_str())
-                            .unwrap_or("archivo")
-                            .to_string(),
-                        bytes_transferred: received_total,
-                        total_bytes: offer.total_bytes,
-                        outbound: false,
-                    })
-                    .await;
-            }
-            WirePayload::FileCancel { transfer_id } => {
-                for (_, (part, _)) in part_files.drain() {
-                    let _ = tokio::fs::remove_file(part).await;
-                }
-                state.inbound_transfers.write().await.remove(&transfer_id);
-                state.transfer_controls.write().await.remove(&transfer_id);
-                state
-                    .emit(NetEvent::FileTransferFailed {
-                        transfer_id,
-                        reason: "Cancelado por el remitente".to_string(),
-                    })
-                    .await;
-                return Ok(());
-            }
-            WirePayload::FileComplete { transfer_id, .. } => {
-                let offer = offer_opt
-                    .as_ref()
-                    .ok_or_else(|| anyhow!("FileComplete sin oferta previa"))?;
-
-                let mut first_saved: Option<(PathBuf, String)> = None;
-                for (idx, (part_path, final_path)) in part_files.drain() {
-                    let entry = &offer.entries[idx as usize];
-                    let (sz, actual_hash) = hash_file_streaming(&part_path).await?;
-                    if sz != entry.size_bytes || actual_hash != entry.blake3_hash {
-                        let _ = tokio::fs::remove_file(&part_path).await;
-                        state
-                            .emit(NetEvent::FileTransferFailed {
-                                transfer_id,
-                                reason: format!(
-                                    "Hash BLAKE3 final inválido para {}",
-                                    entry.relative_path
-                                ),
-                            })
-                            .await;
-                        return Err(anyhow!("Hash BLAKE3 final inválido"));
-                    }
-                    if final_path.exists() {
-                        let _ = tokio::fs::remove_file(&final_path).await;
-                    }
-                    tokio::fs::rename(&part_path, &final_path).await?;
-                    if idx == 0 || first_saved.is_none() {
-                        first_saved = Some((final_path, entry.relative_path.clone()));
-                    }
-                }
-
-                let is_folder = offer_is_folder(&offer.entries);
-                let file_count = offer.entries.len();
-                let summary = if is_folder {
-                    offer
-                        .entries
-                        .first()
-                        .and_then(|e| folder_name_from_rel(&e.relative_path))
-                        .unwrap_or_else(|| "carpeta".to_string())
-                } else {
-                    offer
-                        .entries
-                        .first()
-                        .map(|e| e.relative_path.clone())
-                        .unwrap_or_else(|| "archivos".to_string())
-                };
-                let saved_path = first_saved.map(|(p, rel)| {
-                    if is_folder {
-                        resolve_saved_folder_root(&p, &rel)
-                    } else {
-                        p
-                    }
-                });
-                let scope = offer.scope.clone();
-                let from_nick = state
-                    .peers
-                    .read()
-                    .await
-                    .get(&peer_id)
-                    .map(|p| p.info.nickname.clone())
-                    .unwrap_or_else(|| peer_id.short_hex());
-                state.inbound_transfers.write().await.remove(&transfer_id);
-                state.transfer_controls.write().await.remove(&transfer_id);
-                state
-                    .emit(NetEvent::FileTransferCompleted {
-                        transfer_id,
-                        peer_id,
-                        from_nick,
-                        scope,
-                        summary_name: summary,
-                        file_count,
-                        is_folder,
-                        saved_path,
-                        outbound: false,
-                    })
-                    .await;
-                return Ok(());
-            }
-            _ => return Err(anyhow!("Frame inesperado en stream de transferencia")),
-        }
+        (None, ChatScope::Private) => broadcast_envelope(state, env).await,
     }
 }
 
@@ -1613,7 +1221,30 @@ async fn broadcast_envelope(state: &SharedState, env: WireEnvelope) {
     }
 }
 
-async fn send_to_peer(state: &SharedState, target: PeerId, env: WireEnvelope) {
+async fn broadcast_to_channel_members(state: &SharedState, channel: &str, env: WireEnvelope) {
+    if channel == "#Main" {
+        broadcast_envelope(state, env).await;
+        return;
+    }
+    let senders: Vec<mpsc::Sender<WireEnvelope>> = {
+        let peers = state.peers.read().await;
+        let peer_ch = state.peer_channels.read().await;
+        peers
+            .iter()
+            .filter(|(pid, _)| {
+                peer_ch
+                    .get(pid)
+                    .is_some_and(|set| set.contains(channel))
+            })
+            .map(|(_, s)| s.outbound_tx.clone())
+            .collect()
+    };
+    for tx in senders {
+        let _ = tx.send(env.clone()).await;
+    }
+}
+
+pub(super) async fn send_to_peer(state: &SharedState, target: PeerId, env: WireEnvelope) {
     let tx_opt = {
         let guard = state.peers.read().await;
         guard.get(&target).map(|p| p.outbound_tx.clone())
@@ -1623,10 +1254,20 @@ async fn send_to_peer(state: &SharedState, target: PeerId, env: WireEnvelope) {
     }
 }
 
-async fn try_connect_peer(state: Arc<SharedState>, endpoint: Endpoint, target: SocketAddr) {
+pub(super) async fn try_connect_peer(
+    state: Arc<SharedState>,
+    endpoint: Endpoint,
+    target: SocketAddr,
+    claimed_peer_id: Option<PeerId>,
+) {
     {
         let peers = state.peers.read().await;
         if peers.values().any(|p| p.info.remote_addr == target) {
+            return;
+        }
+        if let Some(pid) = claimed_peer_id
+            && peers.contains_key(&pid)
+        {
             return;
         }
     }
@@ -1644,9 +1285,46 @@ async fn try_connect_peer(state: Arc<SharedState>, endpoint: Endpoint, target: S
         connecting.remove(&target);
     }
 
-    if let Err(err) = res {
-        debug!(target = %target, error = %err, "Intento de conexión P2P no completado");
+    match res {
+        Ok(()) => {
+            state
+                .discovery_limiter
+                .write()
+                .await
+                .clear_backoff(target.ip(), claimed_peer_id);
+        }
+        Err(err) => {
+            state
+                .discovery_limiter
+                .write()
+                .await
+                .record_failure(target.ip(), claimed_peer_id, Instant::now());
+            debug!(target = %target, error = %err, "Intento de conexión P2P no completado");
+        }
     }
+}
+
+fn extract_peer_leaf_cert_blake3(conn: &Connection) -> Result<[u8; 32]> {
+    let any_id = conn
+        .peer_identity()
+        .ok_or_else(|| anyhow!("El par remoto no presentó certificado mTLS"))?;
+    let certs = any_id
+        .downcast_ref::<Vec<CertificateDer<'static>>>()
+        .ok_or_else(|| anyhow!("Tipo de certificado TLS inesperado"))?;
+    let leaf = certs
+        .first()
+        .ok_or_else(|| anyhow!("Cadena de certificados mTLS vacía"))?;
+    if leaf.is_empty() {
+        return Err(anyhow!("Certificado TLS hoja vacío"));
+    }
+    Ok(*blake3::hash(leaf.as_ref()).as_bytes())
+}
+
+fn export_handshake_binding(conn: &Connection) -> Result<[u8; 32]> {
+    let mut exporter = [0u8; 32];
+    conn.export_keying_material(&mut exporter, TLS_EXPORTER_LABEL, &[])
+        .map_err(|e| anyhow!("Error exportando keying material TLS 1.3: {e:?}"))?;
+    Ok(exporter)
 }
 
 async fn connect_and_handshake(
@@ -1657,76 +1335,124 @@ async fn connect_and_handshake(
     let connecting = endpoint
         .connect(target, "localhost")
         .with_context(|| format!("Error iniciando conexión QUIC a {target}"))?;
-    let conn = tokio::time::timeout(Duration::from_secs(5), connecting)
+    let conn = tokio::time::timeout(HANDSHAKE_TIMEOUT, connecting)
         .await
         .map_err(|_| anyhow!("Timeout conectando a {target}"))?
         .with_context(|| format!("Fallo handshake TLS/QUIC con {target}"))?;
 
-    let (mut send, mut recv) = conn
-        .open_bi()
-        .await
-        .context("No se pudo abrir stream de control QUIC")?;
+    let hs_result = tokio::time::timeout(HANDSHAKE_TIMEOUT, async {
+        let peer_cert_hash = extract_peer_leaf_cert_blake3(&conn)?;
+        let tls_exporter = export_handshake_binding(&conn)?;
 
-    let hello = WireEnvelope {
-        protocol_version: PROTOCOL_VERSION,
-        msg_id: state.next_id(),
-        timestamp_unix_ms: now_unix_ms(),
-        payload: WirePayload::HandshakeHello(state.build_hello().await),
-    };
-    write_frame(&mut send, &hello).await?;
+        let (mut send, mut recv) = conn
+            .open_bi()
+            .await
+            .context("No se pudo abrir stream de control QUIC")?;
 
-    let ack_env = read_frame(&mut recv).await?;
-    let WirePayload::HandshakeAck(ack) = ack_env.payload else {
-        return Err(anyhow!("Respuesta inesperada durante handshake"));
-    };
+        let hello = WireEnvelope {
+            protocol_version: PROTOCOL_VERSION,
+            msg_id: state.next_id(),
+            timestamp_unix_ms: now_unix_ms(),
+            payload: WirePayload::HandshakeHello(state.build_hello(&tls_exporter).await),
+        };
+        write_frame(&mut send, &hello).await?;
 
-    if !ack.accepted {
-        return Err(anyhow!(
-            "Conexión rechazada: {}",
-            ack.reject_reason.unwrap_or_default()
-        ));
-    }
+        let ack_env = read_frame(&mut recv).await?;
+        let WirePayload::HandshakeAck(ack) = ack_env.payload else {
+            return Err(anyhow!("Respuesta inesperada durante handshake"));
+        };
 
-    if ack.peer_id == state.identity.peer_id() {
-        conn.close(0u32.into(), b"self");
-        return Err(anyhow!("Ignorando conexión hacia nuestro propio PeerId"));
-    }
+        if !ack.accepted {
+            return Err(anyhow!(
+                "Conexión rechazada: {}",
+                ack.reject_reason.unwrap_or_default()
+            ));
+        }
 
-    if state.peers.read().await.contains_key(&ack.peer_id) {
-        conn.close(0u32.into(), b"already-connected");
-        return Ok(());
-    }
+        if ack.peer_id == state.identity.peer_id() {
+            return Err(anyhow!("Ignorando conexión hacia nuestro propio PeerId"));
+        }
 
-    verify_tls_binding(
-        ack.peer_id,
-        &ack.ed25519_pubkey,
-        &ack.tls_cert_blake3,
-        &ack.ed25519_signature,
-    )?;
+        if state.peers.read().await.contains_key(&ack.peer_id) {
+            return Err(anyhow!("Sesión ya existente"));
+        }
 
-    let trust = {
-        let priv_cfg = state.privacy_cfg.read().await;
-        evaluate_peer_trust(&priv_cfg, ack.peer_id, &ack.ed25519_pubkey)
-    };
-    if trust == TofuDecision::Blocked {
-        conn.close(1u32.into(), b"blocked");
-        return Err(anyhow!("Par bloqueado localmente"));
-    }
+        if ack.tls_cert_blake3 != peer_cert_hash {
+            return Err(anyhow!(
+                "Certificado TLS real del servidor no coincide con el declarado en HandshakeAck"
+            ));
+        }
 
-    let info = ConnectedPeerInfo {
-        peer_id: ack.peer_id,
-        ed25519_pubkey: ack.ed25519_pubkey,
-        nickname: ack.nickname,
-        remote_addr: conn.remote_address(),
-        status: ack.status,
-        status_message: ack.status_message,
-        trust,
+        verify_tls_binding(
+            ack.peer_id,
+            &ack.ed25519_pubkey,
+            HandshakeRole::Server,
+            &peer_cert_hash,
+            &tls_exporter,
+            &ack.ed25519_signature,
+        )?;
+
+        let trust = {
+            let priv_cfg = state.privacy_cfg.read().await;
+            evaluate_peer_trust(&priv_cfg, ack.peer_id, &ack.ed25519_pubkey)
+        };
+        if trust == TofuDecision::Blocked {
+            return Err(anyhow!("Par bloqueado localmente"));
+        }
+
+        let info = ConnectedPeerInfo {
+            peer_id: ack.peer_id,
+            ed25519_pubkey: ack.ed25519_pubkey,
+            nickname: ack.nickname,
+            remote_addr: conn.remote_address(),
+            status: ack.status,
+            status_message: ack.status_message,
+            trust,
+        };
+        Ok((send, recv, info))
+    })
+    .await;
+
+    let (send, recv, info) = match hs_result {
+        Ok(Ok(tuple)) => tuple,
+        Ok(Err(err)) => {
+            conn.close(1u32.into(), b"handshake-failed");
+            return Err(err);
+        }
+        Err(_) => {
+            conn.close(1u32.into(), b"handshake-timeout");
+            return Err(anyhow!("Timeout completando handshake saliente con {target}"));
+        }
     };
 
     run_peer_session(state, conn, send, recv, info).await
 }
 
-async fn handle_inbound_connection(state: Arc<SharedState>, conn: Connection) -> Result<()> {
+async fn handle_inbound_connection_with_timeout(
+    state: Arc<SharedState>,
+    conn: Connection,
+    timeout: Duration,
+) -> Result<(SendStream, RecvStream, ConnectedPeerInfo)> {
+    match tokio::time::timeout(timeout, handle_inbound_connection_inner(&state, &conn)).await {
+        Ok(Ok(res)) => Ok(res),
+        Ok(Err(err)) => {
+            conn.close(1u32.into(), b"handshake-rejected");
+            Err(err)
+        }
+        Err(_) => {
+            conn.close(1u32.into(), b"handshake-timeout");
+            Err(anyhow!("Timeout durante handshake entrante"))
+        }
+    }
+}
+
+async fn handle_inbound_connection_inner(
+    state: &Arc<SharedState>,
+    conn: &Connection,
+) -> Result<(SendStream, RecvStream, ConnectedPeerInfo)> {
+    let peer_cert_hash = extract_peer_leaf_cert_blake3(conn)?;
+    let tls_exporter = export_handshake_binding(conn)?;
+
     let (mut send, mut recv) = conn
         .accept_bi()
         .await
@@ -1739,7 +1465,7 @@ async fn handle_inbound_connection(state: Arc<SharedState>, conn: Connection) ->
 
     if hello.peer_id == state.identity.peer_id() {
         let ack = state
-            .build_ack(false, Some("Mismo PeerId local".to_string()))
+            .build_ack(false, Some("Mismo PeerId local".to_string()), &tls_exporter)
             .await;
         let _ = write_frame(
             &mut send,
@@ -1754,13 +1480,35 @@ async fn handle_inbound_connection(state: Arc<SharedState>, conn: Connection) ->
         return Err(anyhow!("Ignorando auto-conexión por PeerId"));
     }
 
+    if hello.tls_cert_blake3 != peer_cert_hash {
+        let err_msg = "Certificado TLS real del cliente no coincide con HandshakeHello";
+        let ack = state
+            .build_ack(false, Some(err_msg.to_string()), &tls_exporter)
+            .await;
+        let _ = write_frame(
+            &mut send,
+            &WireEnvelope {
+                protocol_version: PROTOCOL_VERSION,
+                msg_id: state.next_id(),
+                timestamp_unix_ms: now_unix_ms(),
+                payload: WirePayload::HandshakeAck(ack),
+            },
+        )
+        .await;
+        return Err(anyhow!(err_msg));
+    }
+
     if let Err(err) = verify_tls_binding(
         hello.peer_id,
         &hello.ed25519_pubkey,
-        &hello.tls_cert_blake3,
+        HandshakeRole::Client,
+        &peer_cert_hash,
+        &tls_exporter,
         &hello.ed25519_signature,
     ) {
-        let ack = state.build_ack(false, Some(err.to_string())).await;
+        let ack = state
+            .build_ack(false, Some(err.to_string()), &tls_exporter)
+            .await;
         let _ = write_frame(
             &mut send,
             &WireEnvelope {
@@ -1780,7 +1528,7 @@ async fn handle_inbound_connection(state: Arc<SharedState>, conn: Connection) ->
     };
     if trust == TofuDecision::Blocked {
         let ack = state
-            .build_ack(false, Some("Peer bloqueado".to_string()))
+            .build_ack(false, Some("Peer bloqueado".to_string()), &tls_exporter)
             .await;
         let _ = write_frame(
             &mut send,
@@ -1799,7 +1547,11 @@ async fn handle_inbound_connection(state: Arc<SharedState>, conn: Connection) ->
         let peers = state.peers.read().await;
         if peers.contains_key(&hello.peer_id) && state.identity.peer_id() < hello.peer_id {
             let ack = state
-                .build_ack(false, Some("Sesión duplicada (desempate)".to_string()))
+                .build_ack(
+                    false,
+                    Some("Sesión duplicada (desempate)".to_string()),
+                    &tls_exporter,
+                )
                 .await;
             let _ = write_frame(
                 &mut send,
@@ -1811,11 +1563,11 @@ async fn handle_inbound_connection(state: Arc<SharedState>, conn: Connection) ->
                 },
             )
             .await;
-            return Ok(());
+            return Err(anyhow!("Sesión duplicada (desempate)"));
         }
     }
 
-    let ack = state.build_ack(true, None).await;
+    let ack = state.build_ack(true, None, &tls_exporter).await;
     write_frame(
         &mut send,
         &WireEnvelope {
@@ -1840,7 +1592,7 @@ async fn handle_inbound_connection(state: Arc<SharedState>, conn: Connection) ->
         trust,
     };
 
-    run_peer_session(state, conn, send, recv, info).await
+    Ok((send, recv, info))
 }
 
 async fn run_peer_session(
@@ -1871,12 +1623,31 @@ async fn run_peer_session(
         }
     };
 
+    {
+        let mut pch = state.peer_channels.write().await;
+        pch.entry(peer_id)
+            .or_default()
+            .insert("#Main".to_string());
+    }
+
     if replaced_existing {
         debug!(peer = %peer_id.short_hex(), nick = %info.nickname, addr = %info.remote_addr, "Sesión P2P reemplazada");
         state.emit(NetEvent::PeerUpdated(info)).await;
     } else {
         info!(peer = %peer_id.short_hex(), nick = %info.nickname, addr = %info.remote_addr, "Par P2P conectado");
         state.emit(NetEvent::PeerConnected(info)).await;
+    }
+
+    // Sincronizar canales actuales del nodo local al iniciar sesión
+    {
+        let channels: Vec<String> = state.channel_keys.read().await.keys().cloned().collect();
+        let sync_env = WireEnvelope {
+            protocol_version: PROTOCOL_VERSION,
+            msg_id: state.next_id(),
+            timestamp_unix_ms: now_unix_ms(),
+            payload: WirePayload::ChannelMembershipSync { channels },
+        };
+        let _ = out_tx.try_send(sync_env);
     }
 
     if let Some(avatar_data) = state.avatar_bytes.read().await.clone()
@@ -1911,12 +1682,31 @@ async fn run_peer_session(
     let mut hb_tick = interval(Duration::from_secs(heartbeat_secs));
     hb_tick.tick().await;
     let mut last_rx = Instant::now();
+    let mut decrypt_limiter = DecryptRateLimiter::new();
 
     let disconnect_reason: String = loop {
         tokio::select! {
             frame_res = read_frame(&mut recv) => {
                 match frame_res {
                     Ok(env) => {
+                        let now_ms = now_unix_ms();
+                        let fresh = {
+                            let mut windows = state.replay_windows.write().await;
+                            windows
+                                .entry(peer_id)
+                                .or_default()
+                                .check_and_insert(env.msg_id, env.timestamp_unix_ms, now_ms)
+                        };
+                        if !fresh {
+                            warn!(
+                                peer = %peer_id.short_hex(),
+                                msg_id = env.msg_id,
+                                ts = env.timestamp_unix_ms,
+                                "Frame descartado por ventana anti-replay o timestamp fuera de rango"
+                            );
+                            continue;
+                        }
+
                         last_rx = Instant::now();
                         let from_nick = {
                             let peers = state.peers.read().await;
@@ -1936,6 +1726,29 @@ async fn run_peer_session(
                                 let _ = out_tx.try_send(ack);
                             }
                             WirePayload::HeartbeatAck { .. } => {}
+                            WirePayload::ChannelMembershipSync { channels } => {
+                                let mut set: HashSet<String> = channels
+                                    .into_iter()
+                                    .filter(|c| !c.is_empty() && c.len() <= 64)
+                                    .take(64)
+                                    .collect();
+                                set.insert("#Main".to_string());
+                                state.peer_channels.write().await.insert(peer_id, set);
+                            }
+                            WirePayload::ChannelMembershipUpdate { channel, joined } => {
+                                if !channel.is_empty() && channel.len() <= 64 {
+                                    let mut pch = state.peer_channels.write().await;
+                                    let set = pch.entry(peer_id).or_default();
+                                    set.insert("#Main".to_string());
+                                    if joined {
+                                        if set.len() < 64 {
+                                            set.insert(channel);
+                                        }
+                                    } else if channel != "#Main" {
+                                        set.remove(&channel);
+                                    }
+                                }
+                            }
                             WirePayload::PresenceUpdate { nickname, status, status_message } => {
                                 let updated = {
                                     let mut peers = state.peers.write().await;
@@ -1957,12 +1770,12 @@ async fn run_peer_session(
                                 body,
                                 reply_to_msg_id,
                             } => {
-                                let key_opt = state.channel_keys.read().await.get(&channel).cloned();
-                                let Some(channel_pass) = key_opt else {
+                                let key_entry = state.channel_keys.read().await.get(&channel).cloned();
+                                let Some(local_key) = key_entry else {
                                     continue;
                                 };
-                                match (body, channel_pass) {
-                                    (ChannelBody::PlainText(text), _) => {
+                                match (body, local_key) {
+                                    (ChannelBody::PlainText(text), None) => {
                                         state
                                             .emit(NetEvent::ChannelMessage {
                                                 msg_id: env.msg_id,
@@ -1975,8 +1788,37 @@ async fn run_peer_session(
                                             })
                                             .await;
                                     }
-                                    (enc @ ChannelBody::Encrypted { .. }, Some(pass)) => {
-                                        if let Ok(text) = decrypt_channel_message(&pass, &enc) {
+                                    (ChannelBody::PlainText(_), Some(_)) => {
+                                        warn!(
+                                            peer = %peer_id.short_hex(),
+                                            channel = %channel,
+                                            "Mensaje en texto plano rechazado en canal protegido con contraseña"
+                                        );
+                                        state
+                                            .emit(NetEvent::ChannelSecurityWarning {
+                                                channel: channel.clone(),
+                                                message: format!(
+                                                    "Se rechazó un mensaje sin cifrar de {from_nick} en el canal protegido {channel}."
+                                                ),
+                                            })
+                                            .await;
+                                    }
+                                    (enc @ ChannelBody::Encrypted { .. }, Some(key)) => {
+                                        if !decrypt_limiter.allow_now(Instant::now()) {
+                                            warn!(
+                                                peer = %peer_id.short_hex(),
+                                                channel = %channel,
+                                                "Rate limit de descifrado de canal excedido"
+                                            );
+                                            continue;
+                                        }
+                                        if let Ok(text) = decrypt_channel_message_with_key(
+                                            &key,
+                                            &channel,
+                                            &peer_id,
+                                            env.msg_id,
+                                            &enc,
+                                        ) {
                                             state
                                                 .emit(NetEvent::ChannelMessage {
                                                     msg_id: env.msg_id,
@@ -1991,15 +1833,17 @@ async fn run_peer_session(
                                         }
                                     }
                                     (ChannelBody::Encrypted { .. }, None) => {
+                                        warn!(
+                                            peer = %peer_id.short_hex(),
+                                            channel = %channel,
+                                            "Mensaje cifrado recibido en canal abierto local sin contraseña"
+                                        );
                                         state
-                                            .emit(NetEvent::ChannelMessage {
-                                                msg_id: env.msg_id,
-                                                from_peer: peer_id,
-                                                from_nick,
-                                                channel,
-                                                text: "[Mensaje cifrado: únete con contraseña mediante /join]".to_string(),
-                                                reply_to_msg_id,
-                                                timestamp_unix_ms: env.timestamp_unix_ms,
+                                            .emit(NetEvent::ChannelSecurityWarning {
+                                                channel: channel.clone(),
+                                                message: format!(
+                                                    "{from_nick} envió un mensaje cifrado en {channel} sin clave configurada localmente. Únete con `/join {channel} <contraseña>`."
+                                                ),
                                             })
                                             .await;
                                     }
@@ -2031,27 +1875,40 @@ async fn run_peer_session(
                                     .await;
                             }
                             WirePayload::ChannelTopic { channel, topic } => {
-                                state.emit(NetEvent::ChannelTopicChanged {
-                                    channel,
-                                    topic,
-                                    by_nick: from_nick,
-                                }).await;
+                                if channel == "#Main"
+                                    || state.channel_keys.read().await.contains_key(&channel)
+                                {
+                                    state.emit(NetEvent::ChannelTopicChanged {
+                                        channel,
+                                        topic,
+                                        by_nick: from_nick,
+                                    }).await;
+                                }
                             }
-                            WirePayload::Nudge { .. } => {
-                                let allow = {
-                                    let mut map = state.last_nudge_from.write().await;
-                                    let now = Instant::now();
-                                    let ok = map
-                                        .get(&peer_id)
-                                        .map(|prev| now.duration_since(*prev).as_secs() >= NUDGE_COOLDOWN_SECS)
-                                        .unwrap_or(true);
-                                    if ok {
-                                        map.insert(peer_id, now);
+                            WirePayload::Nudge { scope } => {
+                                let allowed_scope = match &scope {
+                                    ChatScope::Channel(ch) | ChatScope::Group(ch) => {
+                                        ch == "#Main"
+                                            || state.channel_keys.read().await.contains_key(ch)
                                     }
-                                    ok
+                                    ChatScope::Private => true,
                                 };
-                                if allow {
-                                    state.emit(NetEvent::NudgeReceived { from_nick }).await;
+                                if allowed_scope {
+                                    let allow = {
+                                        let mut map = state.last_nudge_from.write().await;
+                                        let now = Instant::now();
+                                        let ok = map
+                                            .get(&peer_id)
+                                            .map(|prev| now.duration_since(*prev).as_secs() >= NUDGE_COOLDOWN_SECS)
+                                            .unwrap_or(true);
+                                        if ok {
+                                            map.insert(peer_id, now);
+                                        }
+                                        ok
+                                    };
+                                    if allow {
+                                        state.emit(NetEvent::NudgeReceived { from_nick }).await;
+                                    }
                                 }
                             }
                             WirePayload::MassMessage { text, urgent_popup } => {
@@ -2061,11 +1918,20 @@ async fn run_peer_session(
                                     urgent_popup,
                                 }).await;
                             }
-                            WirePayload::TypingIndicator { is_typing, .. } => {
-                                state.emit(NetEvent::TypingReceived {
-                                    from_nick,
-                                    is_typing,
-                                }).await;
+                            WirePayload::TypingIndicator { scope, is_typing } => {
+                                let allowed = match &scope {
+                                    ChatScope::Channel(ch) | ChatScope::Group(ch) => {
+                                        ch == "#Main"
+                                            || state.channel_keys.read().await.contains_key(ch)
+                                    }
+                                    ChatScope::Private => true,
+                                };
+                                if allowed {
+                                    state.emit(NetEvent::TypingReceived {
+                                        from_nick,
+                                        is_typing,
+                                    }).await;
+                                }
                             }
                             WirePayload::FileOffer(offer) => {
                                 let transfer_id = offer.transfer_id;
@@ -2163,11 +2029,11 @@ async fn run_peer_session(
                                 new_text,
                             } => {
                                 let allowed = match &scope {
-                                    ChatScope::Channel(ch) => {
+                                    ChatScope::Channel(ch) | ChatScope::Group(ch) => {
                                         ch == "#Main"
                                             || state.channel_keys.read().await.contains_key(ch)
                                     }
-                                    ChatScope::Private | ChatScope::Group(_) => true,
+                                    ChatScope::Private => true,
                                 };
                                 if allowed {
                                     state
@@ -2185,11 +2051,11 @@ async fn run_peer_session(
                                 target_msg_id,
                             } => {
                                 let allowed = match &scope {
-                                    ChatScope::Channel(ch) => {
+                                    ChatScope::Channel(ch) | ChatScope::Group(ch) => {
                                         ch == "#Main"
                                             || state.channel_keys.read().await.contains_key(ch)
                                     }
-                                    ChatScope::Private | ChatScope::Group(_) => true,
+                                    ChatScope::Private => true,
                                 };
                                 if allowed {
                                     state
@@ -2211,21 +2077,23 @@ async fn run_peer_session(
                             }
                             WirePayload::ReactionToggle {
                                 scope,
+                                target_sender_peer_id,
                                 target_msg_id,
                                 emoji,
                             } => {
                                 let allowed = match &scope {
-                                    ChatScope::Channel(ch) => {
+                                    ChatScope::Channel(ch) | ChatScope::Group(ch) => {
                                         ch == "#Main"
                                             || state.channel_keys.read().await.contains_key(ch)
                                     }
-                                    ChatScope::Private | ChatScope::Group(_) => true,
+                                    ChatScope::Private => true,
                                 };
                                 if allowed && !emoji.trim().is_empty() {
                                     state
                                         .emit(NetEvent::ReactionToggled {
                                             from_peer: peer_id,
                                             scope,
+                                            target_sender_peer_id,
                                             target_msg_id,
                                             emoji,
                                         })
@@ -2234,21 +2102,23 @@ async fn run_peer_session(
                             }
                             WirePayload::PinMessage {
                                 scope,
+                                target_sender_peer_id,
                                 target_msg_id,
                                 pinned,
                             } => {
                                 let allowed = match &scope {
-                                    ChatScope::Channel(ch) => {
+                                    ChatScope::Channel(ch) | ChatScope::Group(ch) => {
                                         ch == "#Main"
                                             || state.channel_keys.read().await.contains_key(ch)
                                     }
-                                    ChatScope::Private | ChatScope::Group(_) => true,
+                                    ChatScope::Private => true,
                                 };
                                 if allowed {
                                     state
                                         .emit(NetEvent::MessagePinned {
                                             from_peer: peer_id,
                                             scope,
+                                            target_sender_peer_id,
                                             target_msg_id,
                                             pinned,
                                         })
@@ -2263,11 +2133,11 @@ async fn run_peer_session(
                                 allow_multiple,
                             } => {
                                 let allowed = match &scope {
-                                    ChatScope::Channel(ch) => {
+                                    ChatScope::Channel(ch) | ChatScope::Group(ch) => {
                                         ch == "#Main"
                                             || state.channel_keys.read().await.contains_key(ch)
                                     }
-                                    ChatScope::Private | ChatScope::Group(_) => true,
+                                    ChatScope::Private => true,
                                 };
                                 if allowed && !options.is_empty() {
                                     state
@@ -2290,11 +2160,11 @@ async fn run_peer_session(
                                 option_index,
                             } => {
                                 let allowed = match &scope {
-                                    ChatScope::Channel(ch) => {
+                                    ChatScope::Channel(ch) | ChatScope::Group(ch) => {
                                         ch == "#Main"
                                             || state.channel_keys.read().await.contains_key(ch)
                                     }
-                                    ChatScope::Private | ChatScope::Group(_) => true,
+                                    ChatScope::Private => true,
                                 };
                                 if allowed {
                                     state
@@ -2420,6 +2290,7 @@ async fn run_peer_session(
             && current.connection.stable_id() == conn.stable_id()
         {
             peers.remove(&peer_id);
+            state.peer_channels.write().await.remove(&peer_id);
             true
         } else {
             false
@@ -2438,14 +2309,14 @@ async fn run_peer_session(
     Ok(())
 }
 
-async fn write_frame(send: &mut SendStream, env: &WireEnvelope) -> Result<()> {
+pub(super) async fn write_frame(send: &mut SendStream, env: &WireEnvelope) -> Result<()> {
     let framed = encode_envelope(env)?;
     send.write_all(&framed)
         .await
         .context("Error escribiendo bytes en stream QUIC")
 }
 
-async fn read_frame(recv: &mut RecvStream) -> Result<WireEnvelope> {
+pub(super) async fn read_frame(recv: &mut RecvStream) -> Result<WireEnvelope> {
     let mut len_buf = [0u8; 4];
     recv.read_exact(&mut len_buf)
         .await
@@ -2461,276 +2332,60 @@ async fn read_frame(recv: &mut RecvStream) -> Result<WireEnvelope> {
     Ok(decode_envelope_body(&payload)?)
 }
 
-async fn run_udp_discovery(
-    state: Arc<SharedState>,
-    endpoint: Endpoint,
-    mut manual_trigger: mpsc::Receiver<()>,
-) -> Result<()> {
-    if !state.network_cfg.enable_multicast && !state.network_cfg.enable_broadcast_fallback {
-        return Ok(());
-    }
-
-    let iface_ip = resolve_preferred_ipv4(state.network_cfg.preferred_interface.as_deref());
-    let mcast_ip: Ipv4Addr = state
-        .network_cfg
-        .multicast_group
-        .parse()
-        .unwrap_or(Ipv4Addr::new(239, 255, 77, 88));
-    let disc_port = state.network_cfg.discovery_port;
-
-    let socket = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))
-        .context("No se pudo crear socket UDP de descubrimiento")?;
-    socket
-        .set_reuse_address(true)
-        .context("Error configurando SO_REUSEADDR")?;
-
-    let bind_addr = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, disc_port));
-    socket
-        .bind(&SockAddr::from(bind_addr))
-        .with_context(|| format!("Error en bind UDP descubrimiento en {bind_addr}"))?;
-
-    if state.network_cfg.enable_multicast {
-        if let Err(err) = socket.join_multicast_v4(&mcast_ip, &iface_ip) {
-            warn!(error = %err, iface = %iface_ip, "Fallback multicast a UNSPECIFIED");
-            let _ = socket.join_multicast_v4(&mcast_ip, &Ipv4Addr::UNSPECIFIED);
-        }
-        let _ = socket.set_multicast_loop_v4(true);
-        if iface_ip != Ipv4Addr::UNSPECIFIED {
-            let _ = socket.set_multicast_if_v4(&iface_ip);
-        }
-    }
-    if state.network_cfg.enable_broadcast_fallback {
-        let _ = socket.set_broadcast(true);
-    }
-
-    socket.set_nonblocking(true)?;
-    let std_sock: std::net::UdpSocket = socket.into();
-    let udp = UdpSocket::from_std(std_sock)?;
-
-    let mcast_target = SocketAddr::V4(SocketAddrV4::new(mcast_ip, disc_port));
-    let bcast_target = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::BROADCAST, disc_port));
-
-    let mut tick = interval(Duration::from_secs(DISCOVERY_INTERVAL_SECS));
-    let mut recv_buf = [0u8; 2048];
-    let mut nonce: u64 = 1;
-
-    loop {
-        tokio::select! {
-            _ = tick.tick() => {
-                nonce = nonce.wrapping_add(1);
-                send_beacon(&state, &udp, mcast_target, bcast_target, nonce).await;
-            }
-            Some(()) = manual_trigger.recv() => {
-                nonce = nonce.wrapping_add(1);
-                send_beacon(&state, &udp, mcast_target, bcast_target, nonce).await;
-            }
-            Ok((len, src_addr)) = udp.recv_from(&mut recv_buf) => {
-                if let Ok(beacon) = postcard::from_bytes::<DiscoveryBeacon>(&recv_buf[..len])
-                    && beacon.protocol_version == PROTOCOL_VERSION
-                    && beacon.peer_id != state.identity.peer_id()
-                {
-                    {
-                        let peers = state.peers.read().await;
-                        if peers.contains_key(&beacon.peer_id) {
-                            continue;
-                        }
-                    }
-                    let mut target = src_addr;
-                    target.set_port(beacon.quic_port);
-                    let st = state.clone();
-                    let ep = endpoint.clone();
-                    tokio::spawn(async move {
-                        try_connect_peer(st, ep, target).await;
-                    });
-                }
-            }
-        }
-    }
-}
-
-async fn send_beacon(
-    state: &SharedState,
-    udp: &UdpSocket,
-    mcast_target: SocketAddr,
-    bcast_target: SocketAddr,
-    nonce: u64,
-) {
-    let beacon = DiscoveryBeacon {
-        protocol_version: PROTOCOL_VERSION,
-        peer_id: state.identity.peer_id(),
-        ed25519_pubkey: state.identity.public_key_bytes(),
-        nickname: state.nickname.read().await.clone(),
-        quic_port: state.network_cfg.quic_port,
-        status: *state.status.read().await,
-        nonce,
-    };
-
-    let Ok(bytes) = postcard::to_allocvec(&beacon) else {
-        return;
-    };
-
-    if state.network_cfg.enable_multicast {
-        let _ = udp.send_to(&bytes, mcast_target).await;
-    }
-    if state.network_cfg.enable_broadcast_fallback {
-        let _ = udp.send_to(&bytes, bcast_target).await;
-    }
-}
-
-fn start_mdns_discovery(state: Arc<SharedState>, endpoint: Endpoint) -> Option<ServiceDaemon> {
-    if !state.network_cfg.enable_mdns {
-        return None;
-    }
-
-    let daemon = match ServiceDaemon::new() {
-        Ok(d) => d,
-        Err(err) => {
-            warn!(error = %err, "No se pudo iniciar demonio mDNS");
-            return None;
-        }
-    };
-
-    let peer_hex = state.identity.peer_id().to_string();
-    let short = state.identity.peer_id().short_hex();
-    let instance_name = format!("laneco-{short}");
-    let host_name = format!("{short}.local.");
-    let pref_ip = resolve_preferred_ipv4(state.network_cfg.preferred_interface.as_deref());
-    let ip_str = if pref_ip == Ipv4Addr::UNSPECIFIED {
-        String::new()
-    } else {
-        pref_ip.to_string()
-    };
-
-    let proto_str = PROTOCOL_VERSION.to_string();
-    let props = [
-        ("peer_id", peer_hex.as_str()),
-        ("proto", proto_str.as_str()),
-    ];
-
-    if let Ok(mut svc) = ServiceInfo::new(
-        MDNS_SERVICE_TYPE,
-        &instance_name,
-        &host_name,
-        &ip_str,
-        state.network_cfg.quic_port,
-        &props[..],
-    ) {
-        if ip_str.is_empty() {
-            svc = svc.enable_addr_auto();
-        }
-        if let Err(err) = daemon.register(svc) {
-            warn!(error = %err, "Error registrando servicio mDNS");
-        }
-    }
-
-    if let Ok(receiver) = daemon.browse(MDNS_SERVICE_TYPE) {
-        let rt_handle = tokio::runtime::Handle::current();
-        let local_peer_hex = peer_hex;
-        let st_for_mdns = state.clone();
-        let _ = std::thread::Builder::new()
-            .name("laneco-mdns".to_string())
-            .spawn(move || {
-                while let Ok(event) = receiver.recv() {
-                    if let ServiceEvent::ServiceResolved(resolved) = event {
-                        if resolved.get_property_val_str("peer_id") == Some(local_peer_hex.as_str())
-                        {
-                            continue;
-                        }
-                        if let Some(peer_hex_str) = resolved.get_property_val_str("peer_id")
-                            && let Some(p_id) = PeerId::from_hex(peer_hex_str)
-                        {
-                            let already = rt_handle.block_on(async {
-                                st_for_mdns.peers.read().await.contains_key(&p_id)
-                            });
-                            if already {
-                                continue;
-                            }
-                        }
-                        let port = resolved.get_port();
-                        for ipv4 in resolved.get_addresses_v4() {
-                            let target = SocketAddr::V4(SocketAddrV4::new(ipv4, port));
-                            let st = st_for_mdns.clone();
-                            let ep = endpoint.clone();
-                            rt_handle.spawn(async move {
-                                try_connect_peer(st, ep, target).await;
-                            });
-                        }
-                    }
-                }
-            });
-    }
-
-    Some(daemon)
-}
-
-fn now_unix_ms() -> u64 {
+pub(super) fn now_unix_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
 }
 
-fn offer_is_folder(entries: &[FileOfferEntry]) -> bool {
-    entries
-        .iter()
-        .any(|e| e.relative_path.contains('/') || e.relative_path.contains('\\'))
-}
-
-fn folder_name_from_rel(rel: &str) -> Option<String> {
-    rel.split(['/', '\\'])
-        .next()
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string)
-}
-
-fn resolve_saved_folder_root(saved_file: &Path, rel_path: &str) -> PathBuf {
-    let segs = rel_path
-        .split(['/', '\\'])
-        .filter(|s| !s.is_empty())
-        .count();
-    let mut cur = saved_file.to_path_buf();
-    if segs > 1 {
-        for _ in 0..(segs - 1) {
-            if let Some(p) = cur.parent() {
-                cur = p.to_path_buf();
-            }
-        }
-    } else if let Some(p) = cur.parent() {
-        cur = p.to_path_buf();
-    }
-    cur
-}
-
-pub fn is_image_file_ext(name: &str) -> bool {
-    let ext = std::path::Path::new(name)
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|e| e.to_ascii_lowercase());
-    matches!(
-        ext.as_deref(),
-        Some("png" | "jpg" | "jpeg" | "gif" | "bmp" | "webp")
-    )
-}
-
-pub fn is_audio_file_ext(name: &str) -> bool {
-    let ext = std::path::Path::new(name)
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|e| e.to_ascii_lowercase());
-    matches!(
-        ext.as_deref(),
-        Some("wav" | "ogg" | "mp3" | "m4a" | "flac" | "opus" | "aac")
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::core::config::TransferAcceptPolicy;
+    use crate::core::protocol::HandshakeHello;
+
+    fn test_net_cfg() -> NetworkConfig {
+        NetworkConfig {
+            quic_port: 0,
+            enable_mdns: false,
+            enable_multicast: false,
+            enable_broadcast_fallback: false,
+            ..NetworkConfig::default()
+        }
+    }
+
+    async fn wait_listening(rx: &mut mpsc::Receiver<NetEvent>) -> SocketAddr {
+        loop {
+            match tokio::time::timeout(Duration::from_secs(3), rx.recv())
+                .await
+                .expect("timeout escuchando")
+            {
+                Some(NetEvent::Listening { bind_addr }) => {
+                    return SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, bind_addr.port()));
+                }
+                Some(_) => continue,
+                None => panic!("canal cerrado antes de Listening"),
+            }
+        }
+    }
+
+    async fn wait_peer_connected(rx: &mut mpsc::Receiver<NetEvent>, expected: PeerId) {
+        for _ in 0..16 {
+            if let Ok(Some(ev)) = tokio::time::timeout(Duration::from_secs(3), rx.recv()).await
+                && let NetEvent::PeerConnected(info) = ev
+                && info.peer_id == expected
+            {
+                return;
+            }
+        }
+        panic!("timeout esperando PeerConnected");
+    }
 
     #[tokio::test]
     async fn two_local_nodes_transfer_file_with_blake3_verification() {
-        let temp_base = std::env::temp_dir().join(format!("laneco_p2p_ft_{}", std::process::id()));
+        let temp_base =
+            std::env::temp_dir().join(format!("laneco_p2p_ft_{}", std::process::id()));
         let src_dir = temp_base.join("src");
         let dl_dir = temp_base.join("dl");
         let _ = std::fs::remove_dir_all(&temp_base);
@@ -2745,13 +2400,6 @@ mod tests {
         let id2 = NodeIdentity::generate_ephemeral();
         let peer_id_1 = id1.peer_id();
 
-        let net_cfg = NetworkConfig {
-            quic_port: 0,
-            enable_mdns: false,
-            enable_multicast: false,
-            enable_broadcast_fallback: false,
-            ..NetworkConfig::default()
-        };
         let t_cfg = TransfersConfig {
             accept_policy: TransferAcceptPolicy::AutoAcceptBelowLimit,
             auto_accept_max_mb: 5,
@@ -2762,42 +2410,26 @@ mod tests {
         let (h1, mut rx1) = P2pEngine::start(
             id1,
             "Receptor".to_string(),
-            net_cfg.clone(),
+            test_net_cfg(),
             PrivacyConfig::default(),
             t_cfg.clone(),
             dl_dir.clone(),
             vec![],
         )
         .expect("Nodo 1");
-
-        let addr1 = loop {
-            if let Some(NetEvent::Listening { bind_addr }) =
-                tokio::time::timeout(Duration::from_secs(3), rx1.recv())
-                    .await
-                    .expect("timeout")
-            {
-                break SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, bind_addr.port()));
-            }
-        };
+        let addr1 = wait_listening(&mut rx1).await;
 
         let (h2, mut rx2) = P2pEngine::start(
             id2,
             "Emisor".to_string(),
-            net_cfg,
+            test_net_cfg(),
             PrivacyConfig::default(),
             t_cfg,
             src_dir,
             vec![addr1],
         )
         .expect("Nodo 2");
-
-        for _ in 0..10 {
-            if let Ok(Some(NetEvent::PeerConnected(_))) =
-                tokio::time::timeout(Duration::from_secs(3), rx2.recv()).await
-            {
-                break;
-            }
-        }
+        wait_peer_connected(&mut rx2, peer_id_1).await;
 
         h2.send_command(NetCommand::OfferFiles {
             target_peer: peer_id_1,
@@ -2828,5 +2460,424 @@ mod tests {
         let _ = h1.send_command(NetCommand::Shutdown).await;
         let _ = h2.send_command(NetCommand::Shutdown).await;
         let _ = std::fs::remove_dir_all(&temp_base);
+    }
+
+    #[tokio::test]
+    async fn impersonation_by_replaying_captured_hello_is_rejected() {
+        let victim = NodeIdentity::generate_ephemeral();
+        let defender = NodeIdentity::generate_ephemeral();
+        let attacker = NodeIdentity::generate_ephemeral();
+        let tmp = std::env::temp_dir().join(format!("laneco_replay_hs_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp);
+
+        let (h_def, mut rx_def) = P2pEngine::start(
+            defender,
+            "Defensor".to_string(),
+            test_net_cfg(),
+            PrivacyConfig::default(),
+            TransfersConfig::default(),
+            tmp.clone(),
+            vec![],
+        )
+        .expect("defensor");
+        let def_addr = wait_listening(&mut rx_def).await;
+
+        // El atacante captura un HandshakeHello firmado por la víctima con otra sesión TLS/cert
+        let (_v_srv, _v_cli, victim_cert_hash) = build_quic_configs(&victim, 5, 18).unwrap();
+        let captured_exporter = [0x42u8; 32];
+        let captured_hello = HandshakeHello {
+            peer_id: victim.peer_id(),
+            ed25519_pubkey: victim.public_key_bytes(),
+            tls_cert_blake3: victim_cert_hash,
+            ed25519_signature: victim.sign_tls_binding(
+                HandshakeRole::Client,
+                &victim_cert_hash,
+                &captured_exporter,
+            ),
+            nickname: "Victima".to_string(),
+            status: PresenceStatus::Available,
+            status_message: String::new(),
+            listening_quic_port: 49999,
+            capabilities: CAP_ALL,
+        };
+
+        // El atacante establece su propia conexión QUIC mTLS y reenvía el HandshakeHello capturado
+        let (_a_srv, a_cli, _) = build_quic_configs(&attacker, 5, 18).unwrap();
+        let mut att_ep = Endpoint::client(SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)))
+            .expect("client ep");
+        att_ep.set_default_client_config(a_cli);
+        let conn = att_ep
+            .connect(def_addr, "localhost")
+            .unwrap()
+            .await
+            .expect("conexión TLS atacante");
+        let (mut send, mut recv) = conn.open_bi().await.expect("bi stream");
+        let env = WireEnvelope {
+            protocol_version: PROTOCOL_VERSION,
+            msg_id: 777,
+            timestamp_unix_ms: now_unix_ms(),
+            payload: WirePayload::HandshakeHello(captured_hello),
+        };
+        write_frame(&mut send, &env).await.expect("enviar replay");
+
+        let reply = read_frame(&mut recv).await;
+        if let Ok(WireEnvelope {
+            payload: WirePayload::HandshakeAck(ack),
+            ..
+        }) = reply
+        {
+            assert!(!ack.accepted, "El servidor debe rechazar el HandshakeHello repetido");
+        }
+
+        // Asegurar que el defensor no emitió PeerConnected
+        let got_connected = tokio::time::timeout(Duration::from_millis(250), async {
+            while let Some(ev) = rx_def.recv().await {
+                if matches!(ev, NetEvent::PeerConnected(_)) {
+                    return true;
+                }
+            }
+            false
+        })
+        .await
+        .unwrap_or(false);
+        assert!(!got_connected, "No debe aceptarse suplantación por replay de HandshakeHello");
+
+        let _ = h_def.send_command(NetCommand::Shutdown).await;
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn channel_membership_scoping_and_downgrade_rejection() {
+        let id_a = NodeIdentity::generate_ephemeral();
+        let id_b = NodeIdentity::generate_ephemeral();
+        let pid_a = id_a.peer_id();
+        let pid_b = id_b.peer_id();
+        let tmp = std::env::temp_dir().join(format!("laneco_ch_sec_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp);
+
+        let (ha, mut rxa) = P2pEngine::start(
+            id_a,
+            "Alice".to_string(),
+            test_net_cfg(),
+            PrivacyConfig::default(),
+            TransfersConfig::default(),
+            tmp.clone(),
+            vec![],
+        )
+        .unwrap();
+        let addr_a = wait_listening(&mut rxa).await;
+
+        let (hb, mut rxb) = P2pEngine::start(
+            id_b,
+            "Bob".to_string(),
+            test_net_cfg(),
+            PrivacyConfig::default(),
+            TransfersConfig::default(),
+            tmp.clone(),
+            vec![addr_a],
+        )
+        .unwrap();
+        wait_peer_connected(&mut rxa, pid_b).await;
+        wait_peer_connected(&mut rxb, pid_a).await;
+
+        // Alice se une a #Secreto, Bob todavía NO es miembro
+        ha.send_command(NetCommand::JoinChannel {
+            channel: "#Secreto".to_string(),
+            password: Some("clave_fuerte".to_string()),
+        })
+        .await
+        .unwrap();
+        tokio::time::sleep(Duration::from_millis(120)).await;
+
+        ha.send_command(NetCommand::SendChannelMessage {
+            channel: "#Secreto".to_string(),
+            text: "Mensaje solo para miembros".to_string(),
+            reply_to_msg_id: None,
+            client_msg_id: None,
+        })
+        .await
+        .unwrap();
+
+        // Bob no debe recibir ningún ChannelMessage mientras no pertenezca a #Secreto
+        let leaked = tokio::time::timeout(Duration::from_millis(250), async {
+            while let Some(ev) = rxb.recv().await {
+                if let NetEvent::ChannelMessage { channel, .. } = ev
+                    && channel == "#Secreto"
+                {
+                    return true;
+                }
+            }
+            false
+        })
+        .await
+        .unwrap_or(false);
+        assert!(!leaked, "Un par no miembro no debe recibir mensajes de #Secreto");
+
+        // Bob se une ahora al canal con contraseña -> ambos se ven y reciben mensaje cifrado
+        hb.send_command(NetCommand::JoinChannel {
+            channel: "#Secreto".to_string(),
+            password: Some("clave_fuerte".to_string()),
+        })
+        .await
+        .unwrap();
+
+        let mut got_enc = false;
+        for _ in 0..10 {
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            ha.send_command(NetCommand::SendChannelMessage {
+                channel: "#Secreto".to_string(),
+                text: "Hola Bob cifrado".to_string(),
+                reply_to_msg_id: None,
+                client_msg_id: None,
+            })
+            .await
+            .unwrap();
+
+            if tokio::time::timeout(Duration::from_millis(250), async {
+                while let Some(ev) = rxb.recv().await {
+                    if let NetEvent::ChannelMessage { channel, text, .. } = ev
+                        && channel == "#Secreto"
+                        && text == "Hola Bob cifrado"
+                    {
+                        return true;
+                    }
+                }
+                false
+            })
+            .await
+            .unwrap_or(false)
+            {
+                got_enc = true;
+                break;
+            }
+        }
+        assert!(
+            got_enc,
+            "El miembro legítimo con contraseña debe descifrar el mensaje"
+        );
+
+        // Prueba de rechazo de downgrade a texto plano: conectamos un peer C que se anuncia miembro de #Secreto
+        // y envía ChannelBody::PlainText("downgrade") a Alice
+        let id_c = NodeIdentity::generate_ephemeral();
+        let (_c_srv, c_cli, c_cert) = build_quic_configs(&id_c, 5, 18).unwrap();
+        let mut ep_c =
+            Endpoint::client(SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0))).unwrap();
+        ep_c.set_default_client_config(c_cli);
+        let conn_c = ep_c.connect(addr_a, "localhost").unwrap().await.unwrap();
+        let exporter_c = export_handshake_binding(&conn_c).unwrap();
+        let (mut sc, mut rc) = conn_c.open_bi().await.unwrap();
+        let hello_c = WireEnvelope {
+            protocol_version: PROTOCOL_VERSION,
+            msg_id: 9001,
+            timestamp_unix_ms: now_unix_ms(),
+            payload: WirePayload::HandshakeHello(HandshakeHello {
+                peer_id: id_c.peer_id(),
+                ed25519_pubkey: id_c.public_key_bytes(),
+                tls_cert_blake3: c_cert,
+                ed25519_signature: id_c.sign_tls_binding(
+                    HandshakeRole::Client,
+                    &c_cert,
+                    &exporter_c,
+                ),
+                nickname: "Mallory".to_string(),
+                status: PresenceStatus::Available,
+                status_message: String::new(),
+                listening_quic_port: 49998,
+                capabilities: CAP_ALL,
+            }),
+        };
+        write_frame(&mut sc, &hello_c).await.unwrap();
+        let _ack_c = read_frame(&mut rc).await.unwrap();
+
+        let plain_downgrade = WireEnvelope {
+            protocol_version: PROTOCOL_VERSION,
+            msg_id: 9002,
+            timestamp_unix_ms: now_unix_ms(),
+            payload: WirePayload::ChannelMessage {
+                channel: "#Secreto".to_string(),
+                body: ChannelBody::PlainText("downgrade silencioso".to_string()),
+                reply_to_msg_id: None,
+            },
+        };
+        write_frame(&mut sc, &plain_downgrade).await.unwrap();
+
+        let mut saw_warning = false;
+        let mut accepted_plaintext = false;
+        let _ = tokio::time::timeout(Duration::from_millis(400), async {
+            while let Some(ev) = rxa.recv().await {
+                match ev {
+                    NetEvent::ChannelSecurityWarning { channel, .. } if channel == "#Secreto" => {
+                        saw_warning = true;
+                        break;
+                    }
+                    NetEvent::ChannelMessage { channel, text, .. }
+                        if channel == "#Secreto" && text == "downgrade silencioso" =>
+                    {
+                        accepted_plaintext = true;
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+        })
+        .await;
+        assert!(saw_warning, "Debe emitirse advertencia de seguridad ante downgrade a texto plano");
+        assert!(!accepted_plaintext, "El texto plano en canal con contraseña debe rechazarse");
+
+        let _ = ha.send_command(NetCommand::Shutdown).await;
+        let _ = hb.send_command(NetCommand::Shutdown).await;
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn inbound_handshake_without_hello_closes_on_timeout() {
+        let srv_id = NodeIdentity::generate_ephemeral();
+        let cli_id = NodeIdentity::generate_ephemeral();
+        let (srv_cfg, _s_cli, srv_cert) = build_quic_configs(&srv_id, 5, 18).unwrap();
+        let (_c_srv, cli_cfg, _) = build_quic_configs(&cli_id, 5, 18).unwrap();
+
+        let srv_ep =
+            Endpoint::server(srv_cfg, SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)))
+                .unwrap();
+        let srv_addr = srv_ep.local_addr().unwrap();
+
+        let mut cli_ep =
+            Endpoint::client(SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0))).unwrap();
+        cli_ep.set_default_client_config(cli_cfg);
+
+        let (event_tx, _rx) = mpsc::channel(16);
+        let state = Arc::new(SharedState {
+            identity: srv_id,
+            network_cfg: test_net_cfg(),
+            privacy_cfg: RwLock::new(PrivacyConfig::default()),
+            transfers_cfg: RwLock::new(TransfersConfig::default()),
+            downloads_dir: std::env::temp_dir(),
+            cert_blake3: srv_cert,
+            nickname: RwLock::new("Srv".to_string()),
+            status: RwLock::new(PresenceStatus::Available),
+            status_message: RwLock::new(String::new()),
+            avatar_bytes: RwLock::new(None),
+            channel_keys: RwLock::new(HashMap::new()),
+            peer_channels: RwLock::new(HashMap::new()),
+            peers: RwLock::new(HashMap::new()),
+            connecting_addrs: RwLock::new(HashSet::new()),
+            outbound_transfers: RwLock::new(HashMap::new()),
+            inbound_transfers: RwLock::new(HashMap::new()),
+            transfer_controls: RwLock::new(HashMap::new()),
+            last_nudge_from: RwLock::new(HashMap::new()),
+            replay_windows: RwLock::new(HashMap::new()),
+            discovery_limiter: RwLock::new(DiscoveryRateLimiter::new()),
+            event_tx,
+        });
+
+        let srv_task = tokio::spawn(async move {
+            let incoming = srv_ep.accept().await.unwrap();
+            let conn = incoming.await.unwrap();
+            handle_inbound_connection_with_timeout(state, conn, Duration::from_millis(250)).await
+        });
+
+        let cli_conn = cli_ep.connect(srv_addr, "localhost").unwrap().await.unwrap();
+        // Mantenemos el stream abierto sin enviar HandshakeHello
+        let (_s, _r) = cli_conn.open_bi().await.unwrap();
+
+        let res = tokio::time::timeout(Duration::from_secs(2), srv_task)
+            .await
+            .expect("el servidor debe expirar en ~250ms")
+            .unwrap();
+        assert!(res.is_err(), "Handshake sin Hello debe abortarse por timeout");
+    }
+
+    #[tokio::test]
+    async fn replay_window_and_duplicate_frame_are_rejected() {
+        let mut w = PeerReplayWindow::default();
+        let now = 1_750_000_000_000u64;
+        assert!(w.check_and_insert(101, now, now));
+        assert!(!w.check_and_insert(101, now, now), "msg_id duplicado rechazado");
+        assert!(!w.check_and_insert(0, now, now), "msg_id 0 rechazado");
+        assert!(
+            !w.check_and_insert(102, now + MAX_FUTURE_CLOCK_SKEW_MS + 10_000, now),
+            "timestamp demasiado futuro rechazado"
+        );
+        assert!(
+            !w.check_and_insert(103, now - MAX_PAST_MSG_AGE_MS - 10_000, now),
+            "timestamp expirado rechazado"
+        );
+
+        // Integración QUIC: un par envía dos frames PrivateMessage con el mismo msg_id
+        let id_srv = NodeIdentity::generate_ephemeral();
+        let id_cli = NodeIdentity::generate_ephemeral();
+        let tmp = std::env::temp_dir().join(format!("laneco_dup_msg_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp);
+
+        let (h_srv, mut rx_srv) = P2pEngine::start(
+            id_srv,
+            "Receptor".to_string(),
+            test_net_cfg(),
+            PrivacyConfig::default(),
+            TransfersConfig::default(),
+            tmp.clone(),
+            vec![],
+        )
+        .unwrap();
+        let srv_addr = wait_listening(&mut rx_srv).await;
+
+        let (_c_srv, cli_cfg, cli_cert) = build_quic_configs(&id_cli, 5, 18).unwrap();
+        let mut cli_ep =
+            Endpoint::client(SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0))).unwrap();
+        cli_ep.set_default_client_config(cli_cfg);
+        let conn = cli_ep.connect(srv_addr, "localhost").unwrap().await.unwrap();
+        let exporter = export_handshake_binding(&conn).unwrap();
+        let (mut sc, mut rc) = conn.open_bi().await.unwrap();
+        let hello = WireEnvelope {
+            protocol_version: PROTOCOL_VERSION,
+            msg_id: 1,
+            timestamp_unix_ms: now_unix_ms(),
+            payload: WirePayload::HandshakeHello(HandshakeHello {
+                peer_id: id_cli.peer_id(),
+                ed25519_pubkey: id_cli.public_key_bytes(),
+                tls_cert_blake3: cli_cert,
+                ed25519_signature: id_cli.sign_tls_binding(
+                    HandshakeRole::Client,
+                    &cli_cert,
+                    &exporter,
+                ),
+                nickname: "Sender".to_string(),
+                status: PresenceStatus::Available,
+                status_message: String::new(),
+                listening_quic_port: 48888,
+                capabilities: CAP_ALL,
+            }),
+        };
+        write_frame(&mut sc, &hello).await.unwrap();
+        let _ack = read_frame(&mut rc).await.unwrap();
+
+        let pm = WireEnvelope {
+            protocol_version: PROTOCOL_VERSION,
+            msg_id: 55_555,
+            timestamp_unix_ms: now_unix_ms(),
+            payload: WirePayload::PrivateMessage {
+                group_id: None,
+                text: "Solo una vez".to_string(),
+                reply_to_msg_id: None,
+            },
+        };
+        write_frame(&mut sc, &pm).await.unwrap();
+        write_frame(&mut sc, &pm).await.unwrap();
+
+        let mut received_count = 0usize;
+        let _ = tokio::time::timeout(Duration::from_millis(350), async {
+            while let Some(ev) = rx_srv.recv().await {
+                if let NetEvent::PrivateMessage { msg_id, .. } = ev
+                    && msg_id == 55_555
+                {
+                    received_count += 1;
+                }
+            }
+        })
+        .await;
+        assert_eq!(received_count, 1, "El frame repetido con igual msg_id debe descartarse");
+
+        let _ = h_srv.send_command(NetCommand::Shutdown).await;
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

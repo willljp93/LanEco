@@ -17,6 +17,7 @@ pub struct StoredMessage {
     pub scope_type: String,
     pub scope_name: String,
     pub sender_peer_id: String,
+    pub sender_peer_full: String,
     pub sender_nick: String,
     pub body: String,
     pub is_system: bool,
@@ -68,6 +69,28 @@ pub struct PollRecord {
     pub closed: bool,
     pub total_votes: usize,
     pub created_at_ms: u64,
+}
+
+pub fn lookup_reactions<'a>(
+    map: &'a HashMap<(String, u64), Vec<ReactionSummary>>,
+    sender_full: &str,
+    sender_short: &str,
+    wire_id: u64,
+) -> &'a [ReactionSummary] {
+    if !sender_full.is_empty()
+        && let Some(v) = map.get(&(sender_full.to_string(), wire_id))
+    {
+        return v.as_slice();
+    }
+    if !sender_short.is_empty()
+        && let Some(v) = map.get(&(sender_short.to_string(), wire_id))
+    {
+        return v.as_slice();
+    }
+    if let Some(v) = map.get(&(String::new(), wire_id)) {
+        return v.as_slice();
+    }
+    &[]
 }
 
 #[derive(Clone)]
@@ -128,7 +151,8 @@ impl HistoryStore {
                 is_edited INTEGER NOT NULL DEFAULT 0,
                 is_pinned INTEGER NOT NULL DEFAULT 0,
                 is_deleted INTEGER NOT NULL DEFAULT 0,
-                delivery_status INTEGER NOT NULL DEFAULT 1
+                delivery_status INTEGER NOT NULL DEFAULT 1,
+                sender_peer_full TEXT NOT NULL DEFAULT ''
             );
             CREATE INDEX IF NOT EXISTS idx_messages_scope
                 ON messages (scope_type, scope_name, id);
@@ -147,10 +171,18 @@ impl HistoryStore {
             CREATE TABLE IF NOT EXISTS message_reactions (
                 scope_type TEXT NOT NULL,
                 scope_name TEXT NOT NULL,
+                target_sender_peer_id TEXT NOT NULL DEFAULT '',
                 wire_msg_id INTEGER NOT NULL,
                 sender_peer_id TEXT NOT NULL,
                 emoji TEXT NOT NULL,
-                PRIMARY KEY (scope_type, scope_name, wire_msg_id, sender_peer_id, emoji)
+                PRIMARY KEY (
+                    scope_type,
+                    scope_name,
+                    target_sender_peer_id,
+                    wire_msg_id,
+                    sender_peer_id,
+                    emoji
+                )
             );
 
             CREATE TABLE IF NOT EXISTS polls (
@@ -181,6 +213,7 @@ impl HistoryStore {
         let mut has_pinned = false;
         let mut has_deleted = false;
         let mut has_delivery = false;
+        let mut has_sender_full = false;
         {
             let mut stmt = conn.prepare("PRAGMA table_info(messages)")?;
             let cols = stmt.query_map([], |row| row.get::<_, String>(1))?;
@@ -191,6 +224,7 @@ impl HistoryStore {
                     "is_pinned" => has_pinned = true,
                     "is_deleted" => has_deleted = true,
                     "delivery_status" => has_delivery = true,
+                    "sender_peer_full" => has_sender_full = true,
                     _ => {}
                 }
             }
@@ -225,8 +259,63 @@ impl HistoryStore {
                 [],
             )?;
         }
+        if !has_sender_full {
+            conn.execute(
+                "ALTER TABLE messages ADD COLUMN sender_peer_full TEXT NOT NULL DEFAULT ''",
+                [],
+            )?;
+        }
+
+        let mut reactions_has_target_sender = false;
+        {
+            let mut stmt = conn.prepare("PRAGMA table_info(message_reactions)")?;
+            let cols = stmt.query_map([], |row| row.get::<_, String>(1))?;
+            for name in cols.flatten() {
+                if name == "target_sender_peer_id" {
+                    reactions_has_target_sender = true;
+                    break;
+                }
+            }
+        }
+        if !reactions_has_target_sender {
+            let tx = conn.unchecked_transaction()?;
+            tx.execute_batch(
+                "
+                CREATE TABLE message_reactions_v2 (
+                    scope_type TEXT NOT NULL,
+                    scope_name TEXT NOT NULL,
+                    target_sender_peer_id TEXT NOT NULL DEFAULT '',
+                    wire_msg_id INTEGER NOT NULL,
+                    sender_peer_id TEXT NOT NULL,
+                    emoji TEXT NOT NULL,
+                    PRIMARY KEY (
+                        scope_type,
+                        scope_name,
+                        target_sender_peer_id,
+                        wire_msg_id,
+                        sender_peer_id,
+                        emoji
+                    )
+                );
+                INSERT INTO message_reactions_v2 (
+                    scope_type, scope_name, target_sender_peer_id, wire_msg_id, sender_peer_id, emoji
+                )
+                SELECT scope_type, scope_name, '', wire_msg_id, sender_peer_id, emoji
+                FROM message_reactions;
+                DROP TABLE message_reactions;
+                ALTER TABLE message_reactions_v2 RENAME TO message_reactions;
+                ",
+            )
+            .context("Error migrando tabla message_reactions a esquema v2")?;
+            tx.commit()?;
+        }
+
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_messages_wire ON messages (sender_peer_id, wire_msg_id)",
+            [],
+        )?;
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_messages_wire_full ON messages (sender_peer_full, wire_msg_id)",
             [],
         )?;
         conn.execute(
@@ -244,11 +333,13 @@ impl HistoryStore {
         let pinned: i32 = row.get(10)?;
         let delivery: i32 = row.get(11)?;
         let deleted: i32 = row.get(12)?;
+        let sender_peer_full: String = row.get(13)?;
         Ok(StoredMessage {
             id: row.get(0)?,
             scope_type: row.get(1)?,
             scope_name: row.get(2)?,
             sender_peer_id: row.get(3)?,
+            sender_peer_full,
             sender_nick: row.get(4)?,
             body: row.get(5)?,
             is_system: is_sys != 0,
@@ -273,8 +364,8 @@ impl HistoryStore {
             "INSERT INTO messages (
                 scope_type, scope_name, sender_peer_id, sender_nick,
                 body, is_system, timestamp_unix_ms, wire_msg_id, is_edited,
-                is_pinned, delivery_status, is_deleted
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                is_pinned, delivery_status, is_deleted, sender_peer_full
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
             params![
                 msg.scope_type,
                 msg.scope_name,
@@ -288,6 +379,7 @@ impl HistoryStore {
                 i32::from(msg.is_pinned),
                 i32::from(msg.delivery_status),
                 i32::from(msg.is_deleted),
+                msg.sender_peer_full,
             ],
         )?;
         let row_id = guard.last_insert_rowid();
@@ -297,6 +389,42 @@ impl HistoryStore {
             params![self.max_messages as i64],
         )?;
         Ok(row_id)
+    }
+
+    pub fn has_message_by_wire(
+        &self,
+        scope_type: &str,
+        scope_name: &str,
+        sender_peer_full: &str,
+        sender_short: &str,
+        wire_msg_id: u64,
+    ) -> Result<bool> {
+        if wire_msg_id == 0 {
+            return Ok(false);
+        }
+        let Some(ref mutex) = self.conn else {
+            return Ok(false);
+        };
+        let guard = mutex
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Mutex de SQLite envenenado"))?;
+        let count: i64 = guard.query_row(
+            "SELECT COUNT(*) FROM messages
+             WHERE scope_type = ?1 AND scope_name = ?2 AND wire_msg_id = ?3
+               AND (
+                   (?4 != '' AND (sender_peer_full = ?4 OR (sender_peer_full = '' AND sender_peer_id = ?5)))
+                   OR (?4 = '' AND sender_peer_id = ?5)
+               )",
+            params![
+                scope_type,
+                scope_name,
+                wire_msg_id as i64,
+                sender_peer_full,
+                sender_short,
+            ],
+            |row| row.get(0),
+        )?;
+        Ok(count > 0)
     }
 
     pub fn load_recent(
@@ -315,7 +443,7 @@ impl HistoryStore {
         let mut stmt = guard.prepare(
             "SELECT id, scope_type, scope_name, sender_peer_id, sender_nick,
                     body, is_system, timestamp_unix_ms, wire_msg_id, is_edited,
-                    is_pinned, delivery_status, is_deleted
+                    is_pinned, delivery_status, is_deleted, sender_peer_full
              FROM (
                  SELECT * FROM messages
                  WHERE scope_type = ?1 AND scope_name = ?2
@@ -389,7 +517,7 @@ impl HistoryStore {
             let mut stmt = guard.prepare(
                 "SELECT id, scope_type, scope_name, sender_peer_id, sender_nick,
                         body, is_system, timestamp_unix_ms, wire_msg_id, is_edited,
-                        is_pinned, delivery_status, is_deleted
+                        is_pinned, delivery_status, is_deleted, sender_peer_full
                  FROM messages
                  WHERE scope_type = ?1 AND scope_name = ?2 AND is_system = 0 AND is_deleted = 0
                    AND (LOWER(body) LIKE ?3 OR LOWER(sender_nick) LIKE ?3)
@@ -405,7 +533,7 @@ impl HistoryStore {
             let mut stmt = guard.prepare(
                 "SELECT id, scope_type, scope_name, sender_peer_id, sender_nick,
                         body, is_system, timestamp_unix_ms, wire_msg_id, is_edited,
-                        is_pinned, delivery_status, is_deleted
+                        is_pinned, delivery_status, is_deleted, sender_peer_full
                  FROM messages
                  WHERE is_system = 0 AND is_deleted = 0
                    AND (LOWER(body) LIKE ?1 OR LOWER(sender_nick) LIKE ?1 OR LOWER(scope_name) LIKE ?1)
@@ -438,6 +566,8 @@ impl HistoryStore {
         &self,
         scope_type: &str,
         scope_name: &str,
+        target_sender_peer_full: &str,
+        target_sender_short: &str,
         wire_msg_id: u64,
         pinned: bool,
     ) -> Result<()> {
@@ -449,12 +579,18 @@ impl HistoryStore {
             .map_err(|_| anyhow::anyhow!("Mutex de SQLite envenenado"))?;
         guard.execute(
             "UPDATE messages SET is_pinned = ?1
-             WHERE scope_type = ?2 AND scope_name = ?3 AND wire_msg_id = ?4",
+             WHERE scope_type = ?2 AND scope_name = ?3 AND wire_msg_id = ?4
+               AND (
+                   (?5 != '' AND (sender_peer_full = ?5 OR (sender_peer_full = '' AND sender_peer_id = ?6)))
+                   OR (?5 = '' AND (?6 = '' OR sender_peer_id = ?6))
+               )",
             params![
                 i32::from(pinned),
                 scope_type,
                 scope_name,
-                wire_msg_id as i64
+                wire_msg_id as i64,
+                target_sender_peer_full,
+                target_sender_short,
             ],
         )?;
         Ok(())
@@ -470,7 +606,7 @@ impl HistoryStore {
         let mut stmt = guard.prepare(
             "SELECT id, scope_type, scope_name, sender_peer_id, sender_nick,
                     body, is_system, timestamp_unix_ms, wire_msg_id, is_edited,
-                    is_pinned, delivery_status, is_deleted
+                    is_pinned, delivery_status, is_deleted, sender_peer_full
              FROM messages
              WHERE scope_type = ?1 AND scope_name = ?2 AND is_pinned = 1 AND is_deleted = 0
              ORDER BY id DESC
@@ -484,7 +620,14 @@ impl HistoryStore {
         Ok(result)
     }
 
-    pub fn set_delivery_status_by_wire(&self, wire_msg_id: u64, status: u8) -> Result<()> {
+    pub fn set_delivery_status_by_wire(
+        &self,
+        scope_peer_short: &str,
+        local_sender_full: &str,
+        local_sender_short: &str,
+        wire_msg_id: u64,
+        status: u8,
+    ) -> Result<()> {
         let Some(ref mutex) = self.conn else {
             return Ok(());
         };
@@ -492,8 +635,19 @@ impl HistoryStore {
             .lock()
             .map_err(|_| anyhow::anyhow!("Mutex de SQLite envenenado"))?;
         guard.execute(
-            "UPDATE messages SET delivery_status = ?1 WHERE wire_msg_id = ?2",
-            params![i32::from(status), wire_msg_id as i64],
+            "UPDATE messages SET delivery_status = ?1
+             WHERE scope_type = 'private' AND scope_name = ?2 AND wire_msg_id = ?3
+               AND (
+                   (?4 != '' AND (sender_peer_full = ?4 OR (sender_peer_full = '' AND sender_peer_id = ?5)))
+                   OR (?4 = '' AND sender_peer_id = ?5)
+               )",
+            params![
+                i32::from(status),
+                scope_peer_short,
+                wire_msg_id as i64,
+                local_sender_full,
+                local_sender_short,
+            ],
         )?;
         Ok(())
     }
@@ -560,7 +714,7 @@ impl HistoryStore {
         Ok(out)
     }
 
-    pub fn remove_outbox_by_wire(&self, wire_msg_id: u64) -> Result<()> {
+    pub fn remove_outbox_by_wire(&self, target_peer_id: &str, wire_msg_id: u64) -> Result<()> {
         let Some(ref mutex) = self.conn else {
             return Ok(());
         };
@@ -568,8 +722,8 @@ impl HistoryStore {
             .lock()
             .map_err(|_| anyhow::anyhow!("Mutex de SQLite envenenado"))?;
         guard.execute(
-            "DELETE FROM pending_outbox WHERE wire_msg_id = ?1",
-            params![wire_msg_id as i64],
+            "DELETE FROM pending_outbox WHERE target_peer_id = ?1 AND wire_msg_id = ?2",
+            params![target_peer_id, wire_msg_id as i64],
         )?;
         Ok(())
     }
@@ -578,8 +732,9 @@ impl HistoryStore {
         &self,
         scope_type: &str,
         scope_name: &str,
+        target_sender_peer_id: &str,
         wire_msg_id: u64,
-        sender_peer_id: &str,
+        reactor_peer_id: &str,
         emoji: &str,
     ) -> Result<bool> {
         let Some(ref mutex) = self.conn else {
@@ -590,13 +745,14 @@ impl HistoryStore {
             .map_err(|_| anyhow::anyhow!("Mutex de SQLite envenenado"))?;
         let exists: i64 = guard.query_row(
             "SELECT COUNT(*) FROM message_reactions
-             WHERE scope_type = ?1 AND scope_name = ?2 AND wire_msg_id = ?3
-               AND sender_peer_id = ?4 AND emoji = ?5",
+             WHERE scope_type = ?1 AND scope_name = ?2 AND target_sender_peer_id = ?3
+               AND wire_msg_id = ?4 AND sender_peer_id = ?5 AND emoji = ?6",
             params![
                 scope_type,
                 scope_name,
+                target_sender_peer_id,
                 wire_msg_id as i64,
-                sender_peer_id,
+                reactor_peer_id,
                 emoji
             ],
             |row| row.get(0),
@@ -604,13 +760,14 @@ impl HistoryStore {
         if exists > 0 {
             guard.execute(
                 "DELETE FROM message_reactions
-                 WHERE scope_type = ?1 AND scope_name = ?2 AND wire_msg_id = ?3
-                   AND sender_peer_id = ?4 AND emoji = ?5",
+                 WHERE scope_type = ?1 AND scope_name = ?2 AND target_sender_peer_id = ?3
+                   AND wire_msg_id = ?4 AND sender_peer_id = ?5 AND emoji = ?6",
                 params![
                     scope_type,
                     scope_name,
+                    target_sender_peer_id,
                     wire_msg_id as i64,
-                    sender_peer_id,
+                    reactor_peer_id,
                     emoji
                 ],
             )?;
@@ -618,19 +775,26 @@ impl HistoryStore {
         } else {
             guard.execute(
                 "DELETE FROM message_reactions
-                 WHERE scope_type = ?1 AND scope_name = ?2 AND wire_msg_id = ?3
-                   AND sender_peer_id = ?4",
-                params![scope_type, scope_name, wire_msg_id as i64, sender_peer_id],
-            )?;
-            guard.execute(
-                "INSERT INTO message_reactions (
-                    scope_type, scope_name, wire_msg_id, sender_peer_id, emoji
-                 ) VALUES (?1, ?2, ?3, ?4, ?5)",
+                 WHERE scope_type = ?1 AND scope_name = ?2 AND target_sender_peer_id = ?3
+                   AND wire_msg_id = ?4 AND sender_peer_id = ?5",
                 params![
                     scope_type,
                     scope_name,
+                    target_sender_peer_id,
                     wire_msg_id as i64,
-                    sender_peer_id,
+                    reactor_peer_id
+                ],
+            )?;
+            guard.execute(
+                "INSERT INTO message_reactions (
+                    scope_type, scope_name, target_sender_peer_id, wire_msg_id, sender_peer_id, emoji
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    scope_type,
+                    scope_name,
+                    target_sender_peer_id,
+                    wire_msg_id as i64,
+                    reactor_peer_id,
                     emoji
                 ],
             )?;
@@ -643,7 +807,7 @@ impl HistoryStore {
         scope_type: &str,
         scope_name: &str,
         self_peer_id: &str,
-    ) -> Result<HashMap<u64, Vec<ReactionSummary>>> {
+    ) -> Result<HashMap<(String, u64), Vec<ReactionSummary>>> {
         let Some(ref mutex) = self.conn else {
             return Ok(HashMap::new());
         };
@@ -651,28 +815,29 @@ impl HistoryStore {
             .lock()
             .map_err(|_| anyhow::anyhow!("Mutex de SQLite envenenado"))?;
         let mut stmt = guard.prepare(
-            "SELECT wire_msg_id, emoji, sender_peer_id
+            "SELECT target_sender_peer_id, wire_msg_id, emoji, sender_peer_id
              FROM message_reactions
              WHERE scope_type = ?1 AND scope_name = ?2
              ORDER BY rowid ASC",
         )?;
-        let mut grouped: HashMap<u64, Vec<(String, usize, bool)>> = HashMap::new();
+        let mut grouped: HashMap<(String, u64), Vec<(String, usize, bool)>> = HashMap::new();
         let rows = stmt.query_map(params![scope_type, scope_name], |row| {
-            let wire: i64 = row.get(0)?;
-            let emoji: String = row.get(1)?;
-            let sender: String = row.get(2)?;
-            Ok((wire.max(0) as u64, emoji, sender))
+            let target_sender: String = row.get(0)?;
+            let wire: i64 = row.get(1)?;
+            let emoji: String = row.get(2)?;
+            let reactor: String = row.get(3)?;
+            Ok((target_sender, wire.max(0) as u64, emoji, reactor))
         })?;
         for item in rows {
-            let (wire, emoji, sender) = item?;
-            let list = grouped.entry(wire).or_default();
+            let (target_sender, wire, emoji, reactor) = item?;
+            let list = grouped.entry((target_sender, wire)).or_default();
             if let Some(found) = list.iter_mut().find(|(e, _, _)| e == &emoji) {
                 found.1 += 1;
-                if sender == self_peer_id {
+                if reactor == self_peer_id {
                     found.2 = true;
                 }
             } else {
-                list.push((emoji, 1, sender == self_peer_id));
+                list.push((emoji, 1, reactor == self_peer_id));
             }
         }
         Ok(grouped
@@ -886,7 +1051,8 @@ impl HistoryStore {
 
     pub fn update_message_by_wire(
         &self,
-        sender_peer_id: &str,
+        sender_peer_full: &str,
+        sender_short: &str,
         wire_msg_id: u64,
         new_body: &str,
     ) -> Result<()> {
@@ -898,8 +1064,17 @@ impl HistoryStore {
             .map_err(|_| anyhow::anyhow!("Mutex de SQLite envenenado"))?;
         guard.execute(
             "UPDATE messages SET body = ?1, is_edited = 1
-             WHERE sender_peer_id = ?2 AND wire_msg_id = ?3",
-            params![new_body, sender_peer_id, wire_msg_id as i64],
+             WHERE wire_msg_id = ?2
+               AND (
+                   (?3 != '' AND (sender_peer_full = ?3 OR (sender_peer_full = '' AND sender_peer_id = ?4)))
+                   OR (?3 = '' AND sender_peer_id = ?4)
+               )",
+            params![
+                new_body,
+                wire_msg_id as i64,
+                sender_peer_full,
+                sender_short,
+            ],
         )?;
         Ok(())
     }
@@ -911,22 +1086,34 @@ impl HistoryStore {
         let guard = mutex
             .lock()
             .map_err(|_| anyhow::anyhow!("Mutex de SQLite envenenado"))?;
-        if let Ok((scope_type, scope_name, wire_msg_id)) = guard.query_row(
-            "SELECT scope_type, scope_name, wire_msg_id FROM messages WHERE id = ?1",
-            params![id],
-            |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, i64>(2)?,
-                ))
-            },
-        ) && wire_msg_id > 0
+        if let Ok((scope_type, scope_name, wire_msg_id, sender_peer_full, sender_peer_id)) = guard
+            .query_row(
+                "SELECT scope_type, scope_name, wire_msg_id, sender_peer_full, sender_peer_id
+                 FROM messages WHERE id = ?1",
+                params![id],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, i64>(2)?,
+                        row.get::<_, String>(3)?,
+                        row.get::<_, String>(4)?,
+                    ))
+                },
+            )
+            && wire_msg_id > 0
         {
             let _ = guard.execute(
                 "DELETE FROM message_reactions
-                 WHERE scope_type = ?1 AND scope_name = ?2 AND wire_msg_id = ?3",
-                params![scope_type, scope_name, wire_msg_id],
+                 WHERE scope_type = ?1 AND scope_name = ?2 AND wire_msg_id = ?3
+                   AND (target_sender_peer_id = ?4 OR target_sender_peer_id = ?5 OR target_sender_peer_id = '')",
+                params![
+                    scope_type,
+                    scope_name,
+                    wire_msg_id,
+                    sender_peer_full,
+                    sender_peer_id
+                ],
             );
         }
         guard.execute(
@@ -940,7 +1127,8 @@ impl HistoryStore {
 
     pub fn mark_message_deleted_by_wire(
         &self,
-        sender_peer_id: &str,
+        sender_peer_full: &str,
+        sender_short: &str,
         wire_msg_id: u64,
         placeholder_body: &str,
     ) -> Result<()> {
@@ -951,14 +1139,25 @@ impl HistoryStore {
             .lock()
             .map_err(|_| anyhow::anyhow!("Mutex de SQLite envenenado"))?;
         let _ = guard.execute(
-            "DELETE FROM message_reactions WHERE wire_msg_id = ?1",
-            params![wire_msg_id as i64],
+            "DELETE FROM message_reactions
+             WHERE wire_msg_id = ?1
+               AND (target_sender_peer_id = ?2 OR target_sender_peer_id = ?3 OR target_sender_peer_id = '')",
+            params![wire_msg_id as i64, sender_peer_full, sender_short],
         );
         guard.execute(
             "UPDATE messages
              SET body = ?1, is_deleted = 1, is_pinned = 0, is_edited = 0
-             WHERE sender_peer_id = ?2 AND wire_msg_id = ?3",
-            params![placeholder_body, sender_peer_id, wire_msg_id as i64],
+             WHERE wire_msg_id = ?2
+               AND (
+                   (?3 != '' AND (sender_peer_full = ?3 OR (sender_peer_full = '' AND sender_peer_id = ?4)))
+                   OR (?3 = '' AND sender_peer_id = ?4)
+               )",
+            params![
+                placeholder_body,
+                wire_msg_id as i64,
+                sender_peer_full,
+                sender_short,
+            ],
         )?;
         Ok(())
     }
@@ -974,7 +1173,12 @@ impl HistoryStore {
         Ok(())
     }
 
-    pub fn delete_message_by_wire(&self, sender_peer_id: &str, wire_msg_id: u64) -> Result<()> {
+    pub fn delete_message_by_wire(
+        &self,
+        sender_peer_full: &str,
+        sender_short: &str,
+        wire_msg_id: u64,
+    ) -> Result<()> {
         let Some(ref mutex) = self.conn else {
             return Ok(());
         };
@@ -982,8 +1186,13 @@ impl HistoryStore {
             .lock()
             .map_err(|_| anyhow::anyhow!("Mutex de SQLite envenenado"))?;
         guard.execute(
-            "DELETE FROM messages WHERE sender_peer_id = ?1 AND wire_msg_id = ?2",
-            params![sender_peer_id, wire_msg_id as i64],
+            "DELETE FROM messages
+             WHERE wire_msg_id = ?1
+               AND (
+                   (?2 != '' AND (sender_peer_full = ?2 OR (sender_peer_full = '' AND sender_peer_id = ?3)))
+                   OR (?2 = '' AND sender_peer_id = ?3)
+               )",
+            params![wire_msg_id as i64, sender_peer_full, sender_short],
         )?;
         Ok(())
     }
@@ -1106,6 +1315,7 @@ mod tests {
                     scope_type: "channel".to_string(),
                     scope_name: "#Main".to_string(),
                     sender_peer_id: "abcd".to_string(),
+                    sender_peer_full: "abcd_full".to_string(),
                     sender_nick: "Nodo1".to_string(),
                     body: format!("msg {i}"),
                     is_system: false,
@@ -1135,12 +1345,14 @@ mod tests {
     #[test]
     fn supports_search_pins_reactions_outbox_and_polls() {
         let store = HistoryStore::open_in_memory(100).expect("db");
+        let full1 = "peer1_full_hex";
         let id = store
             .insert_message(&StoredMessage {
                 wire_msg_id: 501,
                 scope_type: "channel".to_string(),
                 scope_name: "#Main".to_string(),
                 sender_peer_id: "peer1".to_string(),
+                sender_peer_full: full1.to_string(),
                 sender_nick: "William".to_string(),
                 body: "Reunión de arquitectura LAN".to_string(),
                 delivery_status: DELIVERY_QUEUED,
@@ -1148,6 +1360,17 @@ mod tests {
                 ..Default::default()
             })
             .expect("insert");
+
+        assert!(
+            store
+                .has_message_by_wire("channel", "#Main", full1, "peer1", 501)
+                .expect("dedup match")
+        );
+        assert!(
+            !store
+                .has_message_by_wire("channel", "#Main", "other_full", "peer2", 501)
+                .expect("other peer not matched")
+        );
 
         let hits = store
             .search_messages("arquitectura", None, 10)
@@ -1161,13 +1384,18 @@ mod tests {
 
         assert!(
             store
-                .toggle_reaction("channel", "#Main", 501, "peer1", "👍")
+                .toggle_reaction("channel", "#Main", full1, 501, "peer1", "👍")
                 .expect("react")
         );
         let map = store
             .load_reactions_for_scope("channel", "#Main", "peer1")
             .expect("load react");
-        assert_eq!(map.get(&501).map(|v| v[0].count), Some(1));
+        assert_eq!(
+            lookup_reactions(&map, full1, "peer1", 501)
+                .first()
+                .map(|r| r.count),
+            Some(1)
+        );
 
         store
             .enqueue_outbox("peer2", 501, "Hola offline", None, 1000)
@@ -1176,7 +1404,9 @@ mod tests {
             store.load_outbox_for_peer("peer2").expect("outbox").len(),
             1
         );
-        store.remove_outbox_by_wire(501).expect("remove");
+        store
+            .remove_outbox_by_wire("peer2", 501)
+            .expect("remove");
         assert_eq!(
             store.load_outbox_for_peer("peer2").expect("outbox").len(),
             0
@@ -1220,6 +1450,7 @@ mod tests {
                     scope_type: "channel".to_string(),
                     scope_name: "#Main".to_string(),
                     sender_peer_id: "peer1".to_string(),
+                    sender_peer_full: full1.to_string(),
                     sender_nick: "William".to_string(),
                     body: format!("Historial #{idx}"),
                     is_system: false,
@@ -1256,6 +1487,185 @@ mod tests {
                 .search_messages("Eliminaste", None, 10)
                 .expect("search deleted")
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn cross_peer_wire_id_collision_is_isolated_across_edits_pins_deletes_and_reactions() {
+        let store = HistoryStore::open_in_memory(100).expect("db");
+        let full_a = "aaaa000000000000000000000000000000000000000000000000000000000001";
+        let full_b = "bbbb000000000000000000000000000000000000000000000000000000000002";
+
+        store
+            .insert_message(&StoredMessage {
+                wire_msg_id: 500,
+                scope_type: "channel".to_string(),
+                scope_name: "#Main".to_string(),
+                sender_peer_id: "aaaa0000".to_string(),
+                sender_peer_full: full_a.to_string(),
+                sender_nick: "Alice".to_string(),
+                body: "Mensaje de Alice".to_string(),
+                timestamp_unix_ms: 1000,
+                delivery_status: DELIVERY_SENT,
+                ..Default::default()
+            })
+            .expect("insert A");
+
+        store
+            .insert_message(&StoredMessage {
+                wire_msg_id: 500,
+                scope_type: "channel".to_string(),
+                scope_name: "#Main".to_string(),
+                sender_peer_id: "bbbb0000".to_string(),
+                sender_peer_full: full_b.to_string(),
+                sender_nick: "Bob".to_string(),
+                body: "Mensaje de Bob".to_string(),
+                timestamp_unix_ms: 1001,
+                delivery_status: DELIVERY_SENT,
+                ..Default::default()
+            })
+            .expect("insert B");
+
+        store
+            .toggle_reaction("channel", "#Main", full_a, 500, "alice", "🔥")
+            .expect("react A");
+        store
+            .toggle_reaction("channel", "#Main", full_b, 500, "alice", "👍")
+            .expect("react B");
+
+        let reactions = store
+            .load_reactions_for_scope("channel", "#Main", "alice")
+            .expect("reactions");
+        assert_eq!(
+            lookup_reactions(&reactions, full_a, "aaaa0000", 500)
+                .first()
+                .map(|r| r.emoji.as_str()),
+            Some("🔥")
+        );
+        assert_eq!(
+            lookup_reactions(&reactions, full_b, "bbbb0000", 500)
+                .first()
+                .map(|r| r.emoji.as_str()),
+            Some("👍")
+        );
+
+        store
+            .update_message_by_wire(full_a, "aaaa0000", 500, "Mensaje de Alice editado")
+            .expect("edit A");
+        store
+            .set_message_pinned_by_wire("channel", "#Main", full_a, "aaaa0000", 500, true)
+            .expect("pin A");
+
+        let rows = store.load_recent("channel", "#Main", 10).expect("load");
+        let row_a = rows
+            .iter()
+            .find(|r| r.sender_peer_full == full_a)
+            .expect("A");
+        let row_b = rows
+            .iter()
+            .find(|r| r.sender_peer_full == full_b)
+            .expect("B");
+        assert_eq!(row_a.body, "Mensaje de Alice editado");
+        assert!(row_a.is_edited);
+        assert!(row_a.is_pinned);
+        assert_eq!(row_b.body, "Mensaje de Bob");
+        assert!(!row_b.is_edited);
+        assert!(!row_b.is_pinned);
+
+        store
+            .mark_message_deleted_by_wire(full_a, "aaaa0000", 500, "Eliminado")
+            .expect("delete A");
+        let rows_after = store
+            .load_recent("channel", "#Main", 10)
+            .expect("load after");
+        let row_a = rows_after
+            .iter()
+            .find(|r| r.sender_peer_full == full_a)
+            .expect("A");
+        let row_b = rows_after
+            .iter()
+            .find(|r| r.sender_peer_full == full_b)
+            .expect("B");
+        assert!(row_a.is_deleted);
+        assert!(!row_b.is_deleted);
+        assert_eq!(row_b.body, "Mensaje de Bob");
+
+        let reactions_after = store
+            .load_reactions_for_scope("channel", "#Main", "alice")
+            .expect("reactions after");
+        assert!(lookup_reactions(&reactions_after, full_a, "aaaa0000", 500).is_empty());
+        assert_eq!(
+            lookup_reactions(&reactions_after, full_b, "bbbb0000", 500)
+                .first()
+                .map(|r| r.emoji.as_str()),
+            Some("👍")
+        );
+    }
+
+    #[test]
+    fn migrates_legacy_v1_schema_preserving_messages_and_reactions() {
+        let conn = Connection::open_in_memory().expect("mem db");
+        conn.execute_batch(
+            "
+            CREATE TABLE messages (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                scope_type TEXT NOT NULL,
+                scope_name TEXT NOT NULL,
+                sender_peer_id TEXT NOT NULL,
+                sender_nick TEXT NOT NULL,
+                body TEXT NOT NULL,
+                is_system INTEGER NOT NULL,
+                timestamp_unix_ms INTEGER NOT NULL,
+                wire_msg_id INTEGER NOT NULL DEFAULT 0,
+                is_edited INTEGER NOT NULL DEFAULT 0,
+                is_pinned INTEGER NOT NULL DEFAULT 0,
+                is_deleted INTEGER NOT NULL DEFAULT 0,
+                delivery_status INTEGER NOT NULL DEFAULT 1
+            );
+            CREATE TABLE message_reactions (
+                scope_type TEXT NOT NULL,
+                scope_name TEXT NOT NULL,
+                wire_msg_id INTEGER NOT NULL,
+                sender_peer_id TEXT NOT NULL,
+                emoji TEXT NOT NULL,
+                PRIMARY KEY (scope_type, scope_name, wire_msg_id, sender_peer_id, emoji)
+            );
+            INSERT INTO messages (
+                scope_type, scope_name, sender_peer_id, sender_nick, body, is_system, timestamp_unix_ms, wire_msg_id
+            ) VALUES ('channel', '#Main', 'legacy01', 'LegacyUser', 'Hola desde v1', 0, 12345, 77);
+            INSERT INTO message_reactions (
+                scope_type, scope_name, wire_msg_id, sender_peer_id, emoji
+            ) VALUES ('channel', '#Main', 77, 'legacy01', '🎉');
+            ",
+        )
+        .expect("seed v1");
+
+        HistoryStore::init_schema(&conn).expect("migrate v1 -> v2");
+        let store = HistoryStore {
+            conn: Some(Arc::new(Mutex::new(conn))),
+            max_messages: 100,
+        };
+
+        let msgs = store.load_recent("channel", "#Main", 10).expect("load v2");
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(msgs[0].body, "Hola desde v1");
+        assert_eq!(msgs[0].sender_peer_id, "legacy01");
+        assert_eq!(msgs[0].sender_peer_full, "");
+
+        assert!(
+            store
+                .has_message_by_wire("channel", "#Main", "legacy01_full", "legacy01", 77)
+                .expect("legacy dedup")
+        );
+
+        let reactions = store
+            .load_reactions_for_scope("channel", "#Main", "legacy01")
+            .expect("load reactions v2");
+        assert_eq!(
+            lookup_reactions(&reactions, "", "legacy01", 77)
+                .first()
+                .map(|r| r.emoji.as_str()),
+            Some("🎉")
         );
     }
 }

@@ -74,6 +74,7 @@ pub fn resolve_profile_paths(force_portable: bool, profile: &str) -> Result<Prof
     fs::create_dir_all(&profile_dir)?;
     fs::create_dir_all(&logs_dir)?;
     fs::create_dir_all(&downloads_dir)?;
+    restrict_profile_dir_acl(&profile_dir);
 
     Ok(ProfilePaths {
         mode,
@@ -1374,6 +1375,171 @@ mod win32_impl {
             self.stop();
         }
     }
+
+    #[repr(C)]
+    struct CryptoApiBlob {
+        cb_data: u32,
+        pb_data: *mut u8,
+    }
+
+    type CryptProtectDataFn = unsafe extern "system" fn(
+        *const CryptoApiBlob,
+        PCWSTR,
+        *const CryptoApiBlob,
+        *const std::ffi::c_void,
+        *const std::ffi::c_void,
+        u32,
+        *mut CryptoApiBlob,
+    ) -> i32;
+
+    type CryptUnprotectDataFn = unsafe extern "system" fn(
+        *const CryptoApiBlob,
+        *mut PWSTR,
+        *const CryptoApiBlob,
+        *const std::ffi::c_void,
+        *const std::ffi::c_void,
+        u32,
+        *mut CryptoApiBlob,
+    ) -> i32;
+
+    type LocalFreeFn = unsafe extern "system" fn(*mut std::ffi::c_void) -> *mut std::ffi::c_void;
+
+    const CRYPTPROTECT_UI_FORBIDDEN: u32 = 0x1;
+    const DPAPI_ENTROPY: &[u8] = b"LanEco.Identity.v2";
+
+    fn load_dpapi_fns() -> Result<(CryptProtectDataFn, CryptUnprotectDataFn, LocalFreeFn)> {
+        type DpapiFns = (CryptProtectDataFn, CryptUnprotectDataFn, LocalFreeFn);
+        static FNS: OnceLock<Option<DpapiFns>> = OnceLock::new();
+        let cached = FNS.get_or_init(|| unsafe {
+            let crypt32 = LoadLibraryW(w!("crypt32.dll")).ok()?;
+            let kernel32 = LoadLibraryW(w!("kernel32.dll")).ok()?;
+            let p_protect = GetProcAddress(crypt32, s!("CryptProtectData"))?;
+            let p_unprotect = GetProcAddress(crypt32, s!("CryptUnprotectData"))?;
+            let p_local_free = GetProcAddress(kernel32, s!("LocalFree"))?;
+            Some((
+                std::mem::transmute::<unsafe extern "system" fn() -> isize, CryptProtectDataFn>(
+                    p_protect,
+                ),
+                std::mem::transmute::<unsafe extern "system" fn() -> isize, CryptUnprotectDataFn>(
+                    p_unprotect,
+                ),
+                std::mem::transmute::<unsafe extern "system" fn() -> isize, LocalFreeFn>(
+                    p_local_free,
+                ),
+            ))
+        });
+        cached.ok_or_else(|| anyhow!("No se pudo cargar DPAPI (crypt32.dll / CryptProtectData)"))
+    }
+
+    pub fn dpapi_protect(plaintext: &[u8]) -> Result<Vec<u8>> {
+        let (protect_fn, _, local_free) = load_dpapi_fns()?;
+        let in_blob = CryptoApiBlob {
+            cb_data: u32::try_from(plaintext.len()).context("Payload DPAPI demasiado grande")?,
+            pb_data: plaintext.as_ptr().cast_mut(),
+        };
+        let entropy_blob = CryptoApiBlob {
+            cb_data: DPAPI_ENTROPY.len() as u32,
+            pb_data: DPAPI_ENTROPY.as_ptr().cast_mut(),
+        };
+        let mut out_blob = CryptoApiBlob {
+            cb_data: 0,
+            pb_data: std::ptr::null_mut(),
+        };
+        let descr = w!("LanEco Identity Key");
+        // SAFETY: Buffers válidos en pila; scope CurrentUser (sin CRYPTPROTECT_LOCAL_MACHINE).
+        let ok = unsafe {
+            protect_fn(
+                &in_blob,
+                descr,
+                &entropy_blob,
+                std::ptr::null(),
+                std::ptr::null(),
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut out_blob,
+            )
+        };
+        if ok == 0 || out_blob.pb_data.is_null() {
+            return Err(anyhow!("CryptProtectData falló para identity.key"));
+        }
+        let protected = unsafe {
+            std::slice::from_raw_parts(out_blob.pb_data, out_blob.cb_data as usize).to_vec()
+        };
+        unsafe {
+            local_free(out_blob.pb_data.cast());
+        }
+        Ok(protected)
+    }
+
+    pub fn dpapi_unprotect(ciphertext: &[u8]) -> Result<Vec<u8>> {
+        let (_, unprotect_fn, local_free) = load_dpapi_fns()?;
+        let in_blob = CryptoApiBlob {
+            cb_data: u32::try_from(ciphertext.len())
+                .context("Ciphertext DPAPI demasiado grande")?,
+            pb_data: ciphertext.as_ptr().cast_mut(),
+        };
+        let entropy_blob = CryptoApiBlob {
+            cb_data: DPAPI_ENTROPY.len() as u32,
+            pb_data: DPAPI_ENTROPY.as_ptr().cast_mut(),
+        };
+        let mut out_blob = CryptoApiBlob {
+            cb_data: 0,
+            pb_data: std::ptr::null_mut(),
+        };
+        // SAFETY: Buffers válidos; out_blob liberado inmediatamente con LocalFree.
+        let ok = unsafe {
+            unprotect_fn(
+                &in_blob,
+                std::ptr::null_mut(),
+                &entropy_blob,
+                std::ptr::null(),
+                std::ptr::null(),
+                CRYPTPROTECT_UI_FORBIDDEN,
+                &mut out_blob,
+            )
+        };
+        if ok == 0 || out_blob.pb_data.is_null() {
+            return Err(anyhow!(
+                "CryptUnprotectData falló (clave ligada a otro usuario de Windows o corrupta)"
+            ));
+        }
+        let mut plain = unsafe {
+            std::slice::from_raw_parts(out_blob.pb_data, out_blob.cb_data as usize).to_vec()
+        };
+        unsafe {
+            std::ptr::write_bytes(out_blob.pb_data, 0, out_blob.cb_data as usize);
+            local_free(out_blob.pb_data.cast());
+        }
+        let res = plain.clone();
+        plain.fill(0);
+        Ok(res)
+    }
+
+    pub fn restrict_profile_dir_acl(dir: &std::path::Path) {
+        let Ok(user) = std::env::var("USERNAME") else {
+            return;
+        };
+        if user.trim().is_empty() {
+            return;
+        }
+        let principal = match std::env::var("USERDOMAIN") {
+            Ok(dom) if !dom.trim().is_empty() => format!("{}\\{}", dom.trim(), user.trim()),
+            _ => user.trim().to_string(),
+        };
+        let dir_str = clean_win_path(dir);
+        let grant_user = format!("{principal}:(OI)(CI)F");
+        // Best-effort: en USB FAT32/exFAT icacls falla de forma inocua sin romper modo portable.
+        let _ = Command::new("icacls")
+            .args([
+                &dir_str,
+                "/inheritance:r",
+                "/grant:r",
+                &grant_user,
+                "/grant:r",
+                "*S-1-5-18:(OI)(CI)F",
+            ])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output();
+    }
 }
 
 #[cfg(not(windows))]
@@ -1456,15 +1622,23 @@ mod win32_impl {
             .unwrap_or(0);
         ((secs / 3600) % 24) as u8
     }
+    pub fn dpapi_protect(_plaintext: &[u8]) -> Result<Vec<u8>> {
+        Err(anyhow::anyhow!("DPAPI solo disponible en Windows"))
+    }
+    pub fn dpapi_unprotect(_ciphertext: &[u8]) -> Result<Vec<u8>> {
+        Err(anyhow::anyhow!("DPAPI solo disponible en Windows"))
+    }
+    pub fn restrict_profile_dir_acl(_dir: &std::path::Path) {}
 }
 
 pub use win32_impl::{
     LiveMicCapture, acquire_profile_mutex, attach_or_alloc_console, cancel_voice_recording,
-    enable_drag_drop_by_title, flash_taskbar_by_title, idle_seconds, is_firewall_rule_present,
-    is_fullscreen_app_active, is_ptt_hotkey_pressed, is_windows_dark_mode,
-    is_windows_reduced_motion, local_hour_24, open_external_url, open_local_file,
-    open_native_emoji_picker, register_windows_toast_identity, request_firewall_rule_uac,
-    reveal_in_explorer, set_window_opacity_by_title, set_windows_startup, shake_window_by_title,
+    dpapi_protect, dpapi_unprotect, enable_drag_drop_by_title, flash_taskbar_by_title,
+    idle_seconds, is_firewall_rule_present, is_fullscreen_app_active, is_ptt_hotkey_pressed,
+    is_windows_dark_mode, is_windows_reduced_motion, local_hour_24, open_external_url,
+    open_local_file, open_native_emoji_picker, register_windows_toast_identity,
+    request_firewall_rule_uac, restrict_profile_dir_acl, reveal_in_explorer,
+    set_window_opacity_by_title, set_windows_startup, shake_window_by_title,
     show_toast_notification, start_system_event_listener, start_voice_recording,
     stop_and_save_voice_recording,
 };

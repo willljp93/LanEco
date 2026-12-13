@@ -3,7 +3,10 @@ use std::fmt;
 use thiserror::Error;
 
 /// Versión actual del protocolo binario LanEco.
-pub const PROTOCOL_VERSION: u16 = 1;
+/// v2 introduce mTLS obligatorio con TLS exporter binding, membresía explícita de canales,
+/// cifrado de canal con clave cacheada por canal y AAD `(channel, sender_peer_id, msg_id)`,
+/// e identidad compuesta `(sender_peer_id, msg_id)` en reacciones y fijados.
+pub const PROTOCOL_VERSION: u16 = 2;
 
 /// Máscara de capacidades soportadas por el nodo en `HandshakeHello`.
 pub const CAP_BASE: u32 = 1 << 0;
@@ -123,6 +126,14 @@ pub enum WirePayload {
         status_message: String,
     },
 
+    ChannelMembershipSync {
+        channels: Vec<String>,
+    },
+    ChannelMembershipUpdate {
+        channel: String,
+        joined: bool,
+    },
+
     ChannelMessage {
         channel: String,
         body: ChannelBody,
@@ -194,12 +205,14 @@ pub enum WirePayload {
 
     ReactionToggle {
         scope: ChatScope,
+        target_sender_peer_id: PeerId,
         target_msg_id: u64,
         emoji: String,
     },
 
     PinMessage {
         scope: ChatScope,
+        target_sender_peer_id: PeerId,
         target_msg_id: u64,
         pinned: bool,
     },
@@ -289,7 +302,6 @@ pub enum ChatScope {
 pub enum ChannelBody {
     PlainText(String),
     Encrypted {
-        salt: [u8; 16],
         nonce: [u8; 12],
         ciphertext: Vec<u8>,
     },
@@ -386,20 +398,53 @@ mod tests {
             postcard::from_bytes(&raw_beacon).expect("deserialización de beacon válida");
         assert_eq!(beacon, parsed_beacon);
 
-        let env = WireEnvelope {
-            protocol_version: PROTOCOL_VERSION,
-            msg_id: 1001,
-            timestamp_unix_ms: 1_730_000_000_000,
-            payload: WirePayload::ChannelMessage {
+        let samples = vec![
+            WirePayload::ChannelMessage {
                 channel: "#Main".to_string(),
                 body: ChannelBody::PlainText("Hola LAN P2P".to_string()),
                 reply_to_msg_id: None,
             },
-        };
-        let framed = encode_envelope(&env).expect("codificación de frame válida");
-        assert!(framed.len() > 4);
-        let decoded = decode_envelope_body(&framed[4..]).expect("decodificación válida");
-        assert_eq!(env, decoded);
+            WirePayload::ChannelMessage {
+                channel: "#Privado".to_string(),
+                body: ChannelBody::Encrypted {
+                    nonce: [3u8; 12],
+                    ciphertext: vec![1, 2, 3, 4],
+                },
+                reply_to_msg_id: Some(77),
+            },
+            WirePayload::ChannelMembershipSync {
+                channels: vec!["#Main".to_string(), "#Ops".to_string()],
+            },
+            WirePayload::ChannelMembershipUpdate {
+                channel: "#Ops".to_string(),
+                joined: true,
+            },
+            WirePayload::ReactionToggle {
+                scope: ChatScope::Channel("#Main".to_string()),
+                target_sender_peer_id: peer_id,
+                target_msg_id: 999,
+                emoji: "👍".to_string(),
+            },
+            WirePayload::PinMessage {
+                scope: ChatScope::Private,
+                target_sender_peer_id: peer_id,
+                target_msg_id: 555,
+                pinned: true,
+            },
+        ];
+
+        for (idx, payload) in samples.into_iter().enumerate() {
+            let env = WireEnvelope {
+                protocol_version: PROTOCOL_VERSION,
+                msg_id: 1001 + idx as u64,
+                timestamp_unix_ms: 1_730_000_000_000,
+                payload,
+            };
+            let framed = encode_envelope(&env).expect("codificación de frame válida");
+            assert!(framed.len() > 4);
+            let decoded = decode_envelope_body(&framed[4..]).expect("decodificación válida");
+            assert_eq!(env, decoded);
+        }
     }
 
     #[test]
@@ -413,5 +458,30 @@ mod tests {
         let raw = postcard::to_allocvec(&env).expect("serialización válida");
         let err = decode_envelope_body(&raw).expect_err("debe rechazar versión distinta");
         assert!(matches!(err, ProtocolError::UnsupportedVersion { .. }));
+    }
+
+    #[test]
+    fn rejects_oversized_and_malformed_frames() {
+        let oversized_payload = WireEnvelope {
+            protocol_version: PROTOCOL_VERSION,
+            msg_id: 1,
+            timestamp_unix_ms: 10,
+            payload: WirePayload::AvatarUpdate {
+                image_bytes: vec![0xAA; MAX_FRAME_BYTES + 16],
+            },
+        };
+        let enc_err = encode_envelope(&oversized_payload).expect_err("debe rechazar > MAX_FRAME");
+        assert!(matches!(enc_err, ProtocolError::FrameTooLarge { .. }));
+
+        let oversized_raw = vec![0u8; MAX_FRAME_BYTES + 1];
+        let dec_err = decode_envelope_body(&oversized_raw).expect_err("debe rechazar buffer > MAX");
+        assert!(matches!(dec_err, ProtocolError::FrameTooLarge { .. }));
+
+        let empty_err = decode_envelope_body(&[]).expect_err("buffer vacío inválido");
+        assert!(matches!(empty_err, ProtocolError::Codec(_)));
+
+        let garbage = vec![0xFFu8; 17];
+        let garbage_err = decode_envelope_body(&garbage).expect_err("bytes corruptos inválidos");
+        assert!(matches!(garbage_err, ProtocolError::Codec(_)));
     }
 }

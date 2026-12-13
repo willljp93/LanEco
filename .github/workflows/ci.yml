@@ -21,17 +21,17 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@61d71624c965c27bf88a6d68b6d3d92025e1d7b3 # master
         with:
           toolchain: stable
           targets: x86_64-pc-windows-msvc
           components: rustfmt, clippy
 
       - name: Rust cache
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: "laneco-win64"
           cache-on-failure: true
@@ -60,7 +60,7 @@ jobs:
           New-Item -ItemType File -Force -Path "dist/portable.flag" | Out-Null
 
       - name: Upload test artifact
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f35746cd9 # v7.0.2
         with:
           name: laneco-win64-test-bundle
           path: dist/

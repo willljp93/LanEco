@@ -1,8 +1,9 @@
 use crate::core::config::PrivacyConfig;
 use crate::core::protocol::{ChannelBody, PeerId};
+use crate::platform::windows::{dpapi_protect, dpapi_unprotect, restrict_profile_dir_acl};
 use anyhow::{Context, Result, anyhow};
 use argon2::Argon2;
-use chacha20poly1305::aead::{Aead, KeyInit};
+use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{ChaCha20Poly1305, Nonce};
 use ed25519_dalek::pkcs8::EncodePrivateKey;
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
@@ -10,17 +11,39 @@ use quinn::crypto::rustls::{QuicClientConfig, QuicServerConfig};
 use rand::RngCore;
 use rand::rngs::OsRng;
 use rcgen::{CertificateParams, KeyPair, PKCS_ED25519};
-use rustls::DigitallySignedStruct;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::CryptoProvider;
+use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
+use rustls::{DigitallySignedStruct, DistinguishedName, SignatureScheme};
 use rustls_pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName, UnixTime};
 use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
+use tracing::warn;
 
-const HANDSHAKE_DOMAIN_TAG: &[u8] = b"LANECO_V1_TLS_BIND:";
-const ALPN_LANECO: &[u8] = b"laneco/1";
+const HANDSHAKE_DOMAIN_TAG: &[u8] = b"LANECO_V2_TLS_BIND:";
+const ALPN_LANECO: &[u8] = b"laneco/2";
+pub const TLS_EXPORTER_LABEL: &[u8] = b"EXPORTER-laneco-handshake-v2";
+const DPAPI_KEY_MAGIC: &[u8] = b"LNECO_DP";
+
+#[cfg(test)]
+static CHANNEL_KDF_CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HandshakeRole {
+    Client,
+    Server,
+}
+
+impl HandshakeRole {
+    fn domain_bytes(self) -> &'static [u8] {
+        match self {
+            Self::Client => b"CLIENT:",
+            Self::Server => b"SERVER:",
+        }
+    }
+}
 
 #[derive(Clone)]
 pub struct NodeIdentity {
@@ -29,30 +52,78 @@ pub struct NodeIdentity {
 }
 
 impl NodeIdentity {
-    /// Carga `identity.key` (32 bytes Ed25519) desde el perfil o genera uno nuevo.
+    /// Carga `identity.key` desde el perfil (protegido con DPAPI CurrentUser en Windows,
+    /// migrando automáticamente claves heredadas de 32 bytes) o genera una identidad nueva.
     pub fn load_or_generate(profile_dir: &Path) -> Result<Self> {
+        let _ = fs::create_dir_all(profile_dir);
+        restrict_profile_dir_acl(profile_dir);
+        Self::load_or_generate_with_dpapi(profile_dir, dpapi_protect, dpapi_unprotect)
+    }
+
+    fn load_or_generate_with_dpapi<Fp, Fu>(
+        profile_dir: &Path,
+        protect: Fp,
+        unprotect: Fu,
+    ) -> Result<Self>
+    where
+        Fp: Fn(&[u8]) -> Result<Vec<u8>>,
+        Fu: Fn(&[u8]) -> Result<Vec<u8>>,
+    {
         let key_path = profile_dir.join("identity.key");
         let signing_key = if key_path.exists() {
             let bytes =
                 fs::read(&key_path).with_context(|| format!("No se pudo leer {:?}", key_path))?;
-            if bytes.len() != 32 {
+            if let Some(blob) = bytes.strip_prefix(DPAPI_KEY_MAGIC) {
+                let mut plain = unprotect(blob)
+                    .with_context(|| format!("No se pudo descifrar {:?}", key_path))?;
+                if plain.len() != 32 {
+                    plain.fill(0);
+                    return Err(anyhow!(
+                        "Archivo de identidad protegido corrupto {:?} (longitud descifrada {})",
+                        key_path,
+                        plain.len()
+                    ));
+                }
+                let mut seed = [0u8; 32];
+                seed.copy_from_slice(&plain);
+                plain.fill(0);
+                let key = SigningKey::from_bytes(&seed);
+                seed.fill(0);
+                key
+            } else if bytes.len() == 32 {
+                let mut seed = [0u8; 32];
+                seed.copy_from_slice(&bytes);
+                let key = SigningKey::from_bytes(&seed);
+                // Migración automática a formato protegido con DPAPI si está disponible.
+                if let Err(err) = write_protected_identity_file(&key_path, &seed, &protect) {
+                    warn!(
+                        error = %err,
+                        path = %key_path.display(),
+                        "No se pudo migrar identity.key heredado a formato DPAPI; se mantiene compatibilidad sin cifrar"
+                    );
+                }
+                seed.fill(0);
+                key
+            } else {
                 return Err(anyhow!(
-                    "Archivo de identidad corrupto {:?} (longitud {}, esperada 32)",
+                    "Archivo de identidad corrupto {:?} (longitud {})",
                     key_path,
                     bytes.len()
                 ));
             }
-            let mut seed = [0u8; 32];
-            seed.copy_from_slice(&bytes);
-            SigningKey::from_bytes(&seed)
         } else {
             let mut csprng = OsRng;
             let key = SigningKey::generate(&mut csprng);
-            let tmp = key_path.with_extension("key.tmp");
-            fs::write(&tmp, key.to_bytes())
-                .with_context(|| format!("No se pudo escribir {:?}", tmp))?;
-            fs::rename(&tmp, &key_path)
-                .with_context(|| format!("No se pudo guardar {:?}", key_path))?;
+            let mut raw_bytes = key.to_bytes();
+            if let Err(err) = write_protected_identity_file(&key_path, &raw_bytes, &protect) {
+                warn!(
+                    error = %err,
+                    path = %key_path.display(),
+                    "DPAPI no disponible; guardando identity.key en formato sin cifrar con ACL restringida"
+                );
+                write_atomic_bytes(&key_path, &raw_bytes)?;
+            }
+            raw_bytes.fill(0);
             key
         };
 
@@ -83,18 +154,58 @@ impl NodeIdentity {
         self.signing_key.verifying_key().to_bytes()
     }
 
-    pub fn sign_tls_binding(&self, tls_cert_blake3: &[u8; 32]) -> Vec<u8> {
-        let mut msg = Vec::with_capacity(HANDSHAKE_DOMAIN_TAG.len() + 32);
-        msg.extend_from_slice(HANDSHAKE_DOMAIN_TAG);
-        msg.extend_from_slice(tls_cert_blake3);
+    pub fn sign_tls_binding(
+        &self,
+        role: HandshakeRole,
+        tls_cert_blake3: &[u8; 32],
+        tls_exporter: &[u8; 32],
+    ) -> Vec<u8> {
+        let msg = build_tls_binding_message(role, tls_cert_blake3, tls_exporter);
         self.signing_key.sign(&msg).to_bytes().to_vec()
     }
+}
+
+fn write_atomic_bytes(path: &Path, data: &[u8]) -> Result<()> {
+    let tmp = path.with_extension("key.tmp");
+    fs::write(&tmp, data).with_context(|| format!("No se pudo escribir {:?}", tmp))?;
+    if path.exists() {
+        let _ = fs::remove_file(path);
+    }
+    fs::rename(&tmp, path).with_context(|| format!("No se pudo guardar {:?}", path))?;
+    Ok(())
+}
+
+fn write_protected_identity_file<Fp>(path: &Path, seed: &[u8; 32], protect: &Fp) -> Result<()>
+where
+    Fp: Fn(&[u8]) -> Result<Vec<u8>>,
+{
+    let blob = protect(seed)?;
+    let mut encoded = Vec::with_capacity(DPAPI_KEY_MAGIC.len() + blob.len());
+    encoded.extend_from_slice(DPAPI_KEY_MAGIC);
+    encoded.extend_from_slice(&blob);
+    write_atomic_bytes(path, &encoded)
+}
+
+fn build_tls_binding_message(
+    role: HandshakeRole,
+    tls_cert_blake3: &[u8; 32],
+    tls_exporter: &[u8; 32],
+) -> Vec<u8> {
+    let role_tag = role.domain_bytes();
+    let mut msg = Vec::with_capacity(HANDSHAKE_DOMAIN_TAG.len() + role_tag.len() + 64);
+    msg.extend_from_slice(HANDSHAKE_DOMAIN_TAG);
+    msg.extend_from_slice(role_tag);
+    msg.extend_from_slice(tls_cert_blake3);
+    msg.extend_from_slice(tls_exporter);
+    msg
 }
 
 pub fn verify_tls_binding(
     claimed_peer_id: PeerId,
     ed25519_pubkey: &[u8; 32],
-    tls_cert_blake3: &[u8; 32],
+    expected_role: HandshakeRole,
+    actual_tls_cert_blake3: &[u8; 32],
+    expected_tls_exporter: &[u8; 32],
     signature_bytes: &[u8],
 ) -> Result<()> {
     let derived = PeerId::from_pubkey(ed25519_pubkey);
@@ -111,13 +222,10 @@ pub fn verify_tls_binding(
         .map_err(|_| anyhow!("Longitud de firma Ed25519 inválida"))?;
     let signature = Signature::from_bytes(&sig_arr);
 
-    let mut msg = Vec::with_capacity(HANDSHAKE_DOMAIN_TAG.len() + 32);
-    msg.extend_from_slice(HANDSHAKE_DOMAIN_TAG);
-    msg.extend_from_slice(tls_cert_blake3);
-
+    let msg = build_tls_binding_message(expected_role, actual_tls_cert_blake3, expected_tls_exporter);
     verifying_key
         .verify_strict(&msg, &signature)
-        .map_err(|_| anyhow!("Firma Ed25519 del handshake inválida"))
+        .map_err(|_| anyhow!("Firma Ed25519 del handshake inválida para esta sesión TLS"))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -221,7 +329,80 @@ impl ServerCertVerifier for P2pServerCertVerifier {
         )
     }
 
-    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.provider
+            .signature_verification_algorithms
+            .supported_schemes()
+    }
+}
+
+#[derive(Debug)]
+struct P2pClientCertVerifier {
+    provider: Arc<CryptoProvider>,
+}
+
+impl P2pClientCertVerifier {
+    fn new(provider: Arc<CryptoProvider>) -> Arc<Self> {
+        Arc::new(Self { provider })
+    }
+}
+
+impl ClientCertVerifier for P2pClientCertVerifier {
+    fn root_hint_subjects(&self) -> &[DistinguishedName] {
+        &[]
+    }
+
+    fn offer_client_auth(&self) -> bool {
+        true
+    }
+
+    fn client_auth_mandatory(&self) -> bool {
+        true
+    }
+
+    fn verify_client_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        _intermediates: &[CertificateDer<'_>],
+        _now: UnixTime,
+    ) -> std::result::Result<ClientCertVerified, rustls::Error> {
+        if end_entity.is_empty() {
+            return Err(rustls::Error::InvalidCertificate(
+                rustls::CertificateError::BadEncoding,
+            ));
+        }
+        Ok(ClientCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> std::result::Result<HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls12_signature(
+            message,
+            cert,
+            dss,
+            &self.provider.signature_verification_algorithms,
+        )
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> std::result::Result<HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls13_signature(
+            message,
+            cert,
+            dss,
+            &self.provider.signature_verification_algorithms,
+        )
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
         self.provider
             .signature_verification_algorithms
             .supported_schemes()
@@ -257,8 +438,11 @@ pub fn build_quic_configs(
     let mut server_tls = rustls::ServerConfig::builder_with_provider(provider.clone())
         .with_protocol_versions(&[&rustls::version::TLS13])
         .context("Error configurando TLS 1.3 en servidor")?
-        .with_no_client_auth()
-        .with_single_cert(vec![cert_der], PrivateKeyDer::Pkcs8(pkcs8_der))
+        .with_client_cert_verifier(P2pClientCertVerifier::new(provider.clone()))
+        .with_single_cert(
+            vec![cert_der.clone()],
+            PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(pkcs8.as_bytes().to_vec())),
+        )
         .context("Error asignando certificado QUIC al servidor")?;
     server_tls.alpn_protocols = vec![ALPN_LANECO.to_vec()];
 
@@ -271,7 +455,8 @@ pub fn build_quic_configs(
         .context("Error configurando TLS 1.3 en cliente")?
         .dangerous()
         .with_custom_certificate_verifier(P2pServerCertVerifier::new(provider))
-        .with_no_client_auth();
+        .with_client_auth_cert(vec![cert_der], PrivateKeyDer::Pkcs8(pkcs8_der))
+        .context("Error asignando certificado mTLS al cliente")?;
     client_tls.alpn_protocols = vec![ALPN_LANECO.to_vec()];
 
     let quic_client_crypto =
@@ -293,7 +478,20 @@ pub fn build_quic_configs(
     Ok((server_config, client_config, cert_blake3))
 }
 
+pub fn derive_channel_salt(channel: &str) -> [u8; 16] {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"LANECO_CHANNEL_SALT_V2:");
+    hasher.update(channel.trim().to_ascii_lowercase().as_bytes());
+    let digest = hasher.finalize();
+    let mut salt = [0u8; 16];
+    salt.copy_from_slice(&digest.as_bytes()[..16]);
+    salt
+}
+
 pub fn derive_channel_key(password: &str, salt: &[u8; 16]) -> Result<[u8; 32]> {
+    #[cfg(test)]
+    CHANNEL_KDF_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+
     let mut key = [0u8; 32];
     Argon2::default()
         .hash_password_into(password.as_bytes(), salt, &mut key)
@@ -301,40 +499,75 @@ pub fn derive_channel_key(password: &str, salt: &[u8; 16]) -> Result<[u8; 32]> {
     Ok(key)
 }
 
-pub fn encrypt_channel_message(password: &str, plaintext: &str) -> Result<ChannelBody> {
-    let mut salt = [0u8; 16];
+pub fn derive_channel_key_for_channel(channel: &str, password: &str) -> Result<[u8; 32]> {
+    let salt = derive_channel_salt(channel);
+    derive_channel_key(password, &salt)
+}
+
+fn build_channel_aad(channel: &str, sender_peer_id: &PeerId, msg_id: u64) -> Vec<u8> {
+    let ch_bytes = channel.as_bytes();
+    let mut aad = Vec::with_capacity(16 + 4 + ch_bytes.len() + 32 + 8);
+    aad.extend_from_slice(b"LANECO_CH_AAD_V2");
+    aad.extend_from_slice(&(ch_bytes.len() as u32).to_be_bytes());
+    aad.extend_from_slice(ch_bytes);
+    aad.extend_from_slice(&sender_peer_id.0);
+    aad.extend_from_slice(&msg_id.to_be_bytes());
+    aad
+}
+
+pub fn encrypt_channel_message_with_key(
+    key: &[u8; 32],
+    channel: &str,
+    sender_peer_id: &PeerId,
+    msg_id: u64,
+    plaintext: &str,
+) -> Result<ChannelBody> {
     let mut nonce_bytes = [0u8; 12];
-    OsRng.fill_bytes(&mut salt);
     OsRng.fill_bytes(&mut nonce_bytes);
 
-    let key = derive_channel_key(password, &salt)?;
-    let cipher = ChaCha20Poly1305::new((&key).into());
+    let cipher = ChaCha20Poly1305::new(key.into());
     let nonce = Nonce::from_slice(&nonce_bytes);
+    let aad = build_channel_aad(channel, sender_peer_id, msg_id);
 
     let ciphertext = cipher
-        .encrypt(nonce, plaintext.as_bytes())
+        .encrypt(
+            nonce,
+            Payload {
+                msg: plaintext.as_bytes(),
+                aad: &aad,
+            },
+        )
         .map_err(|_| anyhow!("Error cifrando mensaje de canal"))?;
 
     Ok(ChannelBody::Encrypted {
-        salt,
         nonce: nonce_bytes,
         ciphertext,
     })
 }
 
-pub fn decrypt_channel_message(password: &str, body: &ChannelBody) -> Result<String> {
+pub fn decrypt_channel_message_with_key(
+    key: &[u8; 32],
+    channel: &str,
+    sender_peer_id: &PeerId,
+    msg_id: u64,
+    body: &ChannelBody,
+) -> Result<String> {
     match body {
-        ChannelBody::PlainText(text) => Ok(text.clone()),
-        ChannelBody::Encrypted {
-            salt,
-            nonce,
-            ciphertext,
-        } => {
-            let key = derive_channel_key(password, salt)?;
-            let cipher = ChaCha20Poly1305::new((&key).into());
+        ChannelBody::PlainText(_) => {
+            Err(anyhow!("Downgrade a texto plano rechazado en canal cifrado"))
+        }
+        ChannelBody::Encrypted { nonce, ciphertext } => {
+            let cipher = ChaCha20Poly1305::new(key.into());
+            let aad = build_channel_aad(channel, sender_peer_id, msg_id);
             let plaintext = cipher
-                .decrypt(Nonce::from_slice(nonce), ciphertext.as_slice())
-                .map_err(|_| anyhow!("Contraseña incorrecta o mensaje de canal corrupto"))?;
+                .decrypt(
+                    Nonce::from_slice(nonce),
+                    Payload {
+                        msg: ciphertext.as_slice(),
+                        aad: &aad,
+                    },
+                )
+                .map_err(|_| anyhow!("Contraseña incorrecta, AAD inválido o mensaje corrupto"))?;
             String::from_utf8(plaintext).context("El mensaje descifrado no es UTF-8 válido")
         }
     }
@@ -348,14 +581,57 @@ mod tests {
     fn identity_sign_and_verify_tls_binding() {
         let id = NodeIdentity::generate_ephemeral();
         let fake_cert_hash = [0xAB; 32];
-        let sig = id.sign_tls_binding(&fake_cert_hash);
+        let fake_exporter = [0x55; 32];
+        let sig = id.sign_tls_binding(HandshakeRole::Client, &fake_cert_hash, &fake_exporter);
 
-        verify_tls_binding(id.peer_id(), &id.public_key_bytes(), &fake_cert_hash, &sig)
-            .expect("firma válida debe verificarse");
+        verify_tls_binding(
+            id.peer_id(),
+            &id.public_key_bytes(),
+            HandshakeRole::Client,
+            &fake_cert_hash,
+            &fake_exporter,
+            &sig,
+        )
+        .expect("firma válida debe verificarse");
+
+        assert!(
+            verify_tls_binding(
+                id.peer_id(),
+                &id.public_key_bytes(),
+                HandshakeRole::Server,
+                &fake_cert_hash,
+                &fake_exporter,
+                &sig,
+            )
+            .is_err(),
+            "la firma de rol cliente no debe servir como servidor (reflexión)"
+        );
 
         let wrong_hash = [0xCD; 32];
         assert!(
-            verify_tls_binding(id.peer_id(), &id.public_key_bytes(), &wrong_hash, &sig).is_err()
+            verify_tls_binding(
+                id.peer_id(),
+                &id.public_key_bytes(),
+                HandshakeRole::Client,
+                &wrong_hash,
+                &fake_exporter,
+                &sig,
+            )
+            .is_err()
+        );
+
+        let other_exporter = [0x66; 32];
+        assert!(
+            verify_tls_binding(
+                id.peer_id(),
+                &id.public_key_bytes(),
+                HandshakeRole::Client,
+                &fake_cert_hash,
+                &other_exporter,
+                &sig,
+            )
+            .is_err(),
+            "el replay hacia otro exportador TLS debe fallar"
         );
     }
 
@@ -367,13 +643,112 @@ mod tests {
     }
 
     #[test]
-    fn channel_encryption_roundtrip_and_wrong_password() {
-        let body = encrypt_channel_message("secreto123", "Mensaje privado del canal")
-            .expect("cifrado válido");
-        let decrypted =
-            decrypt_channel_message("secreto123", &body).expect("descifrado con clave correcta");
-        assert_eq!(decrypted, "Mensaje privado del canal");
+    fn channel_encryption_cached_key_aad_and_downgrade_rejection() {
+        let sender = PeerId::from_pubkey(&[1u8; 32]);
+        let other_sender = PeerId::from_pubkey(&[2u8; 32]);
 
-        assert!(decrypt_channel_message("clave_erronea", &body).is_err());
+        let before = CHANNEL_KDF_CALLS.load(std::sync::atomic::Ordering::Relaxed);
+        let key = derive_channel_key_for_channel("#Privado", "secreto123").expect("derivación");
+        let after_join = CHANNEL_KDF_CALLS.load(std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(after_join, before + 1);
+
+        for idx in 1..=5u64 {
+            let body =
+                encrypt_channel_message_with_key(&key, "#Privado", &sender, idx, "Hola seguro")
+                    .expect("cifrado");
+            let plain =
+                decrypt_channel_message_with_key(&key, "#Privado", &sender, idx, &body)
+                    .expect("descifrado");
+            assert_eq!(plain, "Hola seguro");
+
+            // AAD inválido: otro canal, otro emisor u otro msg_id debe fallar
+            assert!(
+                decrypt_channel_message_with_key(&key, "#Otro", &sender, idx, &body).is_err()
+            );
+            assert!(
+                decrypt_channel_message_with_key(&key, "#Privado", &other_sender, idx, &body)
+                    .is_err()
+            );
+            assert!(
+                decrypt_channel_message_with_key(&key, "#Privado", &sender, idx + 1, &body)
+                    .is_err()
+            );
+        }
+        // Enviar/recibir 5 mensajes reutiliza clave cacheada sin volver a ejecutar Argon2
+        assert_eq!(
+            CHANNEL_KDF_CALLS.load(std::sync::atomic::Ordering::Relaxed),
+            after_join
+        );
+
+        let wrong_key = derive_channel_key_for_channel("#Privado", "otra_clave").expect("kdf");
+        let body =
+            encrypt_channel_message_with_key(&key, "#Privado", &sender, 42, "Secreto").unwrap();
+        assert!(decrypt_channel_message_with_key(&wrong_key, "#Privado", &sender, 42, &body).is_err());
+
+        // Rechaza downgrade a texto plano
+        assert!(
+            decrypt_channel_message_with_key(
+                &key,
+                "#Privado",
+                &sender,
+                43,
+                &ChannelBody::PlainText("ataque".to_string()),
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn legacy_identity_migrates_to_protected_format_and_preserves_peer_id() {
+        let dir = std::env::temp_dir().join(format!("laneco_id_mig_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("crear dir temp");
+
+        let legacy = SigningKey::generate(&mut OsRng);
+        let expected_peer = PeerId::from_pubkey(&legacy.verifying_key().to_bytes());
+        let key_path = dir.join("identity.key");
+        fs::write(&key_path, legacy.to_bytes()).expect("escribir formato legacy 32B");
+
+        let fake_protect = |raw: &[u8]| -> Result<Vec<u8>> {
+            Ok(raw.iter().map(|b| b ^ 0xA5).collect())
+        };
+        let fake_unprotect = |blob: &[u8]| -> Result<Vec<u8>> {
+            Ok(blob.iter().map(|b| b ^ 0xA5).collect())
+        };
+
+        let migrated = NodeIdentity::load_or_generate_with_dpapi(&dir, fake_protect, fake_unprotect)
+            .expect("migración válida");
+        assert_eq!(migrated.peer_id(), expected_peer);
+
+        let disk = fs::read(&key_path).expect("leer clave migrada");
+        assert!(disk.starts_with(DPAPI_KEY_MAGIC));
+
+        let reloaded = NodeIdentity::load_or_generate_with_dpapi(&dir, fake_protect, fake_unprotect)
+            .expect("recarga protegida");
+        assert_eq!(reloaded.peer_id(), expected_peer);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_dpapi_identity_roundtrip_and_migration() {
+        let dir = std::env::temp_dir().join(format!("laneco_dpapi_win_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("crear dir");
+
+        let legacy = SigningKey::generate(&mut OsRng);
+        let expected = PeerId::from_pubkey(&legacy.verifying_key().to_bytes());
+        fs::write(dir.join("identity.key"), legacy.to_bytes()).expect("escribir legacy");
+
+        let first = NodeIdentity::load_or_generate(&dir).expect("migrar con DPAPI");
+        assert_eq!(first.peer_id(), expected);
+        let raw_on_disk = fs::read(dir.join("identity.key")).expect("leer");
+        assert!(raw_on_disk.starts_with(DPAPI_KEY_MAGIC));
+
+        let second = NodeIdentity::load_or_generate(&dir).expect("leer DPAPI");
+        assert_eq!(second.peer_id(), expected);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

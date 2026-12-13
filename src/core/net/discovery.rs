@@ -1,0 +1,529 @@
+use super::{SharedState, try_connect_peer};
+use crate::core::protocol::{DiscoveryBeacon, PROTOCOL_VERSION, PeerId};
+use anyhow::{Context, Result, anyhow};
+use mdns_sd::{ServiceDaemon, ServiceEvent, ServiceInfo};
+use quinn::Endpoint;
+use socket2::{Domain, Protocol, SockAddr, Socket, Type};
+use std::collections::HashMap;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::net::UdpSocket;
+use tokio::sync::mpsc;
+use tokio::time::{Instant, interval};
+use tracing::warn;
+
+const MDNS_SERVICE_TYPE: &str = "_laneco._udp.local.";
+const DISCOVERY_INTERVAL_SECS: u64 = 12;
+const MAX_TRACKED_RATE_ENTRIES: usize = 1024;
+const BASE_BACKOFF_SECS: u64 = 2;
+const MAX_BACKOFF_SECS: u64 = 60;
+const MIN_RECONNECT_GAP: Duration = Duration::from_secs(2);
+
+#[derive(Debug, Clone)]
+pub struct NetworkInterfaceInfo {
+    pub name: String,
+    pub ip: Ipv4Addr,
+    pub is_loopback: bool,
+    pub is_likely_virtual: bool,
+}
+
+pub fn list_network_interfaces() -> Vec<NetworkInterfaceInfo> {
+    let Ok(ifaces) = if_addrs::get_if_addrs() else {
+        return Vec::new();
+    };
+
+    ifaces
+        .into_iter()
+        .filter_map(|iface| match iface.addr.ip() {
+            IpAddr::V4(ip) => {
+                let is_loopback = iface.is_loopback();
+                let lower = iface.name.to_ascii_lowercase();
+                let is_likely_virtual = lower.contains("docker")
+                    || lower.contains("wsl")
+                    || lower.contains("vethernet")
+                    || lower.contains("virtualbox")
+                    || lower.contains("vmware")
+                    || lower.contains("vbox");
+                Some(NetworkInterfaceInfo {
+                    name: iface.name,
+                    ip,
+                    is_loopback,
+                    is_likely_virtual,
+                })
+            }
+            IpAddr::V6(_) => None,
+        })
+        .collect()
+}
+
+pub(super) fn resolve_preferred_ipv4(preferred_iface: Option<&str>) -> Ipv4Addr {
+    let list = list_network_interfaces();
+    if let Some(pref) = preferred_iface
+        && let Some(found) = list.iter().find(|n| n.name == pref)
+    {
+        return found.ip;
+    }
+    list.iter()
+        .find(|n| !n.is_loopback && !n.is_likely_virtual)
+        .map(|n| n.ip)
+        .unwrap_or(Ipv4Addr::UNSPECIFIED)
+}
+
+pub(super) fn validate_discovery_beacon(
+    beacon: &DiscoveryBeacon,
+    local_peer_id: PeerId,
+    src_addr: SocketAddr,
+) -> Result<()> {
+    if beacon.protocol_version != PROTOCOL_VERSION {
+        return Err(anyhow!(
+            "Versión incompatible en beacon: {}",
+            beacon.protocol_version
+        ));
+    }
+    if beacon.peer_id == local_peer_id {
+        return Err(anyhow!("Beacon propio"));
+    }
+    if PeerId::from_pubkey(&beacon.ed25519_pubkey) != beacon.peer_id {
+        return Err(anyhow!("Beacon con peer_id inconsistente respecto a ed25519_pubkey"));
+    }
+    if beacon.quic_port < 1024 {
+        return Err(anyhow!(
+            "Beacon con puerto QUIC privilegiado o inválido ({})",
+            beacon.quic_port
+        ));
+    }
+    let ip = src_addr.ip();
+    if ip.is_unspecified() || ip.is_multicast() {
+        return Err(anyhow!("Beacon desde IP de origen inválida: {ip}"));
+    }
+    if beacon.nickname.len() > 64 {
+        return Err(anyhow!("Beacon con apodo excediendo límite"));
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone)]
+struct BackoffRecord {
+    last_attempt: Instant,
+    next_allowed: Instant,
+    failures: u32,
+}
+
+#[derive(Debug, Default)]
+pub(super) struct DiscoveryRateLimiter {
+    by_ip: HashMap<IpAddr, BackoffRecord>,
+    by_peer: HashMap<PeerId, BackoffRecord>,
+}
+
+impl DiscoveryRateLimiter {
+    pub(super) fn new() -> Self {
+        Self::default()
+    }
+
+    pub(super) fn allow_attempt(
+        &mut self,
+        ip: IpAddr,
+        peer_id: Option<PeerId>,
+        now: Instant,
+    ) -> bool {
+        if let Some(rec) = self.by_ip.get(&ip)
+            && now < rec.next_allowed
+        {
+            return false;
+        }
+        if let Some(pid) = peer_id
+            && let Some(rec) = self.by_peer.get(&pid)
+            && now < rec.next_allowed
+        {
+            return false;
+        }
+
+        Self::prune_if_full(&mut self.by_ip, now);
+        self.by_ip.insert(
+            ip,
+            BackoffRecord {
+                last_attempt: now,
+                next_allowed: now + MIN_RECONNECT_GAP,
+                failures: self.by_ip.get(&ip).map_or(0, |r| r.failures),
+            },
+        );
+        if let Some(pid) = peer_id {
+            Self::prune_if_full(&mut self.by_peer, now);
+            self.by_peer.insert(
+                pid,
+                BackoffRecord {
+                    last_attempt: now,
+                    next_allowed: now + MIN_RECONNECT_GAP,
+                    failures: self.by_peer.get(&pid).map_or(0, |r| r.failures),
+                },
+            );
+        }
+        true
+    }
+
+    pub(super) fn record_failure(
+        &mut self,
+        ip: IpAddr,
+        peer_id: Option<PeerId>,
+        now: Instant,
+    ) {
+        Self::bump_record(&mut self.by_ip, ip, now);
+        if let Some(pid) = peer_id {
+            Self::bump_record(&mut self.by_peer, pid, now);
+        }
+    }
+
+    pub(super) fn clear_backoff(&mut self, ip: IpAddr, peer_id: Option<PeerId>) {
+        self.by_ip.remove(&ip);
+        if let Some(pid) = peer_id {
+            self.by_peer.remove(&pid);
+        }
+    }
+
+    fn bump_record<K: Eq + std::hash::Hash + Copy>(
+        map: &mut HashMap<K, BackoffRecord>,
+        key: K,
+        now: Instant,
+    ) {
+        Self::prune_if_full(map, now);
+        let entry = map.entry(key).or_insert(BackoffRecord {
+            last_attempt: now,
+            next_allowed: now,
+            failures: 0,
+        });
+        entry.last_attempt = now;
+        entry.failures = entry.failures.saturating_add(1).min(8);
+        let exp = (entry.failures - 1).min(5);
+        let delay_secs = BASE_BACKOFF_SECS
+            .saturating_mul(1u64 << exp)
+            .min(MAX_BACKOFF_SECS);
+        entry.next_allowed = now + Duration::from_secs(delay_secs);
+    }
+
+    fn prune_if_full<K: Eq + std::hash::Hash + Copy>(
+        map: &mut HashMap<K, BackoffRecord>,
+        now: Instant,
+    ) {
+        if map.len() < MAX_TRACKED_RATE_ENTRIES {
+            return;
+        }
+        map.retain(|_, v| now < v.next_allowed);
+        if map.len() >= MAX_TRACKED_RATE_ENTRIES
+            && let Some(oldest_key) = map
+                .iter()
+                .min_by_key(|(_, v)| v.last_attempt)
+                .map(|(k, _)| *k)
+        {
+            map.remove(&oldest_key);
+        }
+    }
+}
+
+pub(super) async fn run_udp_discovery(
+    state: Arc<SharedState>,
+    endpoint: Endpoint,
+    mut manual_trigger: mpsc::Receiver<()>,
+) -> Result<()> {
+    if !state.network_cfg.enable_multicast && !state.network_cfg.enable_broadcast_fallback {
+        return Ok(());
+    }
+
+    let iface_ip = resolve_preferred_ipv4(state.network_cfg.preferred_interface.as_deref());
+    let mcast_ip: Ipv4Addr = state
+        .network_cfg
+        .multicast_group
+        .parse()
+        .unwrap_or(Ipv4Addr::new(239, 255, 77, 88));
+    let disc_port = state.network_cfg.discovery_port;
+
+    let socket = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))
+        .context("No se pudo crear socket UDP de descubrimiento")?;
+    socket
+        .set_reuse_address(true)
+        .context("Error configurando SO_REUSEADDR")?;
+
+    let bind_addr = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, disc_port));
+    socket
+        .bind(&SockAddr::from(bind_addr))
+        .with_context(|| format!("Error en bind UDP descubrimiento en {bind_addr}"))?;
+
+    if state.network_cfg.enable_multicast {
+        if let Err(err) = socket.join_multicast_v4(&mcast_ip, &iface_ip) {
+            warn!(error = %err, iface = %iface_ip, "Fallback multicast a UNSPECIFIED");
+            let _ = socket.join_multicast_v4(&mcast_ip, &Ipv4Addr::UNSPECIFIED);
+        }
+        let _ = socket.set_multicast_loop_v4(true);
+        if iface_ip != Ipv4Addr::UNSPECIFIED {
+            let _ = socket.set_multicast_if_v4(&iface_ip);
+        }
+    }
+    if state.network_cfg.enable_broadcast_fallback {
+        let _ = socket.set_broadcast(true);
+    }
+
+    socket.set_nonblocking(true)?;
+    let std_sock: std::net::UdpSocket = socket.into();
+    let udp = UdpSocket::from_std(std_sock)?;
+
+    let mcast_target = SocketAddr::V4(SocketAddrV4::new(mcast_ip, disc_port));
+    let bcast_target = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::BROADCAST, disc_port));
+
+    let mut tick = interval(Duration::from_secs(DISCOVERY_INTERVAL_SECS));
+    let mut recv_buf = [0u8; 2048];
+    let mut nonce: u64 = 1;
+
+    loop {
+        tokio::select! {
+            _ = tick.tick() => {
+                nonce = nonce.wrapping_add(1);
+                send_beacon(&state, &udp, mcast_target, bcast_target, nonce).await;
+            }
+            Some(()) = manual_trigger.recv() => {
+                nonce = nonce.wrapping_add(1);
+                send_beacon(&state, &udp, mcast_target, bcast_target, nonce).await;
+            }
+            Ok((len, src_addr)) = udp.recv_from(&mut recv_buf) => {
+                let Ok(beacon) = postcard::from_bytes::<DiscoveryBeacon>(&recv_buf[..len]) else {
+                    continue;
+                };
+                if validate_discovery_beacon(&beacon, state.identity.peer_id(), src_addr).is_err() {
+                    continue;
+                }
+                {
+                    let peers = state.peers.read().await;
+                    if peers.contains_key(&beacon.peer_id) {
+                        continue;
+                    }
+                }
+                let mut target = src_addr;
+                target.set_port(beacon.quic_port);
+                let allowed = {
+                    let mut limiter = state.discovery_limiter.write().await;
+                    limiter.allow_attempt(target.ip(), Some(beacon.peer_id), Instant::now())
+                };
+                if !allowed {
+                    continue;
+                }
+                let st = state.clone();
+                let ep = endpoint.clone();
+                let claimed_pid = beacon.peer_id;
+                tokio::spawn(async move {
+                    try_connect_peer(st, ep, target, Some(claimed_pid)).await;
+                });
+            }
+        }
+    }
+}
+
+async fn send_beacon(
+    state: &SharedState,
+    udp: &UdpSocket,
+    mcast_target: SocketAddr,
+    bcast_target: SocketAddr,
+    nonce: u64,
+) {
+    let beacon = DiscoveryBeacon {
+        protocol_version: PROTOCOL_VERSION,
+        peer_id: state.identity.peer_id(),
+        ed25519_pubkey: state.identity.public_key_bytes(),
+        nickname: state.nickname.read().await.clone(),
+        quic_port: state.network_cfg.quic_port,
+        status: *state.status.read().await,
+        nonce,
+    };
+
+    let Ok(bytes) = postcard::to_allocvec(&beacon) else {
+        return;
+    };
+
+    if state.network_cfg.enable_multicast {
+        let _ = udp.send_to(&bytes, mcast_target).await;
+    }
+    if state.network_cfg.enable_broadcast_fallback {
+        let _ = udp.send_to(&bytes, bcast_target).await;
+    }
+}
+
+pub(super) fn start_mdns_discovery(
+    state: Arc<SharedState>,
+    endpoint: Endpoint,
+) -> Option<ServiceDaemon> {
+    if !state.network_cfg.enable_mdns {
+        return None;
+    }
+
+    let daemon = match ServiceDaemon::new() {
+        Ok(d) => d,
+        Err(err) => {
+            warn!(error = %err, "No se pudo iniciar demonio mDNS");
+            return None;
+        }
+    };
+
+    let peer_hex = state.identity.peer_id().to_string();
+    let short = state.identity.peer_id().short_hex();
+    let instance_name = format!("laneco-{short}");
+    let host_name = format!("{short}.local.");
+    let pref_ip = resolve_preferred_ipv4(state.network_cfg.preferred_interface.as_deref());
+    let ip_str = if pref_ip == Ipv4Addr::UNSPECIFIED {
+        String::new()
+    } else {
+        pref_ip.to_string()
+    };
+
+    let proto_str = PROTOCOL_VERSION.to_string();
+    let props = [
+        ("peer_id", peer_hex.as_str()),
+        ("proto", proto_str.as_str()),
+    ];
+
+    if let Ok(mut svc) = ServiceInfo::new(
+        MDNS_SERVICE_TYPE,
+        &instance_name,
+        &host_name,
+        &ip_str,
+        state.network_cfg.quic_port,
+        &props[..],
+    ) {
+        if ip_str.is_empty() {
+            svc = svc.enable_addr_auto();
+        }
+        if let Err(err) = daemon.register(svc) {
+            warn!(error = %err, "Error registrando servicio mDNS");
+        }
+    }
+
+    if let Ok(receiver) = daemon.browse(MDNS_SERVICE_TYPE) {
+        let rt_handle = tokio::runtime::Handle::current();
+        let local_peer_hex = peer_hex;
+        let st_for_mdns = state.clone();
+        let _ = std::thread::Builder::new()
+            .name("laneco-mdns".to_string())
+            .spawn(move || {
+                while let Ok(event) = receiver.recv() {
+                    if let ServiceEvent::ServiceResolved(resolved) = event {
+                        if resolved.get_property_val_str("peer_id") == Some(local_peer_hex.as_str())
+                        {
+                            continue;
+                        }
+                        if let Some(proto_txt) = resolved.get_property_val_str("proto")
+                            && proto_txt.parse::<u16>().ok() != Some(PROTOCOL_VERSION)
+                        {
+                            continue;
+                        }
+                        let claimed_pid = resolved
+                            .get_property_val_str("peer_id")
+                            .and_then(PeerId::from_hex);
+                        if let Some(p_id) = claimed_pid {
+                            let already = rt_handle.block_on(async {
+                                st_for_mdns.peers.read().await.contains_key(&p_id)
+                            });
+                            if already {
+                                continue;
+                            }
+                        }
+                        let port = resolved.get_port();
+                        if port < 1024 {
+                            continue;
+                        }
+                        for ipv4 in resolved.get_addresses_v4() {
+                            if ipv4.is_unspecified() || ipv4.is_multicast() {
+                                continue;
+                            }
+                            let target = SocketAddr::V4(SocketAddrV4::new(ipv4, port));
+                            let st = st_for_mdns.clone();
+                            let ep = endpoint.clone();
+                            rt_handle.spawn(async move {
+                                try_connect_peer(st, ep, target, claimed_pid).await;
+                            });
+                        }
+                    }
+                }
+            });
+    }
+
+    Some(daemon)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::crypto::NodeIdentity;
+    use crate::core::protocol::PresenceStatus;
+
+    #[test]
+    fn discovery_ignores_inconsistent_peer_id_and_privileged_port() {
+        let local = NodeIdentity::generate_ephemeral();
+        let remote = NodeIdentity::generate_ephemeral();
+        let src: SocketAddr = "192.168.1.50:45556".parse().unwrap();
+
+        let valid = DiscoveryBeacon {
+            protocol_version: PROTOCOL_VERSION,
+            peer_id: remote.peer_id(),
+            ed25519_pubkey: remote.public_key_bytes(),
+            nickname: "PeerRemoto".to_string(),
+            quic_port: 45555,
+            status: PresenceStatus::Available,
+            nonce: 1,
+        };
+        assert!(validate_discovery_beacon(&valid, local.peer_id(), src).is_ok());
+
+        let mismatched_pid = DiscoveryBeacon {
+            ed25519_pubkey: local.public_key_bytes(),
+            ..valid.clone()
+        };
+        assert!(validate_discovery_beacon(&mismatched_pid, local.peer_id(), src).is_err());
+
+        let priv_port = DiscoveryBeacon {
+            quic_port: 80,
+            ..valid.clone()
+        };
+        assert!(validate_discovery_beacon(&priv_port, local.peer_id(), src).is_err());
+
+        let zero_port = DiscoveryBeacon {
+            quic_port: 0,
+            ..valid.clone()
+        };
+        assert!(validate_discovery_beacon(&zero_port, local.peer_id(), src).is_err());
+
+        let wrong_proto = DiscoveryBeacon {
+            protocol_version: PROTOCOL_VERSION + 1,
+            ..valid
+        };
+        assert!(validate_discovery_beacon(&wrong_proto, local.peer_id(), src).is_err());
+    }
+
+    #[test]
+    fn discovery_rate_limiter_enforces_exponential_backoff_and_bounds() {
+        let mut limiter = DiscoveryRateLimiter::new();
+        let ip: IpAddr = "10.0.0.42".parse().unwrap();
+        let peer = PeerId::from_pubkey(&[9u8; 32]);
+        let t0 = Instant::now();
+
+        assert!(limiter.allow_attempt(ip, Some(peer), t0));
+        assert!(!limiter.allow_attempt(ip, Some(peer), t0 + Duration::from_millis(500)));
+
+        limiter.record_failure(ip, Some(peer), t0);
+        // 1 fallo => 2s backoff
+        assert!(!limiter.allow_attempt(ip, Some(peer), t0 + Duration::from_secs(1)));
+
+        limiter.record_failure(ip, Some(peer), t0 + Duration::from_secs(3));
+        // 2 fallos => 4s backoff
+        assert!(
+            !limiter.allow_attempt(ip, Some(peer), t0 + Duration::from_secs(5)),
+            "debe esperar backoff exponencial"
+        );
+        assert!(limiter.allow_attempt(ip, Some(peer), t0 + Duration::from_secs(8)));
+
+        limiter.clear_backoff(ip, Some(peer));
+        assert!(limiter.allow_attempt(ip, Some(peer), t0));
+
+        // Comprobar cota máxima ante inundación de IPs distintas
+        for idx in 0..1500u32 {
+            let flood_ip = IpAddr::V4(Ipv4Addr::new(10, 1, ((idx >> 8) & 0xFF) as u8, (idx & 0xFF) as u8));
+            let _ = limiter.allow_attempt(flood_ip, None, t0);
+        }
+        assert!(limiter.by_ip.len() <= MAX_TRACKED_RATE_ENTRIES);
+    }
+}

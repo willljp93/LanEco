@@ -2,6 +2,7 @@
 
 mod cli;
 mod core;
+mod message_codec;
 mod platform;
 
 use anyhow::{Context, Result};
@@ -23,8 +24,9 @@ use core::net::{
 use core::protocol::{ChatScope, PeerId, PresenceStatus, VoiceSignalKind};
 use core::storage::{
     DELIVERY_ACKED, DELIVERY_QUEUED, DELIVERY_SENT, HistoryStore, PollRecord, ReactionSummary,
-    StoredMessage,
+    StoredMessage, lookup_reactions,
 };
+use message_codec::*;
 use platform::audio::{
     CallRingtonePlayer, LiveVoicePlayback, SoundEvent, VoicePlayer, format_duration_mm_ss,
     play_sound_for_event, wav_duration_secs,
@@ -46,7 +48,7 @@ use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tracing::{error, info, warn};
@@ -118,10 +120,6 @@ fn format_ts_from_ms(ms: u64, short: bool) -> String {
 
 fn format_hms_from_ms(ms: u64) -> String {
     format_ts_from_ms(ms, false)
-}
-
-fn next_client_wire_id(counter: &AtomicU64) -> u64 {
-    counter.fetch_add(1, Ordering::Relaxed)
 }
 
 fn show_ui_toast(ui: &MainWindow, seq: &Arc<AtomicUsize>, text: &str) {
@@ -211,86 +209,6 @@ fn apply_tombstone_to_item(row: &mut ChatMessageItem, placeholder: &str) {
     apply_reactions_to_item(row, &[]);
 }
 
-fn extract_first_url(text: &str) -> String {
-    for token in text.split_whitespace() {
-        let trimmed = token.trim_end_matches([',', '.', ')', ']', ';', '!']);
-        if trimmed.starts_with("https://") || trimmed.starts_with("http://") {
-            return trimmed.to_string();
-        }
-    }
-    String::new()
-}
-
-fn soft_wrap_long_tokens(input: &str) -> String {
-    let mut out = String::with_capacity(input.len() + 16);
-    let mut run = 0usize;
-    for ch in input.chars() {
-        if ch.is_whitespace() || ch == '-' || ch == '\u{200B}' {
-            out.push(ch);
-            run = 0;
-        } else {
-            if run >= 14 {
-                out.push('\u{200B}');
-                run = 0;
-            }
-            out.push(ch);
-            run += 1;
-        }
-    }
-    out
-}
-
-fn parse_hex_color(raw: &str, fallback_dark: bool) -> slint::Color {
-    let clean = raw.trim().trim_start_matches('#');
-    if clean.len() == 6
-        && let (Ok(r), Ok(g), Ok(b)) = (
-            u8::from_str_radix(&clean[0..2], 16),
-            u8::from_str_radix(&clean[2..4], 16),
-            u8::from_str_radix(&clean[4..6], 16),
-        )
-    {
-        return slint::Color::from_rgb_u8(r, g, b);
-    }
-    if fallback_dark {
-        slint::Color::from_rgb_u8(30, 41, 59)
-    } else {
-        slint::Color::from_rgb_u8(226, 232, 240)
-    }
-}
-
-const IMAGE_BODY_PREFIX: &str = "[[IMAGE:";
-const FOLDER_BODY_PREFIX: &str = "[[FOLDER:";
-const FILE_BODY_PREFIX: &str = "[[FILE:";
-const AUDIO_BODY_PREFIX: &str = "[[AUDIO:";
-const QUOTE_BODY_PREFIX: &str = "[[QUOTE:";
-const POLL_BODY_PREFIX: &str = "[[POLL:";
-
-fn encode_poll_body(poll_id: &str) -> String {
-    format!("{POLL_BODY_PREFIX}{poll_id}]]")
-}
-
-fn parse_poll_body(body: &str) -> Option<&str> {
-    let rest = body.strip_prefix(POLL_BODY_PREFIX)?;
-    let end_idx = rest.find("]]")?;
-    Some(rest[..end_idx].trim())
-}
-
-fn detect_image_ext(bytes: &[u8]) -> &'static str {
-    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        "png"
-    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
-        "jpg"
-    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
-        "gif"
-    } else if bytes.starts_with(b"BM") {
-        "bmp"
-    } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
-        "webp"
-    } else {
-        "png"
-    }
-}
-
 fn load_slint_image(path: &Path) -> Option<slint::Image> {
     match slint::Image::load_from_path(path) {
         Ok(img) => Some(img),
@@ -299,183 +217,6 @@ fn load_slint_image(path: &Path) -> Option<slint::Image> {
             None
         }
     }
-}
-
-fn sanitize_token(s: &str, max_chars: usize) -> String {
-    let cleaned = s
-        .replace(['|', '\r', '\n'], " ")
-        .replace("]]", "]")
-        .trim()
-        .to_string();
-    cleaned.chars().take(max_chars).collect()
-}
-
-fn count_dir_files(dir: &Path) -> usize {
-    let mut stack = vec![dir.to_path_buf()];
-    let mut total = 0usize;
-    while let Some(cur) = stack.pop() {
-        let Ok(rd) = std::fs::read_dir(&cur) else {
-            continue;
-        };
-        for entry in rd.flatten() {
-            let p = entry.path();
-            if p.is_dir() {
-                stack.push(p);
-            } else if p.is_file() {
-                total = total.saturating_add(1);
-                if total >= 50_000 {
-                    return total;
-                }
-            }
-        }
-    }
-    total
-}
-
-fn format_bytes_human(bytes: u64) -> String {
-    if bytes < 1024 {
-        format!("{bytes} B")
-    } else if bytes < 1024 * 1024 {
-        format!("{:.1} KB", bytes as f64 / 1024.0)
-    } else if bytes < 1024 * 1024 * 1024 {
-        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
-    } else {
-        format!("{:.2} GB", bytes as f64 / (1024.0 * 1024.0 * 1024.0))
-    }
-}
-
-fn encode_image_body(path: &Path, caption: &str) -> String {
-    let p = path.to_string_lossy();
-    if caption.is_empty() {
-        format!("{IMAGE_BODY_PREFIX}{p}]]")
-    } else {
-        format!("{IMAGE_BODY_PREFIX}{p}]]\n{caption}")
-    }
-}
-
-fn parse_image_body(body: &str) -> Option<(PathBuf, String)> {
-    let rest = body.strip_prefix(IMAGE_BODY_PREFIX)?;
-    let end_idx = rest.find("]]")?;
-    let path_str = &rest[..end_idx];
-    let caption = rest[end_idx + 2..]
-        .trim_start_matches(['\r', '\n'])
-        .to_string();
-    Some((PathBuf::from(path_str), caption))
-}
-
-fn encode_folder_body(path: &Path, file_count: usize, name: &str) -> String {
-    let p = path.to_string_lossy();
-    let safe_name = sanitize_token(name, 160);
-    format!("{FOLDER_BODY_PREFIX}{p}|{file_count}|{safe_name}]]")
-}
-
-fn parse_folder_body(body: &str) -> Option<(PathBuf, usize, String)> {
-    let rest = body.strip_prefix(FOLDER_BODY_PREFIX)?;
-    let end_idx = rest.find("]]")?;
-    let inner = &rest[..end_idx];
-    let mut parts = inner.splitn(3, '|');
-    let path_str = parts.next()?;
-    let count = parts
-        .next()
-        .and_then(|s| s.parse::<usize>().ok())
-        .unwrap_or(0);
-    let name = parts
-        .next()
-        .map(ToString::to_string)
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| {
-            Path::new(path_str)
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "Carpeta".to_string())
-        });
-    Some((PathBuf::from(path_str), count, name))
-}
-
-fn encode_file_body(path: &Path, meta: &str, name: &str) -> String {
-    let p = path.to_string_lossy();
-    let safe_meta = sanitize_token(meta, 80);
-    let safe_name = sanitize_token(name, 160);
-    format!("{FILE_BODY_PREFIX}{p}|{safe_meta}|{safe_name}]]")
-}
-
-fn parse_file_body(body: &str) -> Option<(PathBuf, String, String)> {
-    let rest = body.strip_prefix(FILE_BODY_PREFIX)?;
-    let end_idx = rest.find("]]")?;
-    let inner = &rest[..end_idx];
-    let mut parts = inner.splitn(3, '|');
-    let path_str = parts.next()?;
-    let meta = parts.next().unwrap_or_default().to_string();
-    let name = parts
-        .next()
-        .map(ToString::to_string)
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| {
-            Path::new(path_str)
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "Archivo".to_string())
-        });
-    Some((PathBuf::from(path_str), meta, name))
-}
-
-fn encode_audio_body(path: &Path, duration_secs: u32) -> String {
-    let p = path.to_string_lossy();
-    format!("{AUDIO_BODY_PREFIX}{p}|{duration_secs}]]")
-}
-
-fn parse_audio_body(body: &str) -> Option<(PathBuf, u32)> {
-    let rest = body.strip_prefix(AUDIO_BODY_PREFIX)?;
-    let end_idx = rest.find("]]")?;
-    let inner = &rest[..end_idx];
-    let mut parts = inner.splitn(2, '|');
-    let path_str = parts.next()?;
-    let secs = parts
-        .next()
-        .and_then(|s| s.parse::<u32>().ok())
-        .unwrap_or(0);
-    Some((PathBuf::from(path_str), secs))
-}
-
-fn encode_quote_prefix(sender: &str, preview: &str, body: &str) -> String {
-    let s = sanitize_token(sender, 48);
-    let p = sanitize_token(preview, 140);
-    format!("{QUOTE_BODY_PREFIX}{s}|{p}]]\n{body}")
-}
-
-fn extract_quote_prefix(body: &str) -> (String, String, &str) {
-    if let Some(rest) = body.strip_prefix(QUOTE_BODY_PREFIX)
-        && let Some(end_idx) = rest.find("]]")
-    {
-        let header = &rest[..end_idx];
-        let clean = rest[end_idx + 2..].trim_start_matches(['\r', '\n']);
-        if let Some((snd, prv)) = header.split_once('|') {
-            return (snd.trim().to_string(), prv.trim().to_string(), clean);
-        }
-        return (String::new(), header.trim().to_string(), clean);
-    }
-    if let Some(rest) = body.strip_prefix("[Cita: ")
-        && let Some(end_idx) = rest.find("] ")
-    {
-        let inner = &rest[..end_idx];
-        let clean = &rest[end_idx + 2..];
-        if let Some((snd, prv)) = inner.split_once(": ") {
-            return (snd.trim().to_string(), prv.trim().to_string(), clean);
-        }
-        return (String::new(), inner.trim().to_string(), clean);
-    }
-    if let Some(rest) = body.strip_prefix("[Resp #")
-        && let Some(end_idx) = rest.find("] ")
-    {
-        let num = &rest[..end_idx];
-        let clean = &rest[end_idx + 2..];
-        return (
-            format!("Mensaje #{num}"),
-            "Respuesta al mensaje citado".to_string(),
-            clean,
-        );
-    }
-    (String::new(), String::new(), body)
 }
 
 fn resolve_sender_avatar(
@@ -544,6 +285,7 @@ fn empty_chat_message_item() -> ChatMessageItem {
         db_id: 0,
         wire_id: "".into(),
         sender_id: "".into(),
+        sender_full_id: "".into(),
         sender: "".into(),
         timestamp: "".into(),
         text: "".into(),
@@ -753,6 +495,61 @@ fn refresh_offline_queue_count(
     }
 }
 
+fn row_matches_sender(row: &ChatMessageItem, sender_full: &str, sender_short: &str) -> bool {
+    let row_full = row.sender_full_id.as_str();
+    if !row_full.is_empty() && !sender_full.is_empty() {
+        row_full == sender_full
+    } else if !sender_short.is_empty() {
+        row.sender_id.as_str() == sender_short
+    } else {
+        true
+    }
+}
+
+fn resolve_row_sender_peer_id(
+    ui: &MainWindow,
+    dir: &Arc<Mutex<HashMap<String, PeerDirEntry>>>,
+    local_peer: PeerId,
+    db_id: i32,
+    wire_str: &str,
+) -> (String, String, Option<PeerId>) {
+    let local_full = local_peer.to_string();
+    let local_short = local_peer.short_hex();
+    if let Some(model) = ui
+        .get_messages()
+        .as_any()
+        .downcast_ref::<VecModel<ChatMessageItem>>()
+    {
+        for i in 0..model.row_count() {
+            if let Some(row) = model.row_data(i) {
+                let matches_db = db_id > 0 && row.db_id == db_id;
+                let matches_wire = !wire_str.is_empty() && row.wire_id.as_str() == wire_str;
+                if matches_db || matches_wire {
+                    if row.is_own {
+                        return (local_full, local_short, Some(local_peer));
+                    }
+                    let r_full = row.sender_full_id.to_string();
+                    let r_short = row.sender_id.to_string();
+                    let parsed = PeerId::from_hex(&r_full).or_else(|| {
+                        dir.lock()
+                            .ok()
+                            .and_then(|g| g.get(&r_short).map(|e| e.peer_id))
+                    });
+                    let key_full = if !r_full.is_empty() {
+                        r_full
+                    } else if let Some(pid) = parsed {
+                        pid.to_string()
+                    } else {
+                        String::new()
+                    };
+                    return (key_full, r_short, parsed);
+                }
+            }
+        }
+    }
+    (String::new(), String::new(), None)
+}
+
 fn refresh_scope_reactions_in_ui(
     ui: &MainWindow,
     hist: &HistoryStore,
@@ -778,7 +575,12 @@ fn refresh_scope_reactions_in_ui(
                     .or_else(|| (row.db_id > 0).then_some(row.db_id as u64))
                     .unwrap_or(0);
                 if key > 0 {
-                    let list = map.get(&key).map(Vec::as_slice).unwrap_or(&[]);
+                    let list = lookup_reactions(
+                        &map,
+                        row.sender_full_id.as_str(),
+                        row.sender_id.as_str(),
+                        key,
+                    );
                     apply_reactions_to_item(&mut row, list);
                     model.set_row_data(i, row);
                 }
@@ -815,6 +617,7 @@ fn build_chat_item(
     db_id: i32,
     wire_id: &str,
     sender_id: &str,
+    sender_full_id: &str,
     sender: &str,
     timestamp: String,
     body: &str,
@@ -836,6 +639,7 @@ fn build_chat_item(
     item.db_id = db_id;
     item.wire_id = wire_id.into();
     item.sender_id = sender_id.into();
+    item.sender_full_id = sender_full_id.into();
     item.sender = sender.into();
     item.timestamp = timestamp.into();
     item.reply_sender = reply_sender.into();
@@ -1043,11 +847,13 @@ fn dispatch_outbound_paths(
             continue;
         };
 
+        let local_full = ui.get_local_peer_full().to_string();
         let db_id = match hist.insert_message(&StoredMessage {
             id: 0,
             scope_type: scope_type.to_string(),
             scope_name: scope_name.clone(),
             sender_peer_id: local_short.to_string(),
+            sender_peer_full: local_full.clone(),
             sender_nick: my_nick.clone(),
             body: body.clone(),
             is_system: false,
@@ -1071,6 +877,7 @@ fn dispatch_outbound_paths(
                 db_id,
                 "",
                 local_short,
+                &local_full,
                 &my_nick,
                 ts_str,
                 &body,
@@ -1614,10 +1421,13 @@ fn load_scope_messages_with_target(
         let reactions_map = hist
             .load_reactions_for_scope(scope_type, scope_name, local_short)
             .unwrap_or_default();
+        let local_full = ui.get_local_peer_full().to_string();
         match hist.load_recent_including(scope_type, scope_name, target_db_id, 100) {
             Ok(saved) => {
                 for m in saved {
-                    let is_own = !m.is_system && m.sender_peer_id == local_short;
+                    let is_own = !m.is_system
+                        && (m.sender_peer_id == local_short
+                            || (!local_full.is_empty() && m.sender_peer_full == local_full));
                     let ts = if show_ts {
                         format_ts_from_ms(m.timestamp_unix_ms, short_ts)
                     } else {
@@ -1638,6 +1448,7 @@ fn load_scope_messages_with_target(
                         m.id as i32,
                         &wire_str,
                         &m.sender_peer_id,
+                        &m.sender_peer_full,
                         &m.sender_nick,
                         ts,
                         &m.body,
@@ -1664,7 +1475,13 @@ fn load_scope_messages_with_target(
                     } else {
                         m.id.max(0) as u64
                     };
-                    if let Some(rlist) = reactions_map.get(&rkey) {
+                    let rlist = lookup_reactions(
+                        &reactions_map,
+                        &m.sender_peer_full,
+                        &m.sender_peer_id,
+                        rkey,
+                    );
+                    if !rlist.is_empty() {
                         apply_reactions_to_item(&mut item, rlist);
                     }
                     if item.has_poll
@@ -2036,7 +1853,6 @@ fn run() -> Result<()> {
     }
 
     let toast_seq = Arc::new(AtomicUsize::new(0));
-    let client_wire_seq = Arc::new(AtomicU64::new((now_unix_ms() << 20).max(1)));
     let voice_player = VoicePlayer::new();
     let ringtone_player = CallRingtonePlayer::new();
     let playing_audio_path = Arc::new(Mutex::new(String::new()));
@@ -2058,6 +1874,7 @@ fn run() -> Result<()> {
     let dropzone_model = Rc::new(VecModel::<DropzoneItem>::default());
     let search_results_model = Rc::new(VecModel::<SearchResultItem>::default());
     let local_short_init = identity.peer_id().short_hex();
+    let local_full_init = identity.peer_id().to_string();
     let init_reactions = history
         .load_reactions_for_scope("channel", "#Main", &local_short_init)
         .unwrap_or_default();
@@ -2072,7 +1889,8 @@ fn run() -> Result<()> {
                 None
             };
             for m in saved {
-                let is_own = !m.is_system && m.sender_peer_id == local_short_init;
+                let is_own = !m.is_system
+                    && (m.sender_peer_id == local_short_init || m.sender_peer_full == local_full_init);
                 let ts = if show_ts {
                     format_ts_from_ms(m.timestamp_unix_ms, short_ts)
                 } else {
@@ -2100,6 +1918,7 @@ fn run() -> Result<()> {
                     m.id as i32,
                     &wire_str,
                     &m.sender_peer_id,
+                    &m.sender_peer_full,
                     &m.sender_nick,
                     ts,
                     &m.body,
@@ -2121,7 +1940,13 @@ fn run() -> Result<()> {
                 } else {
                     m.id.max(0) as u64
                 };
-                if let Some(rlist) = init_reactions.get(&rkey) {
+                let rlist = lookup_reactions(
+                    &init_reactions,
+                    &m.sender_peer_full,
+                    &m.sender_peer_id,
+                    rkey,
+                );
+                if !rlist.is_empty() {
                     apply_reactions_to_item(&mut item, rlist);
                 }
                 if item.has_poll
@@ -3135,7 +2960,7 @@ fn run() -> Result<()> {
             hist: &'a HistoryStore,
             dir: &'a Arc<Mutex<HashMap<String, PeerDirEntry>>>,
             local_short: &'a str,
-            wire_seq: &'a Arc<AtomicU64>,
+            local_full: &'a str,
         }
 
         fn dispatch_forward_item(
@@ -3261,6 +3086,7 @@ fn run() -> Result<()> {
                         scope_type: scope_type.to_string(),
                         scope_name: scope_name.clone(),
                         sender_peer_id: ctx.local_short.to_string(),
+                        sender_peer_full: ctx.local_full.to_string(),
                         sender_nick: my_nick.clone(),
                         body: body.clone(),
                         is_system: false,
@@ -3280,6 +3106,7 @@ fn run() -> Result<()> {
                             db_id,
                             "",
                             ctx.local_short,
+                            ctx.local_full,
                             &my_nick,
                             ts_str,
                             &body,
@@ -3356,7 +3183,7 @@ fn run() -> Result<()> {
                 format!("[Reenviado de {sender_str}] {base_content}")
             };
 
-            let wire_id = next_client_wire_id(ctx.wire_seq);
+            let wire_id = random_wire_id();
             let db_id = ctx
                 .hist
                 .insert_message(&StoredMessage {
@@ -3364,6 +3191,7 @@ fn run() -> Result<()> {
                     scope_type: scope_type.to_string(),
                     scope_name: scope_name.clone(),
                     sender_peer_id: ctx.local_short.to_string(),
+                    sender_peer_full: ctx.local_full.to_string(),
                     sender_nick: my_nick.clone(),
                     body: fwd_text.clone(),
                     is_system: false,
@@ -3383,6 +3211,7 @@ fn run() -> Result<()> {
                         db_id,
                         &wire_id.to_string(),
                         ctx.local_short,
+                        ctx.local_full,
                         &my_nick,
                         ts_str,
                         &fwd_text,
@@ -3429,7 +3258,7 @@ fn run() -> Result<()> {
         let hist = history.clone();
         let dir_fwd = peer_directory.clone();
         let local_short_fwd = identity.peer_id().short_hex();
-        let wire_seq = client_wire_seq.clone();
+        let local_full_fwd = identity.peer_id().to_string();
         let ts = toast_seq.clone();
         main_window.on_forward_message_clicked(
             move |target_kind, target_id, target_label, raw_text, orig_sender, link_url| {
@@ -3444,7 +3273,7 @@ fn run() -> Result<()> {
                     hist: &hist,
                     dir: &dir_fwd,
                     local_short: &local_short_fwd,
-                    wire_seq: &wire_seq,
+                    local_full: &local_full_fwd,
                 };
                 let payload = ForwardItemInput {
                     raw_text: raw_text.to_string(),
@@ -3478,7 +3307,7 @@ fn run() -> Result<()> {
         let hist_b = history.clone();
         let dir_b = peer_directory.clone();
         let local_short_b = identity.peer_id().short_hex();
-        let wire_seq_b = client_wire_seq.clone();
+        let local_full_b = identity.peer_id().to_string();
         let ts_b = toast_seq.clone();
         main_window.on_forward_selected_clicked(move |target_kind, target_id, target_label| {
             let Some(ui) = ui_weak_b.upgrade() else {
@@ -3519,7 +3348,7 @@ fn run() -> Result<()> {
                 hist: &hist_b,
                 dir: &dir_b,
                 local_short: &local_short_b,
-                wire_seq: &wire_seq_b,
+                local_full: &local_full_b,
             };
             let mut sent_cnt = 0usize;
             let mut last_err: Option<String> = None;
@@ -3699,6 +3528,7 @@ fn run() -> Result<()> {
         let cfg_ed = shared_config.clone();
         let dir_edit = peer_directory.clone();
         let local_short_edit = identity.peer_id().short_hex();
+        let local_full_edit = identity.peer_id().to_string();
         let ts = toast_seq.clone();
         main_window.on_edit_message_submitted(move |db_id, wire_id_str, raw_new_text| {
             let new_text = raw_new_text.trim().to_string();
@@ -3716,7 +3546,12 @@ fn run() -> Result<()> {
                     error!(db_id, error = %err, "Error actualizando mensaje editado en SQLite");
                 }
             } else if wire_id > 0
-                && let Err(err) = hist.update_message_by_wire(&local_short_edit, wire_id, &new_text)
+                && let Err(err) = hist.update_message_by_wire(
+                    &local_full_edit,
+                    &local_short_edit,
+                    wire_id,
+                    &new_text,
+                )
             {
                 error!(wire_id, error = %err, "Error actualizando mensaje editado por wire_id");
             }
@@ -3731,7 +3566,10 @@ fn run() -> Result<()> {
                 for i in 0..model.row_count() {
                     if let Some(mut row) = model.row_data(i) {
                         let matches_db = db_id > 0 && row.db_id == db_id;
-                        let matches_wire = !wire_str.is_empty() && row.wire_id.as_str() == wire_str;
+                        let matches_wire = !wire_str.is_empty()
+                            && row.wire_id.as_str() == wire_str
+                            && (row.is_own
+                                || row_matches_sender(&row, &local_full_edit, &local_short_edit));
                         if matches_db || matches_wire {
                             row.display_text = soft_wrap_long_tokens(&md.prose_text).into();
                             row.text = md.prose_text.clone().into();
@@ -3788,6 +3626,7 @@ fn run() -> Result<()> {
             cfg: &'a Arc<Mutex<AppConfig>>,
             dir: &'a Arc<Mutex<HashMap<String, PeerDirEntry>>>,
             local_short: &'a str,
+            local_full: &'a str,
         }
 
         fn perform_row_delete(
@@ -3822,9 +3661,12 @@ fn run() -> Result<()> {
                     }
                 } else if wire_id > 0
                     && is_own
-                    && let Err(err) =
-                        ctx.hist
-                            .mark_message_deleted_by_wire(ctx.local_short, wire_id, placeholder)
+                    && let Err(err) = ctx.hist.mark_message_deleted_by_wire(
+                        ctx.local_full,
+                        ctx.local_short,
+                        wire_id,
+                        placeholder,
+                    )
                 {
                     error!(wire_id, error = %err, "Error marcando mensaje eliminado por wire_id");
                 }
@@ -3841,7 +3683,11 @@ fn run() -> Result<()> {
                     }
                 } else if wire_id > 0
                     && is_own
-                    && let Err(err) = ctx.hist.delete_message_by_wire(ctx.local_short, wire_id)
+                    && let Err(err) = ctx.hist.delete_message_by_wire(
+                        ctx.local_full,
+                        ctx.local_short,
+                        wire_id,
+                    )
                 {
                     error!(wire_id, error = %err, "Error eliminando mensaje por wire_id");
                 }
@@ -3887,6 +3733,7 @@ fn run() -> Result<()> {
         let cfg_del = shared_config.clone();
         let dir_del = peer_directory.clone();
         let local_short_del = identity.peer_id().short_hex();
+        let local_full_del = identity.peer_id().to_string();
         let ts = toast_seq.clone();
         main_window.on_delete_message_clicked(move |db_id, wire_id_str, is_own| {
             let Some(ui) = ui_weak.upgrade() else {
@@ -3901,6 +3748,7 @@ fn run() -> Result<()> {
                 cfg: &cfg_del,
                 dir: &dir_del,
                 local_short: &local_short_del,
+                local_full: &local_full_del,
             };
             let mut found_idx = None;
             let msgs_rc = ui.get_messages();
@@ -3908,7 +3756,9 @@ fn run() -> Result<()> {
                 for i in 0..model.row_count() {
                     if let Some(row) = model.row_data(i) {
                         let matches_db = db_id > 0 && row.db_id == db_id;
-                        let matches_wire = !wire_str.is_empty() && row.wire_id.as_str() == wire_str;
+                        let matches_wire = !wire_str.is_empty()
+                            && row.wire_id.as_str() == wire_str
+                            && row.is_own == is_own;
                         if matches_db || matches_wire {
                             found_idx = Some(i);
                             break;
@@ -3932,6 +3782,7 @@ fn run() -> Result<()> {
         let cfg_ds = shared_config.clone();
         let dir_ds = peer_directory.clone();
         let local_short_ds = identity.peer_id().short_hex();
+        let local_full_ds = identity.peer_id().to_string();
         let ts_ds = toast_seq.clone();
         main_window.on_delete_selected_clicked(move || {
             let Some(ui) = ui_weak_ds.upgrade() else {
@@ -3962,6 +3813,7 @@ fn run() -> Result<()> {
                 cfg: &cfg_ds,
                 dir: &dir_ds,
                 local_short: &local_short_ds,
+                local_full: &local_full_ds,
             };
             for (idx, db_id, wire_str, is_own) in targets {
                 perform_row_delete(&ctx, idx, db_id, &wire_str, is_own);
@@ -5049,11 +4901,11 @@ fn run() -> Result<()> {
         let cfg_chat = shared_config.clone();
         let hist = history.clone();
         let local_short = identity.peer_id().short_hex();
+        let local_full = identity.peer_id().to_string();
         let prof_dir_send = paths.profile_dir.clone();
         let playing_send = playing_audio_path.clone();
         let dir_chat = peer_directory.clone();
         let nudge_cd = last_outbound_nudge.clone();
-        let wire_seq = client_wire_seq.clone();
         let ts_send = toast_seq.clone();
         let st_send = current_status.clone();
         let cfg_path_send = paths.config_path.clone();
@@ -5110,7 +4962,7 @@ fn run() -> Result<()> {
                     let (own_av, has_own_av) = resolve_sender_avatar(&ui, None, &local_short, true);
 
                     if !private_id.is_empty() {
-                        let wire_id = next_client_wire_id(&wire_seq);
+                        let wire_id = random_wire_id();
                         ensure_chat_tab(&ui, &private_id, &private_nick, "private");
                         if let Some(target_peer) = dir_chat
                             .lock()
@@ -5122,6 +4974,7 @@ fn run() -> Result<()> {
                                 scope_type: "private".to_string(),
                                 scope_name: private_id.clone(),
                                 sender_peer_id: local_short.clone(),
+                                sender_peer_full: local_full.clone(),
                                 sender_nick: my_nick.clone(),
                                 body: final_text.clone(),
                                 is_system: false,
@@ -5148,6 +5001,7 @@ fn run() -> Result<()> {
                                     db_id,
                                     &wire_id.to_string(),
                                     &local_short,
+                                    &local_full,
                                     &my_nick,
                                     ts_str.to_string(),
                                     &final_text,
@@ -5180,6 +5034,7 @@ fn run() -> Result<()> {
                                 scope_type: "private".to_string(),
                                 scope_name: private_id.clone(),
                                 sender_peer_id: local_short.clone(),
+                                sender_peer_full: local_full.clone(),
                                 sender_nick: my_nick.clone(),
                                 body: final_text.clone(),
                                 is_system: false,
@@ -5210,6 +5065,7 @@ fn run() -> Result<()> {
                                 db_id,
                                 &wire_id.to_string(),
                                 &local_short,
+                                &local_full,
                                 &my_nick,
                                 ts_str.to_string(),
                                 &final_text,
@@ -5233,12 +5089,13 @@ fn run() -> Result<()> {
                         return;
                     }
 
-                    let wire_id = next_client_wire_id(&wire_seq);
+                    let wire_id = random_wire_id();
                     let db_id = match hist.insert_message(&StoredMessage {
                         id: 0,
                         scope_type: "channel".to_string(),
                         scope_name: active_channel.clone(),
                         sender_peer_id: local_short.clone(),
+                        sender_peer_full: local_full.clone(),
                         sender_nick: my_nick.clone(),
                         body: final_text.clone(),
                         is_system: false,
@@ -5262,6 +5119,7 @@ fn run() -> Result<()> {
                             db_id,
                             &wire_id.to_string(),
                             &local_short,
+                            &local_full,
                             &my_nick,
                             ts_str.to_string(),
                             &final_text,
@@ -5292,7 +5150,7 @@ fn run() -> Result<()> {
                 ParsedInput::Command(cmd) => match cmd {
                     IrcCommand::Action { text } => {
                         let formatted = format!("* {my_nick} {text}");
-                        let wire_id = next_client_wire_id(&wire_seq);
+                        let wire_id = random_wire_id();
                         system_chat(&ui, "", formatted.clone());
                         let h = handle.clone();
                         rt_handle.spawn(async move {
@@ -5329,7 +5187,7 @@ fn run() -> Result<()> {
                         }
                         if let Some((target_peer, target_nick)) = resolved {
                             let target_short = target_peer.short_hex();
-                            let wire_id = next_client_wire_id(&wire_seq);
+                            let wire_id = random_wire_id();
                             ensure_chat_tab(&ui, &target_short, &target_nick, "private");
                             let db_id = hist
                                 .insert_message(&StoredMessage {
@@ -5337,6 +5195,7 @@ fn run() -> Result<()> {
                                     scope_type: "private".to_string(),
                                     scope_name: target_short.clone(),
                                     sender_peer_id: local_short.clone(),
+                                    sender_peer_full: local_full.clone(),
                                     sender_nick: my_nick.clone(),
                                     body: text.clone(),
                                     is_system: false,
@@ -5358,6 +5217,7 @@ fn run() -> Result<()> {
                                         db_id,
                                         &wire_id.to_string(),
                                         &local_short,
+                                        &local_full,
                                         &my_nick,
                                         ts_str.to_string(),
                                         &text,
@@ -5538,7 +5398,7 @@ fn run() -> Result<()> {
                         });
                     }
                     IrcCommand::Poll { question, options } => {
-                        let wire_id = next_client_wire_id(&wire_seq);
+                        let wire_id = random_wire_id();
                         let poll_id = format!("poll_{now_ms}_{wire_id}");
                         let (scope_type, scope_name, chat_scope, target_peer) =
                             if !private_id.is_empty() {
@@ -5575,6 +5435,7 @@ fn run() -> Result<()> {
                                 scope_type: scope_type.to_string(),
                                 scope_name,
                                 sender_peer_id: local_short.clone(),
+                                sender_peer_full: local_full.clone(),
                                 sender_nick: my_nick.clone(),
                                 body: body.clone(),
                                 is_system: false,
@@ -5593,6 +5454,7 @@ fn run() -> Result<()> {
                             db_id,
                             &wire_id.to_string(),
                             &local_short,
+                            &local_full,
                             &my_nick,
                             ts_str.to_string(),
                             &body,
@@ -6249,6 +6111,7 @@ fn run() -> Result<()> {
         let hist = history.clone();
         let cfg_r = shared_config.clone();
         let dir_r = peer_directory.clone();
+        let local_peer_r = identity.peer_id();
         let local_short_r = identity.peer_id().short_hex();
         main_window.on_react_message_clicked(move |db_id, wire_id_str, emoji| {
             let Some(ui) = ui_weak.upgrade() else {
@@ -6258,8 +6121,8 @@ fn run() -> Result<()> {
             if em.is_empty() {
                 return;
             }
-            let wire_id = wire_id_str
-                .trim()
+            let wire_str = wire_id_str.trim().to_string();
+            let wire_id = wire_str
                 .parse::<u64>()
                 .ok()
                 .or_else(|| (db_id > 0).then_some(db_id as u64))
@@ -6267,34 +6130,46 @@ fn run() -> Result<()> {
             if wire_id == 0 {
                 return;
             }
+            let (target_sender_full, _, target_sender_peer) =
+                resolve_row_sender_peer_id(&ui, &dir_r, local_peer_r, db_id, &wire_str);
             let (stype, sname) = active_scope_tuple(&ui);
-            if let Err(err) = hist.toggle_reaction(stype, &sname, wire_id, &local_short_r, &em) {
+            if let Err(err) = hist.toggle_reaction(
+                stype,
+                &sname,
+                &target_sender_full,
+                wire_id,
+                &local_short_r,
+                &em,
+            ) {
                 warn!(error = %err, "Error alternando reacción local");
             }
             refresh_scope_reactions_in_ui(&ui, &hist, stype, &sname, &local_short_r);
             play_ui_action_sound(&cfg_r);
 
-            let (scope, target_peer) = if stype == "private" {
-                let tp = dir_r
-                    .lock()
-                    .ok()
-                    .and_then(|g| g.get(&sname).map(|e| e.peer_id));
-                (ChatScope::Private, tp)
-            } else {
-                (ChatScope::Channel(sname), None)
-            };
-            if !matches!(scope, ChatScope::Private) || target_peer.is_some() {
-                let hc = h.clone();
-                rt_h.spawn(async move {
-                    let _ = hc
-                        .send_command(NetCommand::ToggleReaction {
-                            scope,
-                            target_peer,
-                            target_msg_id: wire_id,
-                            emoji: em,
-                        })
-                        .await;
-                });
+            if let Some(target_sender_peer_id) = target_sender_peer {
+                let (scope, target_peer) = if stype == "private" {
+                    let tp = dir_r
+                        .lock()
+                        .ok()
+                        .and_then(|g| g.get(&sname).map(|e| e.peer_id));
+                    (ChatScope::Private, tp)
+                } else {
+                    (ChatScope::Channel(sname), None)
+                };
+                if !matches!(scope, ChatScope::Private) || target_peer.is_some() {
+                    let hc = h.clone();
+                    rt_h.spawn(async move {
+                        let _ = hc
+                            .send_command(NetCommand::ToggleReaction {
+                                scope,
+                                target_peer,
+                                target_sender_peer_id,
+                                target_msg_id: wire_id,
+                                emoji: em,
+                            })
+                            .await;
+                    });
+                }
             }
         });
     }
@@ -6306,6 +6181,7 @@ fn run() -> Result<()> {
         let hist = history.clone();
         let cfg_p = shared_config.clone();
         let dir_p = peer_directory.clone();
+        let local_peer_p = identity.peer_id();
         let ts_p = toast_seq.clone();
         main_window.on_pin_message_clicked(move |db_id, wire_id_str, pinned| {
             let Some(ui) = ui_weak.upgrade() else {
@@ -6314,10 +6190,19 @@ fn run() -> Result<()> {
             let (stype, sname) = active_scope_tuple(&ui);
             let wire_str = wire_id_str.trim().to_string();
             let wire_id = wire_str.parse::<u64>().unwrap_or(0);
+            let (target_sender_full, target_sender_short, target_sender_peer) =
+                resolve_row_sender_peer_id(&ui, &dir_p, local_peer_p, db_id, &wire_str);
             if db_id > 0 {
                 let _ = hist.set_message_pinned(i64::from(db_id), pinned);
             } else if wire_id > 0 {
-                let _ = hist.set_message_pinned_by_wire(stype, &sname, wire_id, pinned);
+                let _ = hist.set_message_pinned_by_wire(
+                    stype,
+                    &sname,
+                    &target_sender_full,
+                    &target_sender_short,
+                    wire_id,
+                    pinned,
+                );
             }
             if let Some(model) = ui
                 .get_messages()
@@ -6327,7 +6212,9 @@ fn run() -> Result<()> {
                 for i in 0..model.row_count() {
                     if let Some(mut row) = model.row_data(i) {
                         let matches_db = db_id > 0 && row.db_id == db_id;
-                        let matches_wire = !wire_str.is_empty() && row.wire_id.as_str() == wire_str;
+                        let matches_wire = !wire_str.is_empty()
+                            && row.wire_id.as_str() == wire_str
+                            && row_matches_sender(&row, &target_sender_full, &target_sender_short);
                         if matches_db || matches_wire {
                             row.is_pinned = pinned;
                             model.set_row_data(i, row);
@@ -6347,7 +6234,9 @@ fn run() -> Result<()> {
                     "Mensaje desfijado."
                 },
             );
-            if wire_id > 0 {
+            if wire_id > 0
+                && let Some(target_sender_peer_id) = target_sender_peer
+            {
                 let (scope, target_peer) = if stype == "private" {
                     let tp = dir_p
                         .lock()
@@ -6364,6 +6253,7 @@ fn run() -> Result<()> {
                             .send_command(NetCommand::PinMessage {
                                 scope,
                                 target_peer,
+                                target_sender_peer_id,
                                 target_msg_id: wire_id,
                                 pinned,
                             })
@@ -6382,7 +6272,7 @@ fn run() -> Result<()> {
         let cfg_poll = shared_config.clone();
         let dir_poll = peer_directory.clone();
         let local_short_poll = identity.peer_id().short_hex();
-        let wire_seq_poll = client_wire_seq.clone();
+        let local_full_poll = identity.peer_id().to_string();
         main_window.on_create_poll_clicked(move |question, opt1, opt2, opt3, allow_multi| {
             let Some(ui) = ui_weak.upgrade() else {
                 return;
@@ -6413,7 +6303,7 @@ fn run() -> Result<()> {
                 })
                 .unwrap_or_else(|_| ("Usuario".to_string(), true, false));
             let now_ms = now_unix_ms();
-            let wire_id = next_client_wire_id(&wire_seq_poll);
+            let wire_id = random_wire_id();
             let poll_id = format!("poll_{now_ms}_{wire_id}");
             let (stype, sname) = active_scope_tuple(&ui);
             let (chat_scope, target_peer) = if stype == "private" {
@@ -6444,6 +6334,7 @@ fn run() -> Result<()> {
                     scope_type: stype.to_string(),
                     scope_name: sname,
                     sender_peer_id: local_short_poll.clone(),
+                    sender_peer_full: local_full_poll.clone(),
                     sender_nick: my_nick.clone(),
                     body: body.clone(),
                     is_system: false,
@@ -6466,6 +6357,7 @@ fn run() -> Result<()> {
                 db_id,
                 &wire_id.to_string(),
                 &local_short_poll,
+                &local_full_poll,
                 &my_nick,
                 ts_str,
                 &body,
@@ -6735,6 +6627,7 @@ fn run() -> Result<()> {
                     scope_type: sc_type.to_string(),
                     scope_name: sc_name.to_string(),
                     sender_peer_id: t_short.clone(),
+                    sender_peer_full: String::new(),
                     sender_nick: t_nick.clone(),
                     body: miss_txt.clone(),
                     is_system: true,
@@ -6817,6 +6710,7 @@ fn run() -> Result<()> {
                     scope_type: sc_type.to_string(),
                     scope_name: sc_name.to_string(),
                     sender_peer_id: "system".to_string(),
+                    sender_peer_full: String::new(),
                     sender_nick: "Sistema".to_string(),
                     body: canc_txt.clone(),
                     is_system: true,
@@ -7191,10 +7085,27 @@ fn run() -> Result<()> {
     let ringtone_events = ringtone_player.clone();
     let dnd_auto_events = dnd_auto_active.clone();
     let local_short_events = identity.peer_id().short_hex();
+    let local_full_events = identity.peer_id().to_string();
     let rt_events = rt.handle().clone();
 
     rt.spawn(async move {
         while let Some(ev) = net_rx.recv().await {
+            if let NetEvent::PrivateMessage {
+                msg_id,
+                ref from_peer,
+                ..
+            } = ev
+            {
+                let short = from_peer.short_hex();
+                let full = from_peer.to_string();
+                if hist_events
+                    .has_message_by_wire("private", &short, &full, &short, msg_id)
+                    .unwrap_or(false)
+                {
+                    continue;
+                }
+            }
+
             let persisted_db_id: i32 = if let NetEvent::ChannelMessage {
                 msg_id,
                 ref from_peer,
@@ -7210,6 +7121,7 @@ fn run() -> Result<()> {
                     scope_type: "channel".to_string(),
                     scope_name: channel.clone(),
                     sender_peer_id: from_peer.short_hex(),
+                    sender_peer_full: from_peer.to_string(),
                     sender_nick: from_nick.clone(),
                     body: text.clone(),
                     is_system: false,
@@ -7244,6 +7156,7 @@ fn run() -> Result<()> {
                     scope_type: "private".to_string(),
                     scope_name: from_peer.short_hex(),
                     sender_peer_id: from_peer.short_hex(),
+                    sender_peer_full: from_peer.to_string(),
                     sender_nick: from_nick.clone(),
                     body: text.clone(),
                     is_system: false,
@@ -7274,6 +7187,7 @@ fn run() -> Result<()> {
                 && let Some(path) = saved_path
             {
                 let short = peer_id.short_hex();
+                let full = peer_id.to_string();
                 let (scope_type, scope_name) = match scope {
                     ChatScope::Channel(ch) | ChatScope::Group(ch) => ("channel", ch.clone()),
                     ChatScope::Private => ("private", short.clone()),
@@ -7294,6 +7208,7 @@ fn run() -> Result<()> {
                     scope_type: scope_type.to_string(),
                     scope_name,
                     sender_peer_id: short,
+                    sender_peer_full: full,
                     sender_nick: from_nick.clone(),
                     body,
                     is_system: false,
@@ -7322,6 +7237,7 @@ fn run() -> Result<()> {
             } = ev
             {
                 let short = from_peer.short_hex();
+                let full = from_peer.to_string();
                 let (scope_type, scope_name) = match scope {
                     ChatScope::Channel(ch) | ChatScope::Group(ch) => ("channel", ch.clone()),
                     ChatScope::Private => ("private", short.clone()),
@@ -7343,6 +7259,7 @@ fn run() -> Result<()> {
                         scope_type: scope_type.to_string(),
                         scope_name,
                         sender_peer_id: short,
+                        sender_peer_full: full,
                         sender_nick: from_nick.clone(),
                         body: encode_poll_body(poll_id),
                         is_system: false,
@@ -7366,31 +7283,53 @@ fn run() -> Result<()> {
             } = ev
             {
                 if let Err(err) = hist_events.update_message_by_wire(
+                    &from_peer.to_string(),
                     &from_peer.short_hex(),
                     target_msg_id,
                     new_text,
                 ) {
                     warn!(error = %err, "Error actualizando edición remota en SQLite");
                 }
-            } else if let NetEvent::MessageAcked { ack_msg_id, .. } = ev {
-                let _ = hist_events.set_delivery_status_by_wire(ack_msg_id, DELIVERY_ACKED);
-                let _ = hist_events.remove_outbox_by_wire(ack_msg_id);
+            } else if let NetEvent::MessageAcked {
+                ref from_peer,
+                ack_msg_id,
+            } = ev
+            {
+                let peer_short = from_peer.short_hex();
+                let _ = hist_events.set_delivery_status_by_wire(
+                    &peer_short,
+                    &local_full_events,
+                    &local_short_events,
+                    ack_msg_id,
+                    DELIVERY_ACKED,
+                );
+                let _ = hist_events.remove_outbox_by_wire(&peer_short, ack_msg_id);
             } else if let NetEvent::ReactionToggled {
                 ref from_peer,
                 ref scope,
+                ref target_sender_peer_id,
                 target_msg_id,
                 ref emoji,
             } = ev
             {
                 let short = from_peer.short_hex();
+                let target_sender_full = target_sender_peer_id.to_string();
                 let (st, sn) = match scope {
                     ChatScope::Channel(ch) | ChatScope::Group(ch) => ("channel", ch.clone()),
                     ChatScope::Private => ("private", short.clone()),
                 };
-                let _ = hist_events.toggle_reaction(st, &sn, target_msg_id, &short, emoji);
+                let _ = hist_events.toggle_reaction(
+                    st,
+                    &sn,
+                    &target_sender_full,
+                    target_msg_id,
+                    &short,
+                    emoji,
+                );
             } else if let NetEvent::MessagePinned {
                 ref from_peer,
                 ref scope,
+                ref target_sender_peer_id,
                 target_msg_id,
                 pinned,
             } = ev
@@ -7400,7 +7339,14 @@ fn run() -> Result<()> {
                     ChatScope::Channel(ch) | ChatScope::Group(ch) => ("channel", ch.as_str()),
                     ChatScope::Private => ("private", short.as_str()),
                 };
-                let _ = hist_events.set_message_pinned_by_wire(st, sn, target_msg_id, pinned);
+                let _ = hist_events.set_message_pinned_by_wire(
+                    st,
+                    sn,
+                    &target_sender_peer_id.to_string(),
+                    &target_sender_peer_id.short_hex(),
+                    target_msg_id,
+                    pinned,
+                );
             } else if let NetEvent::PollVoted {
                 ref from_peer,
                 ref poll_id,
@@ -7445,15 +7391,18 @@ fn run() -> Result<()> {
                     .unwrap_or(true);
                 if keep_placeholder {
                     if let Err(err) = hist_events.mark_message_deleted_by_wire(
+                        &from_peer.to_string(),
                         &from_peer.short_hex(),
                         target_msg_id,
                         "Se eliminó este mensaje",
                     ) {
                         warn!(error = %err, "Error marcando eliminación remota en SQLite");
                     }
-                } else if let Err(err) =
-                    hist_events.delete_message_by_wire(&from_peer.short_hex(), target_msg_id)
-                {
+                } else if let Err(err) = hist_events.delete_message_by_wire(
+                    &from_peer.to_string(),
+                    &from_peer.short_hex(),
+                    target_msg_id,
+                ) {
                     warn!(error = %err, "Error aplicando eliminación remota en SQLite");
                 }
             } else if let NetEvent::FileTransferFailed {
@@ -7462,6 +7411,12 @@ fn run() -> Result<()> {
             } = ev
             {
                 error!(transfer_id, reason = %reason, "Transferencia de archivo fallida");
+            } else if let NetEvent::ChannelSecurityWarning {
+                ref channel,
+                ref message,
+            } = ev
+            {
+                warn!(channel = %channel, warning = %message, "Advertencia de seguridad en canal");
             } else if let NetEvent::DiscoveryWarning(ref msg) = ev {
                 warn!(warning = %msg, "Advertencia de descubrimiento P2P");
             }
@@ -7517,11 +7472,16 @@ fn run() -> Result<()> {
                 if let Ok(queued) = hist_events.load_outbox_for_peer(&short)
                     && !queued.is_empty()
                 {
-                    flushed_outbox_peer = Some(short);
+                    flushed_outbox_peer = Some(short.clone());
                     for entry in queued {
-                        let _ = hist_events.remove_outbox_by_wire(entry.wire_msg_id);
-                        let _ = hist_events
-                            .set_delivery_status_by_wire(entry.wire_msg_id, DELIVERY_SENT);
+                        let _ = hist_events.remove_outbox_by_wire(&short, entry.wire_msg_id);
+                        let _ = hist_events.set_delivery_status_by_wire(
+                            &short,
+                            &local_full_events,
+                            &local_short_events,
+                            entry.wire_msg_id,
+                            DELIVERY_SENT,
+                        );
                         let hc = p2p_events.clone();
                         let tp = p.peer_id;
                         tokio::spawn(async move {
@@ -7927,6 +7887,7 @@ fn run() -> Result<()> {
                                 text
                             };
                             let short = from_peer.short_hex();
+                            let full = from_peer.to_string();
                             let (av_img, has_av) =
                                 resolve_sender_avatar(&ui, Some(&prof_dir_ui), &short, false);
                             push_chat_item(
@@ -7936,6 +7897,7 @@ fn run() -> Result<()> {
                                     persisted_db_id,
                                     &msg_id.to_string(),
                                     &short,
+                                    &full,
                                     &from_nick,
                                     ts_str,
                                     &display_text,
@@ -7961,6 +7923,7 @@ fn run() -> Result<()> {
                     } => {
                         ui.set_typing_hint("".into());
                         let short = from_peer.short_hex();
+                        let full = from_peer.to_string();
                         ensure_chat_tab(&ui, &short, &from_nick, "private");
                         if ui.get_private_target_id().as_str() == short {
                             let settings = ui.get_settings();
@@ -7988,6 +7951,7 @@ fn run() -> Result<()> {
                                     persisted_db_id,
                                     &msg_id.to_string(),
                                     &short,
+                                    &full,
                                     &from_nick,
                                     ts_str,
                                     &display_text,
@@ -8025,12 +7989,15 @@ fn run() -> Result<()> {
                                 .downcast_ref::<VecModel<ChatMessageItem>>()
                         {
                             let target_str = target_msg_id.to_string();
+                            let from_full = from_peer.to_string();
+                            let from_short = from_peer.short_hex();
                             let url = extract_first_url(&new_text);
                             let md = parse_markdown_message(&new_text);
                             for i in 0..model.row_count() {
                                 if let Some(mut row) = model.row_data(i)
                                     && !row.is_own
                                     && row.wire_id.as_str() == target_str
+                                    && row_matches_sender(&row, &from_full, &from_short)
                                 {
                                     let wrapped_code = soft_wrap_long_tokens(&md.code_body);
                                     row.display_text = soft_wrap_long_tokens(&md.prose_text).into();
@@ -8071,10 +8038,13 @@ fn run() -> Result<()> {
                                 msgs_rc.as_any().downcast_ref::<VecModel<ChatMessageItem>>()
                             {
                                 let target_str = target_msg_id.to_string();
+                                let from_full = from_peer.to_string();
+                                let from_short = from_peer.short_hex();
                                 for i in 0..model.row_count() {
                                     if let Some(mut row) = model.row_data(i)
                                         && !row.is_own
                                         && row.wire_id.as_str() == target_str
+                                        && row_matches_sender(&row, &from_full, &from_short)
                                     {
                                         if keep_placeholder {
                                             apply_tombstone_to_item(
@@ -8309,6 +8279,7 @@ fn run() -> Result<()> {
                                         persisted_db_id,
                                         "",
                                         &short,
+                                        &peer_id.to_string(),
                                         &from_nick,
                                         ts_str,
                                         &body,
@@ -8367,6 +8338,7 @@ fn run() -> Result<()> {
                     NetEvent::ReactionToggled {
                         from_peer,
                         scope,
+                        target_sender_peer_id: _,
                         target_msg_id: _,
                         emoji: _,
                     } => {
@@ -8397,6 +8369,7 @@ fn run() -> Result<()> {
                     NetEvent::MessagePinned {
                         from_peer,
                         scope,
+                        target_sender_peer_id,
                         target_msg_id,
                         pinned,
                     } => {
@@ -8410,6 +8383,8 @@ fn run() -> Result<()> {
                         };
                         if same_scope {
                             let wire_str = target_msg_id.to_string();
+                            let target_full = target_sender_peer_id.to_string();
+                            let target_short = target_sender_peer_id.short_hex();
                             if let Some(model) = ui
                                 .get_messages()
                                 .as_any()
@@ -8418,6 +8393,7 @@ fn run() -> Result<()> {
                                 for i in 0..model.row_count() {
                                     if let Some(mut row) = model.row_data(i)
                                         && row.wire_id.as_str() == wire_str
+                                        && row_matches_sender(&row, &target_full, &target_short)
                                     {
                                         row.is_pinned = pinned;
                                         model.set_row_data(i, row);
@@ -8479,6 +8455,7 @@ fn run() -> Result<()> {
                                 persisted_db_id,
                                 "",
                                 &short,
+                                &from_peer.to_string(),
                                 &from_nick,
                                 ts_str,
                                 &encode_poll_body(&poll_id),
@@ -8735,6 +8712,7 @@ fn run() -> Result<()> {
                                             scope_type: sc_type.to_string(),
                                             scope_name: sc_name.to_string(),
                                             sender_peer_id: t_short.clone(),
+                                            sender_peer_full: String::new(),
                                             sender_nick: t_nick.clone(),
                                             body: miss_txt.clone(),
                                             is_system: true,
@@ -8765,6 +8743,7 @@ fn run() -> Result<()> {
                                             scope_type: sc_type.to_string(),
                                             scope_name: sc_name.to_string(),
                                             sender_peer_id: "system".to_string(),
+                                            sender_peer_full: String::new(),
                                             sender_nick: "Sistema".to_string(),
                                             body: canc_txt.clone(),
                                             is_system: true,
@@ -8807,6 +8786,9 @@ fn run() -> Result<()> {
                         {
                             ui.set_voice_peer_speaking(true);
                         }
+                    }
+                    NetEvent::ChannelSecurityWarning { channel, message } => {
+                        system_chat(&ui, &format!("Seguridad {channel}"), message);
                     }
                     NetEvent::DiscoveryWarning(msg) => {
                         system_chat(&ui, "Aviso", msg);
