@@ -90,6 +90,7 @@ export component ChatView inherits Rectangle {
     callback in-chat-search-changed(string);
     callback in-chat-search-prev();
     callback in-chat-search-next();
+    callback jump-to-pinned-clicked(int, string);
     callback unpin-banner-clicked(int, string);
     callback open-global-search-clicked();
     callback start-voice-call-clicked(string);
@@ -113,11 +114,25 @@ export component ChatView inherits Rectangle {
     callback message-context-requested(int, int, string, string, string, string, bool, bool, bool, bool);
     callback open-private-chat(string, string);
 
+    in-out property <int> active-quick-react-idx: -1;
+
     changed scroll-seq => {
+        root.active-quick-react-idx = -1;
         chat-scroll.content-y = Math.min(0px, chat-scroll.visible-height - chat-scroll.content-height);
     }
 
+    changed active-channel => { root.active-quick-react-idx = -1; }
+    changed private-target-id => { root.active-quick-react-idx = -1; }
+    changed show-in-chat-search => { root.active-quick-react-idx = -1; }
+    changed show-poll-composer => { root.active-quick-react-idx = -1; }
+    changed selection-mode => {
+        if (self.selection-mode) {
+            root.active-quick-react-idx = -1;
+        }
+    }
+
     public function scroll-to-bottom() {
+        root.active-quick-react-idx = -1;
         chat-scroll.content-y = Math.min(0px, chat-scroll.visible-height - chat-scroll.content-height);
     }
 
@@ -153,10 +168,10 @@ export component ChatView inherits Rectangle {
 
     property <bool> compact-header: root.width < 560px;
     property <brush> chat-canvas-bg:
-        Theme.chat-bg-preset == 1 ? (Theme.is-dark ? #18191D : #F3F4F6) :
+        Theme.chat-bg-preset == 1 ? (Theme.is-dark ? #18191D : #ECEFF4) :
         Theme.chat-bg-preset == 2 ? (Theme.is-dark ? #0F1117 : #E2E8F0) :
-        Theme.chat-bg-preset == 3 ? (Theme.is-dark ? #0F172A : #EFF6FF) :
-        Theme.chat-bg-preset == 4 ? (Theme.is-dark ? #0D1F1A : #F5F2EB) :
+        Theme.chat-bg-preset == 3 ? (Theme.is-dark ? #0F172A : #E0EEFF) :
+        Theme.chat-bg-preset == 4 ? (Theme.is-dark ? #0D1F1A : #F4EDE0) :
         Theme.chat-bg-preset == 5 ? (Theme.is-dark
             ? @linear-gradient(135deg, #0F172A 0%, #1E1B4B 50%, #0F292E 100%)
             : @linear-gradient(135deg, #E0F2FE 0%, #EDE9FE 52%, #DCFCE7 100%)) :
@@ -611,23 +626,47 @@ export component ChatView inherits Rectangle {
                     spacing: Theme.space-1;
                     alignment: start;
 
-                    for tab in root.chat-tabs: Rectangle {
+                    for tab in root.chat-tabs: chat-tab-chip := Rectangle {
+                        property <bool> is-tab-active: (tab.kind == "private" && root.private-target-id == tab.id) || (tab.kind != "private" && root.private-target-id == "" && root.active-channel == tab.id);
                         height: 35px;
                         min-width: 108px;
                         border-radius: Theme.radius-md;
-                        background: ((tab.kind == "private" && root.private-target-id == tab.id) || (tab.kind != "private" && root.private-target-id == "" && root.active-channel == tab.id))
+                        background: self.is-tab-active
                             ? (tab.kind == "private" ? Theme.private-tint : tab.kind == "main" ? Theme.info-bg : Theme.channel-tint)
                             : (tab-touch.pressed ? Theme.surface-pressed :
                                tab-touch.has-hover ? Theme.bg-hover : transparent);
-                        border-width: ((tab.kind == "private" && root.private-target-id == tab.id) || (tab.kind != "private" && root.private-target-id == "" && root.active-channel == tab.id)) ? 1px : 0px;
+                        border-width: self.is-tab-active ? 1px : 0px;
                         border-color: tab.kind == "private" ? Theme.private-accent :
                             tab.kind == "main" ? Theme.accent-ink : Theme.channel-accent;
 
                         animate background, border-color { duration: Theme.dur-fast; easing: ease-out; }
 
+                        changed is-tab-active => {
+                            if (self.is-tab-active && tab-scroll.content-width > tab-scroll.visible-width) {
+                                tab-scroll.content-x = Math.min(
+                                    0px,
+                                    Math.max(
+                                        tab-scroll.visible-width - tab-scroll.content-width,
+                                        -(self.x + self.width / 2 - tab-scroll.visible-width / 2)
+                                    )
+                                );
+                            }
+                        }
+
                         tab-touch := TouchArea {
                             mouse-cursor: pointer;
-                            clicked => { root.select-chat-tab(tab.id, tab.kind); }
+                            clicked => {
+                                root.select-chat-tab(tab.id, tab.kind);
+                                if (tab-scroll.content-width > tab-scroll.visible-width) {
+                                    tab-scroll.content-x = Math.min(
+                                        0px,
+                                        Math.max(
+                                            tab-scroll.visible-width - tab-scroll.content-width,
+                                            -(chat-tab-chip.x + chat-tab-chip.width / 2 - tab-scroll.visible-width / 2)
+                                        )
+                                    );
+                                }
+                            }
                             scroll-event(event) => {
                                 if (tab-scroll.content-width > tab-scroll.visible-width) {
                                     tab-scroll.content-x = Math.min(
@@ -845,22 +884,64 @@ export component ChatView inherits Rectangle {
             VerticalLayout {
                 min-height: 0px;
 
-                // 1.8) Banner de mensaje fijado en la conversación
+                // 1.8) Banner interactivo de mensaje fijado en la conversación (estilo Telegram)
                 if root.pinned-banner-text != "": HorizontalLayout {
             vertical-stretch: 0;
             padding-left: Theme.space-3;
             padding-right: Theme.space-3;
             padding-top: Theme.space-2;
-            Rectangle {
+            pin-banner := Rectangle {
                 horizontal-stretch: 1;
-                height: 36px;
+                min-width: 0px;
+                height: 38px;
                 border-radius: Theme.radius-md;
                 clip: true;
-                background: Theme.glass-surface;
+                background: pin-banner-t.pressed ? Theme.surface-pressed :
+                    pin-banner-t.has-hover ? Theme.glass-base : Theme.glass-surface;
                 backdrop-blur: Theme.blur-sm;
                 border-width: 1px;
-                border-color: Theme.accent-ink.transparentize(0.5);
+                border-color: pin-banner-t.has-hover ? Theme.accent-ink : Theme.accent-ink.transparentize(0.5);
+                animate background, border-color { duration: Theme.dur-fast; easing: ease-out; }
+
+                Rectangle {
+                    x: 0px;
+                    y: 4px;
+                    width: 3px;
+                    height: parent.height - 8px;
+                    border-radius: 1.5px;
+                    background: Theme.accent-ink;
+                }
+
+                pin-banner-t := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        TooltipBar.clear();
+                        root.active-quick-react-idx = -1;
+                        root.jump-to-pinned-clicked(root.pinned-banner-db-id, root.pinned-banner-wire-id);
+                    }
+                    changed has-hover => {
+                        if (self.has-hover) {
+                            TooltipBar.show(
+                                root.pinned-banner-count > 1
+                                    ? ("Ir al mensaje fijado (clic para alternar entre " + root.pinned-banner-count + ")")
+                                    : "Ir al mensaje fijado en la conversación",
+                                pin-banner.absolute-position.x,
+                                pin-banner.absolute-position.y,
+                                pin-banner.width,
+                                pin-banner.height,
+                            );
+                        } else {
+                            TooltipBar.hide(
+                                root.pinned-banner-count > 1
+                                    ? ("Ir al mensaje fijado (clic para alternar entre " + root.pinned-banner-count + ")")
+                                    : "Ir al mensaje fijado en la conversación",
+                            );
+                        }
+                    }
+                }
+
                 HorizontalLayout {
+                    min-width: 0px;
                     padding-left: Theme.space-3;
                     padding-right: Theme.space-2;
                     spacing: Theme.space-2;
@@ -884,6 +965,13 @@ export component ChatView inherits Rectangle {
                         horizontal-stretch: 1;
                         vertical-alignment: center;
                     }
+                    if root.width >= 480px: Text {
+                        text: "Ir al mensaje";
+                        color: pin-banner-t.has-hover ? Theme.accent-ink : Theme.text-muted;
+                        font-size: Theme.type-micro;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
                     VerticalLayout {
                         alignment: center;
                         IconButton {
@@ -899,7 +987,7 @@ export component ChatView inherits Rectangle {
             }
         }
 
-        // 1.9) Creador rápido de encuesta en chat
+        // 1.9) Creador rápido de encuesta en chat (responsivo en ventanas estrechas)
         if root.show-poll-composer: HorizontalLayout {
             vertical-stretch: 0;
             padding-left: Theme.space-3;
@@ -907,6 +995,7 @@ export component ChatView inherits Rectangle {
             padding-top: Theme.space-2;
             Rectangle {
                 horizontal-stretch: 1;
+                min-width: 0px;
                 clip: true;
                 border-radius: Theme.radius-md;
                 background: Theme.glass-enabled ? Theme.glass-surface : Theme.surface-med;
@@ -914,17 +1003,25 @@ export component ChatView inherits Rectangle {
                 border-width: 1px;
                 border-color: Theme.glass-enabled ? Theme.glass-border : Theme.border-subtle;
                 VerticalLayout {
+                    min-width: 0px;
                     padding: Theme.space-3;
                     spacing: Theme.space-2;
                     HorizontalLayout {
+                        min-width: 0px;
                         spacing: Theme.space-2;
-                        FluentIcon { width: 15px; height: 15px; icon-name: "poll"; icon-color: Theme.accent-ink; }
+                        VerticalLayout {
+                            alignment: center;
+                            FluentIcon { width: 15px; height: 15px; icon-name: "poll"; icon-color: Theme.accent-ink; }
+                        }
                         Text {
                             text: "Nueva encuesta en el chat";
                             color: Theme.text-primary;
                             font-size: Theme.type-body;
                             font-weight: 700;
+                            overflow: elide;
+                            min-width: 0px;
                             horizontal-stretch: 1;
+                            vertical-alignment: center;
                         }
                         IconButton {
                             width: 24px;
@@ -939,29 +1036,41 @@ export component ChatView inherits Rectangle {
                         placeholder-text: "Pregunta de la encuesta (ej. ¿Almuerzo a las 13:00?)";
                         text <=> root.poll-question-draft;
                     }
-                    HorizontalLayout {
+                    if root.width >= 480px: HorizontalLayout {
                         spacing: Theme.space-2;
-                        LineEdit { horizontal-stretch: 1; placeholder-text: "Opción 1"; text <=> root.poll-opt-1-draft; }
-                        LineEdit { horizontal-stretch: 1; placeholder-text: "Opción 2"; text <=> root.poll-opt-2-draft; }
-                        LineEdit { horizontal-stretch: 1; placeholder-text: "Opción 3 (opc.)"; text <=> root.poll-opt-3-draft; }
+                        LineEdit { horizontal-stretch: 1; min-width: 0px; placeholder-text: "Opción 1"; text <=> root.poll-opt-1-draft; }
+                        LineEdit { horizontal-stretch: 1; min-width: 0px; placeholder-text: "Opción 2"; text <=> root.poll-opt-2-draft; }
+                        LineEdit { horizontal-stretch: 1; min-width: 0px; placeholder-text: "Opción 3 (opc.)"; text <=> root.poll-opt-3-draft; }
+                    }
+                    if root.width < 480px: VerticalLayout {
+                        spacing: Theme.space-1;
+                        LineEdit { placeholder-text: "Opción 1"; text <=> root.poll-opt-1-draft; }
+                        LineEdit { placeholder-text: "Opción 2"; text <=> root.poll-opt-2-draft; }
+                        LineEdit { placeholder-text: "Opción 3 (opcional)"; text <=> root.poll-opt-3-draft; }
                     }
                     HorizontalLayout {
+                        min-width: 0px;
                         spacing: Theme.space-2;
                         Rectangle {
                             height: 28px;
+                            min-width: 0px;
                             border-radius: Theme.radius-sm;
                             background: root.poll-allow-multi-draft ? Theme.bg-selected : Theme.surface-low;
                             border-width: 1px;
                             border-color: root.poll-allow-multi-draft ? Theme.accent-ink : Theme.border-subtle;
                             HorizontalLayout {
+                                min-width: 0px;
                                 padding-left: 8px;
                                 padding-right: 8px;
                                 spacing: 6px;
                                 Text {
-                                    text: root.poll-allow-multi-draft ? "✓ Selección múltiple" : "Opción única (clic para cambiar)";
+                                    text: root.poll-allow-multi-draft
+                                        ? "✓ Selección múltiple"
+                                        : (root.width < 440px ? "Opción única" : "Opción única (clic para cambiar)");
                                     color: root.poll-allow-multi-draft ? Theme.accent-ink : Theme.text-secondary;
                                     font-size: Theme.type-caption;
                                     font-weight: 600;
+                                    overflow: elide;
                                     vertical-alignment: center;
                                 }
                             }
@@ -970,9 +1079,9 @@ export component ChatView inherits Rectangle {
                                 clicked => { root.poll-allow-multi-draft = !root.poll-allow-multi-draft; }
                             }
                         }
-                        Rectangle { horizontal-stretch: 1; }
+                        Rectangle { horizontal-stretch: 1; min-width: 0px; }
                         Button {
-                            text: "Publicar encuesta";
+                            text: root.width < 440px ? "Publicar" : "Publicar encuesta";
                             primary: true;
                             enabled: root.poll-question-draft != "" && root.poll-opt-1-draft != "" && root.poll-opt-2-draft != "";
                             clicked => {
@@ -1004,48 +1113,63 @@ export component ChatView inherits Rectangle {
             padding-top: Theme.space-2;
             Rectangle {
                 horizontal-stretch: 1;
+                min-width: 0px;
                 clip: true;
                 border-radius: Theme.radius-md;
                 background: Theme.warning-bg;
                 backdrop-blur: Theme.blur-sm;
                 border-width: 1px;
                 border-color: Theme.warning-border;
-                HorizontalLayout {
+                VerticalLayout {
+                    min-width: 0px;
                     padding-left: Theme.space-3;
                     padding-right: Theme.space-2;
                     padding-top: Theme.space-2;
                     padding-bottom: Theme.space-2;
-                    spacing: Theme.space-2 + 2px;
-                    VerticalLayout {
-                        alignment: center;
-                        FluentIcon {
-                            icon-name: "shield-alert";
-                            icon-color: Theme.warning-fg;
+                    spacing: Theme.space-2;
+                    HorizontalLayout {
+                        min-width: 0px;
+                        spacing: Theme.space-2;
+                        VerticalLayout {
+                            alignment: center;
+                            FluentIcon {
+                                icon-name: "shield-alert";
+                                icon-color: Theme.warning-fg;
+                            }
+                        }
+                        Text {
+                            text: "Windows Defender Firewall: no se detectó regla de entrada para LanEco.";
+                            color: Theme.text-primary;
+                            font-size: Theme.type-secondary;
+                            font-weight: 600;
+                            wrap: word-wrap;
+                            min-width: 0px;
+                            horizontal-stretch: 1;
+                            vertical-alignment: center;
+                        }
+                        if root.width >= 470px: Button {
+                            text: "Permitir acceso";
+                            primary: true;
+                            clicked => { root.fix-firewall-clicked(); }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            IconButton {
+                                width: Theme.ctrl-sm;
+                                height: Theme.ctrl-sm;
+                                icon-size: 14px;
+                                icon-name: "close";
+                                tooltip: "Ocultar aviso de firewall";
+                                clicked => { root.dismiss-firewall-banner(); }
+                            }
                         }
                     }
-                    Text {
-                        text: "Windows Defender Firewall: no se detectó regla de entrada para LanEco.";
-                        color: Theme.text-primary;
-                        font-size: Theme.type-secondary;
-                        font-weight: 600;
-                        wrap: word-wrap;
-                        horizontal-stretch: 1;
-                        vertical-alignment: center;
-                    }
-                    Button {
-                        text: "Permitir acceso";
-                        primary: true;
-                        clicked => { root.fix-firewall-clicked(); }
-                    }
-                    VerticalLayout {
-                        alignment: center;
-                        IconButton {
-                            width: Theme.ctrl-sm;
-                            height: Theme.ctrl-sm;
-                            icon-size: 14px;
-                            icon-name: "close";
-                            tooltip: "Ocultar aviso de firewall";
-                            clicked => { root.dismiss-firewall-banner(); }
+                    if root.width < 470px: HorizontalLayout {
+                        alignment: end;
+                        Button {
+                            text: "Permitir acceso";
+                            primary: true;
+                            clicked => { root.fix-firewall-clicked(); }
                         }
                     }
                 }
@@ -1059,6 +1183,7 @@ export component ChatView inherits Rectangle {
             padding-top: Theme.space-2;
             Rectangle {
                 horizontal-stretch: 1;
+                min-width: 0px;
                 clip: true;
                 border-radius: Theme.radius-md;
                 background: Theme.info-bg;
@@ -1066,6 +1191,7 @@ export component ChatView inherits Rectangle {
                 border-width: 1px;
                 border-color: Theme.accent-ink;
                 HorizontalLayout {
+                    min-width: 0px;
                     padding-left: Theme.space-3;
                     padding-right: Theme.space-2;
                     padding-top: Theme.space-2;
@@ -1084,6 +1210,7 @@ export component ChatView inherits Rectangle {
                         font-size: Theme.type-body;
                         font-weight: 600;
                         wrap: word-wrap;
+                        min-width: 0px;
                         horizontal-stretch: 1;
                         vertical-alignment: center;
                     }
@@ -1109,55 +1236,76 @@ export component ChatView inherits Rectangle {
             padding-top: Theme.space-2;
             Rectangle {
                 horizontal-stretch: 1;
+                min-width: 0px;
                 clip: true;
                 border-radius: Theme.radius-md;
                 background: Theme.glass-enabled ? Theme.glass-surface : Theme.surface-med;
                 backdrop-blur: Theme.blur-sm;
                 border-width: 1px;
                 border-color: Theme.glass-enabled ? Theme.glass-border : Theme.border-subtle;
-                HorizontalLayout {
+                VerticalLayout {
+                    min-width: 0px;
                     padding: Theme.space-2;
                     padding-left: Theme.space-3;
                     spacing: Theme.space-2;
-                    VerticalLayout {
-                        alignment: center;
-                        FluentIcon {
-                            icon-name: "megaphone";
-                            icon-color: Theme.accent-ink;
+                    HorizontalLayout {
+                        min-width: 0px;
+                        spacing: Theme.space-2;
+                        VerticalLayout {
+                            alignment: center;
+                            FluentIcon {
+                                icon-name: "megaphone";
+                                icon-color: Theme.accent-ink;
+                            }
                         }
-                    }
-                    LineEdit {
-                        horizontal-stretch: 1;
-                        placeholder-text: "Escribe un aviso prioritario para toda la red...";
-                        text <=> root.mass-draft;
-                        accepted(val) => {
-                            if (val != "") {
-                                root.mass-clicked(val);
-                                root.mass-draft = "";
-                                root.show-mass-compose = false;
+                        LineEdit {
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            placeholder-text: "Escribe un aviso prioritario para toda la red...";
+                            text <=> root.mass-draft;
+                            accepted(val) => {
+                                if (val != "") {
+                                    root.mass-clicked(val);
+                                    root.mass-draft = "";
+                                    root.show-mass-compose = false;
+                                }
+                            }
+                        }
+                        if root.width >= 430px: Button {
+                            text: "Enviar aviso";
+                            primary: true;
+                            clicked => {
+                                if (root.mass-draft != "") {
+                                    root.mass-clicked(root.mass-draft);
+                                    root.mass-draft = "";
+                                    root.show-mass-compose = false;
+                                }
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            IconButton {
+                                width: 30px;
+                                height: 30px;
+                                icon-size: 15px;
+                                icon-name: "close";
+                                tooltip: "Cancelar aviso masivo";
+                                clicked => { root.show-mass-compose = false; }
                             }
                         }
                     }
-                    Button {
-                        text: "Enviar aviso";
-                        primary: true;
-                        clicked => {
-                            if (root.mass-draft != "") {
-                                root.mass-clicked(root.mass-draft);
-                                root.mass-draft = "";
-                                root.show-mass-compose = false;
+                    if root.width < 430px: HorizontalLayout {
+                        alignment: end;
+                        Button {
+                            text: "Enviar aviso";
+                            primary: true;
+                            clicked => {
+                                if (root.mass-draft != "") {
+                                    root.mass-clicked(root.mass-draft);
+                                    root.mass-draft = "";
+                                    root.show-mass-compose = false;
+                                }
                             }
-                        }
-                    }
-                    VerticalLayout {
-                        alignment: center;
-                        IconButton {
-                            width: 30px;
-                            height: 30px;
-                            icon-size: 15px;
-                            icon-name: "close";
-                            tooltip: "Cancelar aviso masivo";
-                            clicked => { root.show-mass-compose = false; }
                         }
                     }
                 }
@@ -1171,63 +1319,99 @@ export component ChatView inherits Rectangle {
             padding-top: Theme.space-2;
             Rectangle {
                 horizontal-stretch: 1;
+                min-width: 0px;
                 clip: true;
                 border-radius: Theme.radius-md;
                 background: Theme.glass-enabled ? Theme.glass-surface : Theme.surface-med;
                 backdrop-blur: Theme.blur-sm;
                 border-width: 1px;
                 border-color: Theme.glass-enabled ? Theme.glass-border : Theme.border-subtle;
-                HorizontalLayout {
+                VerticalLayout {
+                    min-width: 0px;
                     padding: Theme.space-2;
                     padding-left: Theme.space-3;
                     spacing: Theme.space-2;
-                    VerticalLayout {
-                        alignment: center;
-                        FluentIcon {
-                            icon-name: "hash";
-                            icon-color: Theme.channel-accent;
+                    HorizontalLayout {
+                        min-width: 0px;
+                        spacing: Theme.space-2;
+                        VerticalLayout {
+                            alignment: center;
+                            FluentIcon {
+                                icon-name: "hash";
+                                icon-color: Theme.channel-accent;
+                            }
                         }
-                    }
-                    LineEdit {
-                        min-width: 100px;
-                        max-width: 155px;
-                        horizontal-stretch: 0.35;
-                        placeholder-text: "#canal";
-                        text <=> root.join-channel-name;
-                    }
-                    LineEdit {
-                        horizontal-stretch: 1;
-                        placeholder-text: "Contraseña opcional (ChaCha20)";
-                        input-type: password;
-                        text <=> root.join-channel-pass;
-                        accepted => {
-                            if (root.join-channel-name != "") {
-                                root.join-channel-clicked(root.join-channel-name, root.join-channel-pass);
-                                root.join-channel-pass = "";
-                                root.show-channel-join = false;
+                        LineEdit {
+                            min-width: 84px;
+                            max-width: root.width < 470px ? 9999px : 155px;
+                            horizontal-stretch: root.width < 470px ? 1 : 0.35;
+                            placeholder-text: "#canal";
+                            text <=> root.join-channel-name;
+                        }
+                        if root.width >= 470px: LineEdit {
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            placeholder-text: "Contraseña opcional (ChaCha20)";
+                            input-type: password;
+                            text <=> root.join-channel-pass;
+                            accepted => {
+                                if (root.join-channel-name != "") {
+                                    root.join-channel-clicked(root.join-channel-name, root.join-channel-pass);
+                                    root.join-channel-pass = "";
+                                    root.show-channel-join = false;
+                                }
+                            }
+                        }
+                        if root.width >= 470px: Button {
+                            text: "Unirse";
+                            primary: true;
+                            clicked => {
+                                if (root.join-channel-name != "") {
+                                    root.join-channel-clicked(root.join-channel-name, root.join-channel-pass);
+                                    root.join-channel-pass = "";
+                                    root.show-channel-join = false;
+                                }
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            IconButton {
+                                width: 30px;
+                                height: 30px;
+                                icon-size: 15px;
+                                icon-name: "close";
+                                tooltip: "Cerrar panel de canal";
+                                clicked => { root.show-channel-join = false; }
                             }
                         }
                     }
-                    Button {
-                        text: "Unirse";
-                        primary: true;
-                        clicked => {
-                            if (root.join-channel-name != "") {
-                                root.join-channel-clicked(root.join-channel-name, root.join-channel-pass);
-                                root.join-channel-pass = "";
-                                root.show-channel-join = false;
+                    if root.width < 470px: HorizontalLayout {
+                        min-width: 0px;
+                        spacing: Theme.space-2;
+                        LineEdit {
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            placeholder-text: "Contraseña opcional (ChaCha20)";
+                            input-type: password;
+                            text <=> root.join-channel-pass;
+                            accepted => {
+                                if (root.join-channel-name != "") {
+                                    root.join-channel-clicked(root.join-channel-name, root.join-channel-pass);
+                                    root.join-channel-pass = "";
+                                    root.show-channel-join = false;
+                                }
                             }
                         }
-                    }
-                    VerticalLayout {
-                        alignment: center;
-                        IconButton {
-                            width: 30px;
-                            height: 30px;
-                            icon-size: 15px;
-                            icon-name: "close";
-                            tooltip: "Cerrar panel de canal";
-                            clicked => { root.show-channel-join = false; }
+                        Button {
+                            text: "Unirse";
+                            primary: true;
+                            clicked => {
+                                if (root.join-channel-name != "") {
+                                    root.join-channel-clicked(root.join-channel-name, root.join-channel-pass);
+                                    root.join-channel-pass = "";
+                                    root.show-channel-join = false;
+                                }
+                            }
                         }
                     }
                 }
@@ -1305,6 +1489,8 @@ export component ChatView inherits Rectangle {
                         is-search-active: idx == root.active-search-index;
                         jump-trigger: root.jump-seq;
                         selection-mode: root.selection-mode || root.selected-count > 0;
+                        row-index: idx;
+                        active-quick-react-idx <=> root.active-quick-react-idx;
                         jump-requested(item-y, item-h) => {
                             root.scroll-to-item(item-y, item-h);
                         }
@@ -1524,6 +1710,7 @@ export component ChatView inherits Rectangle {
                 scroll-btn-t := TouchArea {
                     mouse-cursor: pointer;
                     clicked => {
+                        root.active-quick-react-idx = -1;
                         chat-scroll.content-y = Math.min(0px, chat-scroll.visible-height - chat-scroll.content-height);
                     }
                     changed has-hover => {
@@ -1652,7 +1839,7 @@ export component ChatView inherits Rectangle {
                                         icon-color: sel-fwd-t.has-hover && root.selected-count > 0 ? Theme.accent-fg : Theme.accent-ink;
                                     }
                                 }
-                                Text {
+                                if root.width >= 440px: Text {
                                     text: "Reenviar";
                                     color: sel-fwd-t.has-hover && root.selected-count > 0 ? Theme.accent-fg : Theme.accent-ink;
                                     font-size: Theme.type-caption;
@@ -1690,7 +1877,7 @@ export component ChatView inherits Rectangle {
                                         icon-color: sel-del-t.has-hover && root.selected-count > 0 ? Theme.accent-fg : Theme.danger-fg;
                                     }
                                 }
-                                Text {
+                                if root.width >= 440px: Text {
                                     text: "Eliminar";
                                     color: sel-del-t.has-hover && root.selected-count > 0 ? Theme.accent-fg : Theme.danger-fg;
                                     font-size: Theme.type-caption;
@@ -2035,7 +2222,7 @@ export component ChatView inherits Rectangle {
                             padding-left: 10px;
                             padding-right: 10px;
                             Text {
-                                text: root.voice-call-ptt-held ? "Hablando..." : "Mantener para hablar";
+                                text: root.voice-call-ptt-held ? "Hablando..." : (root.width < 460px ? "Hablar" : "Mantener para hablar");
                                 color: root.voice-call-ptt-held ? Theme.accent-fg : Theme.accent-ink;
                                 font-size: Theme.type-caption;
                                 font-weight: 700;
@@ -2395,7 +2582,7 @@ export component ChatView inherits Rectangle {
     if root.show-attach-menu: Rectangle {
         x: Theme.space-3 + 2px;
         y: Math.max(Theme.space-2, parent.height - composer-wrap.height - attach-col.preferred-height - 6px);
-        width: 280px;
+        width: Math.min(280px, Math.max(200px, parent.width - 28px));
         height: attach-col.preferred-height;
         clip: true;
         border-radius: Theme.radius-lg;

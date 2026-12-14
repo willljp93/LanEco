@@ -13,6 +13,9 @@ component MsgActionBtn inherits Rectangle {
     changed shown => {
         if (!self.shown) {
             root.hover-changed(false);
+            if (root.tooltip != "") {
+                TooltipBar.hide(root.tooltip);
+            }
         }
     }
 
@@ -44,7 +47,12 @@ component MsgActionBtn inherits Rectangle {
     act-touch := TouchArea {
         enabled: root.shown;
         mouse-cursor: pointer;
-        clicked => { root.clicked(); }
+        clicked => {
+            if (root.tooltip != "") {
+                TooltipBar.hide(root.tooltip);
+            }
+            root.clicked();
+        }
         changed has-hover => {
             root.hover-changed(self.has-hover);
             if (root.tooltip != "") {
@@ -75,6 +83,8 @@ export component MessageBubble inherits VerticalLayout {
     in property <bool> is-search-active: false;
     in property <int> jump-trigger: 0;
     in property <bool> selection-mode: false;
+    in property <int> row-index: -1;
+    in-out property <int> active-quick-react-idx: -1;
 
     callback reply-clicked(int, string);
     callback copy-clicked(string);
@@ -98,8 +108,18 @@ export component MessageBubble inherits VerticalLayout {
         }
     }
 
+    changed selection-mode => {
+        if (self.selection-mode && root.show-quick-react) {
+            root.active-quick-react-idx = -1;
+        }
+    }
+
     public function request-context() {
         if (!root.msg.is-system) {
+            if (root.show-quick-react) {
+                root.active-quick-react-idx = -1;
+            }
+            TooltipBar.clear();
             root.message-context-requested(
                 root.msg.msg-id,
                 root.msg.db-id,
@@ -121,7 +141,7 @@ export component MessageBubble inherits VerticalLayout {
         }
     }
 
-    property <bool> show-quick-react: false;
+    property <bool> show-quick-react: root.row-index >= 0 && root.active-quick-react-idx == root.row-index;
     property <bool> is-wa: root.layout-style == 4;
     property <bool> is-tg: root.layout-style == 5;
     property <bool> is-wa-tg: root.is-wa || root.is-tg;
@@ -273,16 +293,24 @@ export component MessageBubble inherits VerticalLayout {
         property <bool> irc-fwd-hover: false;
         property <bool> irc-edit-hover: false;
         property <bool> irc-del-hover: false;
-        property <bool> irc-raw-hover: irc-touch.has-hover || irc-sub-hover || root.show-quick-react || irc-pill-hover || irc-sel-hover || irc-react-hover || irc-pin-hover || irc-reply-hover || irc-copy-hover || irc-fwd-hover || irc-edit-hover || irc-del-hover;
+        property <bool> irc-qr-hover: false;
+        property <bool> irc-qr-close-hover: false;
+        property <bool> irc-raw-hover: irc-touch.has-hover || irc-sub-hover || irc-pill-hover || irc-sel-hover || irc-react-hover || irc-pin-hover || irc-reply-hover || irc-copy-hover || irc-fwd-hover || irc-edit-hover || irc-del-hover || irc-qr-hover || irc-qr-close-hover;
         property <bool> irc-active: false;
+        property <bool> irc-suppressed: false;
+        property <bool> irc-bar-open: irc-active && !irc-suppressed && !root.selection-mode;
 
         irc-close-timer := Timer {
-            interval: 160ms;
+            interval: root.show-quick-react ? 420ms : 180ms;
             running: false;
             triggered => {
                 self.running = false;
                 if (!irc-row.irc-raw-hover) {
                     irc-row.irc-active = false;
+                    irc-row.irc-suppressed = false;
+                    if (root.show-quick-react) {
+                        root.active-quick-react-idx = -1;
+                    }
                 }
             }
         }
@@ -292,13 +320,13 @@ export component MessageBubble inherits VerticalLayout {
                 irc-close-timer.running = false;
                 self.irc-active = true;
             } else {
+                self.irc-suppressed = false;
                 irc-close-timer.running = true;
             }
         }
 
-        changed irc-active => {
-            if (!self.irc-active) {
-                self.irc-sub-hover = false;
+        changed irc-bar-open => {
+            if (!self.irc-bar-open) {
                 self.irc-pill-hover = false;
                 self.irc-sel-hover = false;
                 self.irc-react-hover = false;
@@ -308,6 +336,18 @@ export component MessageBubble inherits VerticalLayout {
                 self.irc-fwd-hover = false;
                 self.irc-edit-hover = false;
                 self.irc-del-hover = false;
+                self.irc-qr-hover = false;
+                self.irc-qr-close-hover = false;
+            }
+        }
+
+        changed irc-active => {
+            if (!self.irc-active) {
+                self.irc-sub-hover = false;
+                self.irc-suppressed = false;
+                if (root.show-quick-react) {
+                    root.active-quick-react-idx = -1;
+                }
             }
         }
 
@@ -600,40 +640,14 @@ export component MessageBubble inherits VerticalLayout {
                     }
                 }
 
-                if !root.msg.is-deleted && root.show-quick-react: HorizontalLayout {
-                    spacing: 4px;
-                    for em in ["👍", "❤️", "😂", "🔥", "👀"]: Rectangle {
-                        width: 28px;
-                        height: 26px;
-                        border-radius: Theme.radius-sm;
-                        background: irc-qr-t.has-hover ? Theme.bg-selected : Theme.surface-low;
-                        border-width: 1px;
-                        border-color: irc-qr-t.has-hover ? Theme.accent-ink : Theme.border-subtle;
-                        Text {
-                            text: em;
-                            font-size: 13px;
-                            horizontal-alignment: center;
-                            vertical-alignment: center;
-                        }
-                        irc-qr-t := TouchArea {
-                            mouse-cursor: pointer;
-                            changed has-hover => { irc-row.irc-sub-hover = self.has-hover; }
-                            clicked => {
-                                root.show-quick-react = false;
-                                root.react-clicked(root.msg.db-id, root.msg.wire-id, em);
-                            }
-                        }
-                    }
-                    Rectangle { horizontal-stretch: 1; min-width: 0px; }
-                }
             }
         }
 
-        if irc-row.irc-active && !root.selection-mode: Rectangle {
+        if irc-row.irc-bar-open: Rectangle {
             x: Math.max(6px, parent.width - self.width - 6px);
             y: 2px;
             width: Math.min(parent.width - 12px, irc-act-row.preferred-width);
-            height: 28px;
+            height: 30px;
             clip: true;
             border-radius: Theme.radius-md;
             background: Theme.glass-base;
@@ -651,72 +665,143 @@ export component MessageBubble inherits VerticalLayout {
             irc-act-row := HorizontalLayout {
                 padding-left: 4px;
                 padding-right: 4px;
-                padding-top: 2px;
-                padding-bottom: 2px;
+                padding-top: 3px;
+                padding-bottom: 3px;
                 spacing: 2px;
 
-                MsgActionBtn {
+                if !root.show-quick-react: MsgActionBtn {
                     shown: root.can-select;
                     active: root.msg.is-selected;
                     icon-name: "select-check";
                     tooltip: root.msg.is-selected ? "Deseleccionar mensaje" : "Seleccionar mensaje";
                     hover-changed(h) => { irc-row.irc-sel-hover = h; }
-                    clicked => { root.toggle-select(); }
+                    clicked => {
+                        irc-row.irc-suppressed = true;
+                        TooltipBar.clear();
+                        root.toggle-select();
+                    }
                 }
-                MsgActionBtn {
+                if !root.show-quick-react: MsgActionBtn {
                     shown: root.can-react;
                     icon-name: "emoji";
                     tooltip: "Reaccionar con emoji";
                     hover-changed(h) => { irc-row.irc-react-hover = h; }
-                    clicked => { root.show-quick-react = !root.show-quick-react; }
+                    clicked => {
+                        TooltipBar.clear();
+                        irc-row.irc-react-hover = false;
+                        irc-row.irc-pill-hover = true;
+                        root.active-quick-react-idx = root.row-index;
+                    }
                 }
-                MsgActionBtn {
+                if !root.show-quick-react: MsgActionBtn {
                     shown: root.can-pin;
+                    active: root.msg.is-pinned;
                     icon-name: "pin";
-                    tooltip: root.msg.is-pinned ? "Desfijar mensaje" : "Fijar mensaje en el chat";
+                    tooltip: root.msg.is-pinned ? "Desfijar mensaje" : "Fijar mensaje en este chat";
                     hover-changed(h) => { irc-row.irc-pin-hover = h; }
-                    clicked => { root.pin-clicked(root.msg.db-id, root.msg.wire-id, !root.msg.is-pinned); }
+                    clicked => {
+                        irc-row.irc-suppressed = true;
+                        TooltipBar.clear();
+                        root.pin-clicked(root.msg.db-id, root.msg.wire-id, !root.msg.is-pinned);
+                    }
                 }
-                MsgActionBtn {
+                if !root.show-quick-react: MsgActionBtn {
                     shown: root.can-reply;
                     icon-name: "reply";
                     tooltip: "Responder citando este mensaje";
                     hover-changed(h) => { irc-row.irc-reply-hover = h; }
                     clicked => {
+                        irc-row.irc-suppressed = true;
+                        TooltipBar.clear();
                         root.reply-clicked(
                             root.msg.msg-id > 0 ? root.msg.msg-id : root.msg.db-id,
                             root.msg.sender + ": " + (root.msg.text != "" ? root.msg.text : "Adjunto"),
                         );
                     }
                 }
-                MsgActionBtn {
+                if !root.show-quick-react: MsgActionBtn {
                     shown: root.can-copy;
                     icon-name: "copy";
                     tooltip: "Copiar texto del mensaje";
                     hover-changed(h) => { irc-row.irc-copy-hover = h; }
-                    clicked => { root.copy-clicked(root.copy-payload); }
+                    clicked => {
+                        irc-row.irc-suppressed = true;
+                        TooltipBar.clear();
+                        root.copy-clicked(root.copy-payload);
+                    }
                 }
-                MsgActionBtn {
+                if !root.show-quick-react: MsgActionBtn {
                     shown: root.can-forward;
                     icon-name: "forward";
                     tooltip: "Reenviar mensaje a otro canal o usuario";
                     hover-changed(h) => { irc-row.irc-fwd-hover = h; }
-                    clicked => { root.forward-clicked(root.msg.text, root.msg.sender, root.msg.link-url); }
+                    clicked => {
+                        irc-row.irc-suppressed = true;
+                        TooltipBar.clear();
+                        root.forward-clicked(root.msg.text, root.msg.sender, root.msg.link-url);
+                    }
                 }
-                MsgActionBtn {
+                if !root.show-quick-react: MsgActionBtn {
                     shown: root.can-edit;
                     icon-name: "edit";
                     tooltip: "Editar tu mensaje";
                     hover-changed(h) => { irc-row.irc-edit-hover = h; }
-                    clicked => { root.edit-clicked(root.msg.db-id, root.msg.wire-id, root.msg.text); }
+                    clicked => {
+                        irc-row.irc-suppressed = true;
+                        TooltipBar.clear();
+                        root.edit-clicked(root.msg.db-id, root.msg.wire-id, root.msg.text);
+                    }
                 }
-                MsgActionBtn {
+                if !root.show-quick-react: MsgActionBtn {
                     shown: root.can-delete;
                     icon-name: "trash";
                     danger: true;
                     tooltip: root.msg.is-own && !root.msg.is-deleted ? "Eliminar para todos" : "Eliminar de mi historial";
                     hover-changed(h) => { irc-row.irc-del-hover = h; }
-                    clicked => { root.delete-clicked(root.msg.db-id, root.msg.wire-id, root.msg.is-own); }
+                    clicked => {
+                        irc-row.irc-suppressed = true;
+                        TooltipBar.clear();
+                        root.delete-clicked(root.msg.db-id, root.msg.wire-id, root.msg.is-own);
+                    }
+                }
+
+                if root.show-quick-react: HorizontalLayout {
+                    spacing: 3px;
+                    for em in ["👍", "❤️", "😂", "🔥", "👀"]: Rectangle {
+                        width: 26px;
+                        height: 24px;
+                        border-radius: Theme.radius-sm;
+                        background: irc-qr-t.has-hover ? Theme.bg-selected : transparent;
+                        border-width: irc-qr-t.has-hover ? 1px : 0px;
+                        border-color: Theme.accent-ink;
+                        Text {
+                            text: em;
+                            font-size: 13px;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                        irc-qr-t := TouchArea {
+                            mouse-cursor: pointer;
+                            changed has-hover => { irc-row.irc-qr-hover = self.has-hover; }
+                            clicked => {
+                                root.active-quick-react-idx = -1;
+                                irc-row.irc-suppressed = true;
+                                TooltipBar.clear();
+                                root.react-clicked(root.msg.db-id, root.msg.wire-id, em);
+                            }
+                        }
+                    }
+                    MsgActionBtn {
+                        shown: true;
+                        icon-name: "close";
+                        tooltip: "Cerrar reacciones";
+                        hover-changed(h) => { irc-row.irc-qr-close-hover = h; }
+                        clicked => {
+                            root.active-quick-react-idx = -1;
+                            irc-row.irc-qr-close-hover = false;
+                            TooltipBar.clear();
+                        }
+                    }
                 }
             }
         }
@@ -734,16 +819,24 @@ export component MessageBubble inherits VerticalLayout {
         property <bool> act-forward-hover: false;
         property <bool> act-edit-hover: false;
         property <bool> act-delete-hover: false;
-        property <bool> raw-hover: bubble-touch.has-hover || sub-hover || root.show-quick-react || pill-hover || act-sel-hover || act-react-hover || act-pin-hover || act-reply-hover || act-copy-hover || act-forward-hover || act-edit-hover || act-delete-hover;
+        property <bool> act-qr-hover: false;
+        property <bool> act-qr-close-hover: false;
+        property <bool> raw-hover: bubble-touch.has-hover || sub-hover || pill-hover || act-sel-hover || act-react-hover || act-pin-hover || act-reply-hover || act-copy-hover || act-forward-hover || act-edit-hover || act-delete-hover || act-qr-hover || act-qr-close-hover;
         property <bool> card-active: false;
+        property <bool> action-suppressed: false;
+        property <bool> bar-open: card-active && !action-suppressed && !root.selection-mode;
 
         row-close-timer := Timer {
-            interval: 160ms;
+            interval: root.show-quick-react ? 420ms : 200ms;
             running: false;
             triggered => {
                 self.running = false;
                 if (!row-wrap.raw-hover) {
                     row-wrap.card-active = false;
+                    row-wrap.action-suppressed = false;
+                    if (root.show-quick-react) {
+                        root.active-quick-react-idx = -1;
+                    }
                 }
             }
         }
@@ -753,13 +846,13 @@ export component MessageBubble inherits VerticalLayout {
                 row-close-timer.running = false;
                 self.card-active = true;
             } else {
+                self.action-suppressed = false;
                 row-close-timer.running = true;
             }
         }
 
-        changed card-active => {
-            if (!self.card-active) {
-                self.sub-hover = false;
+        changed bar-open => {
+            if (!self.bar-open) {
                 self.pill-hover = false;
                 self.act-sel-hover = false;
                 self.act-react-hover = false;
@@ -769,6 +862,18 @@ export component MessageBubble inherits VerticalLayout {
                 self.act-forward-hover = false;
                 self.act-edit-hover = false;
                 self.act-delete-hover = false;
+                self.act-qr-hover = false;
+                self.act-qr-close-hover = false;
+            }
+        }
+
+        changed card-active => {
+            if (!self.card-active) {
+                self.sub-hover = false;
+                self.action-suppressed = false;
+                if (root.show-quick-react) {
+                    root.active-quick-react-idx = -1;
+                }
             }
         }
 
@@ -1032,35 +1137,6 @@ export component MessageBubble inherits VerticalLayout {
                             wrap: word-wrap;
                             vertical-alignment: center;
                         }
-                    }
-
-                    // Selector rápido de reacciones
-                    if !root.msg.is-deleted && root.show-quick-react: HorizontalLayout {
-                        min-width: 0px;
-                        spacing: 4px;
-                        for em in ["👍", "❤️", "😂", "🔥", "👀"]: Rectangle {
-                            width: 28px;
-                            height: 26px;
-                            border-radius: Theme.radius-sm;
-                            background: qr-t.has-hover ? Theme.bg-selected : Theme.surface-low;
-                            border-width: 1px;
-                            border-color: qr-t.has-hover ? Theme.accent-ink : Theme.border-subtle;
-                            Text {
-                                text: em;
-                                font-size: 13px;
-                                horizontal-alignment: center;
-                                vertical-alignment: center;
-                            }
-                            qr-t := TouchArea {
-                                mouse-cursor: pointer;
-                                changed has-hover => { row-wrap.sub-hover = self.has-hover; }
-                                clicked => {
-                                    root.show-quick-react = false;
-                                    root.react-clicked(root.msg.db-id, root.msg.wire-id, em);
-                                }
-                            }
-                        }
-                        Rectangle { horizontal-stretch: 1; min-width: 0px; }
                     }
 
                     // Bloque de Cita / Respuesta
@@ -1855,15 +1931,20 @@ export component MessageBubble inherits VerticalLayout {
             }
         }
 
-        // Barra flotante Acrylic de acciones rápidas (0px de reserva en reposo, sin parpadeo)
-        if row-wrap.card-active && !root.selection-mode: Rectangle {
-            x: Math.max(6px, Math.min(parent.width - self.width - 6px,
-                (root.is-bubble-right && root.msg.is-own)
-                    ? bubble-rect.x
-                    : (bubble-rect.x + bubble-rect.width - self.width)));
-            y: 0px;
+        // Barra flotante Acrylic de acciones rápidas y reacciones (se ubica junto a la burbuja si hay espacio)
+        if row-wrap.bar-open: Rectangle {
+            x: (root.is-bubble-right && root.msg.is-own)
+                ? (bubble-rect.x >= self.width + 12px
+                    ? (bubble-rect.x - self.width - 6px)
+                    : Math.max(6px, Math.min(parent.width - self.width - 6px, bubble-rect.x + bubble-rect.width - self.width)))
+                : (root.is-bubble-right && !root.msg.is-own)
+                ? ((parent.width - (bubble-rect.x + bubble-rect.width)) >= self.width + 12px
+                    ? (bubble-rect.x + bubble-rect.width + 6px)
+                    : Math.max(6px, Math.min(parent.width - self.width - 6px, bubble-rect.x + bubble-rect.width - self.width)))
+                : Math.max(6px, Math.min(parent.width - self.width - 6px, bubble-rect.x + bubble-rect.width - self.width));
+            y: root.pad-v;
             width: Math.min(parent.width - 12px, act-pill-row.preferred-width);
-            height: 28px;
+            height: 30px;
             clip: true;
             border-radius: Theme.radius-md;
             background: Theme.glass-base;
@@ -1881,72 +1962,143 @@ export component MessageBubble inherits VerticalLayout {
             act-pill-row := HorizontalLayout {
                 padding-left: 4px;
                 padding-right: 4px;
-                padding-top: 2px;
-                padding-bottom: 2px;
+                padding-top: 3px;
+                padding-bottom: 3px;
                 spacing: 2px;
 
-                MsgActionBtn {
+                if !root.show-quick-react: MsgActionBtn {
                     shown: root.can-select;
                     active: root.msg.is-selected;
                     icon-name: "select-check";
                     tooltip: root.msg.is-selected ? "Deseleccionar mensaje" : "Seleccionar mensaje";
                     hover-changed(h) => { row-wrap.act-sel-hover = h; }
-                    clicked => { root.toggle-select(); }
+                    clicked => {
+                        row-wrap.action-suppressed = true;
+                        TooltipBar.clear();
+                        root.toggle-select();
+                    }
                 }
-                MsgActionBtn {
+                if !root.show-quick-react: MsgActionBtn {
                     shown: root.can-react;
                     icon-name: "emoji";
                     tooltip: "Reaccionar con emoji";
                     hover-changed(h) => { row-wrap.act-react-hover = h; }
-                    clicked => { root.show-quick-react = !root.show-quick-react; }
+                    clicked => {
+                        TooltipBar.clear();
+                        row-wrap.act-react-hover = false;
+                        row-wrap.pill-hover = true;
+                        root.active-quick-react-idx = root.row-index;
+                    }
                 }
-                MsgActionBtn {
+                if !root.show-quick-react: MsgActionBtn {
                     shown: root.can-pin;
+                    active: root.msg.is-pinned;
                     icon-name: "pin";
                     tooltip: root.msg.is-pinned ? "Desfijar mensaje" : "Fijar mensaje en este chat";
                     hover-changed(h) => { row-wrap.act-pin-hover = h; }
-                    clicked => { root.pin-clicked(root.msg.db-id, root.msg.wire-id, !root.msg.is-pinned); }
+                    clicked => {
+                        row-wrap.action-suppressed = true;
+                        TooltipBar.clear();
+                        root.pin-clicked(root.msg.db-id, root.msg.wire-id, !root.msg.is-pinned);
+                    }
                 }
-                MsgActionBtn {
+                if !root.show-quick-react: MsgActionBtn {
                     shown: root.can-reply;
                     icon-name: "reply";
                     tooltip: "Responder citando este mensaje";
                     hover-changed(h) => { row-wrap.act-reply-hover = h; }
                     clicked => {
+                        row-wrap.action-suppressed = true;
+                        TooltipBar.clear();
                         root.reply-clicked(
                             root.msg.msg-id > 0 ? root.msg.msg-id : root.msg.db-id,
                             root.msg.sender + ": " + (root.msg.text != "" ? root.msg.text : "Adjunto"),
                         );
                     }
                 }
-                MsgActionBtn {
+                if !root.show-quick-react: MsgActionBtn {
                     shown: root.can-copy;
                     icon-name: "copy";
                     tooltip: "Copiar texto del mensaje";
                     hover-changed(h) => { row-wrap.act-copy-hover = h; }
-                    clicked => { root.copy-clicked(root.copy-payload); }
+                    clicked => {
+                        row-wrap.action-suppressed = true;
+                        TooltipBar.clear();
+                        root.copy-clicked(root.copy-payload);
+                    }
                 }
-                MsgActionBtn {
+                if !root.show-quick-react: MsgActionBtn {
                     shown: root.can-forward;
                     icon-name: "forward";
                     tooltip: "Reenviar mensaje a otro canal o usuario";
                     hover-changed(h) => { row-wrap.act-forward-hover = h; }
-                    clicked => { root.forward-clicked(root.msg.text, root.msg.sender, root.msg.link-url); }
+                    clicked => {
+                        row-wrap.action-suppressed = true;
+                        TooltipBar.clear();
+                        root.forward-clicked(root.msg.text, root.msg.sender, root.msg.link-url);
+                    }
                 }
-                MsgActionBtn {
+                if !root.show-quick-react: MsgActionBtn {
                     shown: root.can-edit;
                     icon-name: "edit";
                     tooltip: "Editar tu mensaje";
                     hover-changed(h) => { row-wrap.act-edit-hover = h; }
-                    clicked => { root.edit-clicked(root.msg.db-id, root.msg.wire-id, root.msg.text); }
+                    clicked => {
+                        row-wrap.action-suppressed = true;
+                        TooltipBar.clear();
+                        root.edit-clicked(root.msg.db-id, root.msg.wire-id, root.msg.text);
+                    }
                 }
-                MsgActionBtn {
+                if !root.show-quick-react: MsgActionBtn {
                     shown: root.can-delete;
                     icon-name: "trash";
                     danger: true;
                     tooltip: root.msg.is-own && !root.msg.is-deleted ? "Eliminar mensaje para todos" : "Eliminar mensaje del historial local";
                     hover-changed(h) => { row-wrap.act-delete-hover = h; }
-                    clicked => { root.delete-clicked(root.msg.db-id, root.msg.wire-id, root.msg.is-own); }
+                    clicked => {
+                        row-wrap.action-suppressed = true;
+                        TooltipBar.clear();
+                        root.delete-clicked(root.msg.db-id, root.msg.wire-id, root.msg.is-own);
+                    }
+                }
+
+                if root.show-quick-react: HorizontalLayout {
+                    spacing: 3px;
+                    for em in ["👍", "❤️", "😂", "🔥", "👀"]: Rectangle {
+                        width: 26px;
+                        height: 24px;
+                        border-radius: Theme.radius-sm;
+                        background: qr-t.has-hover ? Theme.bg-selected : transparent;
+                        border-width: qr-t.has-hover ? 1px : 0px;
+                        border-color: Theme.accent-ink;
+                        Text {
+                            text: em;
+                            font-size: 13px;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                        qr-t := TouchArea {
+                            mouse-cursor: pointer;
+                            changed has-hover => { row-wrap.act-qr-hover = self.has-hover; }
+                            clicked => {
+                                root.active-quick-react-idx = -1;
+                                row-wrap.action-suppressed = true;
+                                TooltipBar.clear();
+                                root.react-clicked(root.msg.db-id, root.msg.wire-id, em);
+                            }
+                        }
+                    }
+                    MsgActionBtn {
+                        shown: true;
+                        icon-name: "close";
+                        tooltip: "Cerrar reacciones";
+                        hover-changed(h) => { row-wrap.act-qr-close-hover = h; }
+                        clicked => {
+                            root.active-quick-react-idx = -1;
+                            row-wrap.act-qr-close-hover = false;
+                            TooltipBar.clear();
+                        }
+                    }
                 }
             }
         }

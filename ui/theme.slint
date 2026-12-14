@@ -220,6 +220,10 @@ export global TooltipBar {
             self.active-text = "";
         }
     }
+
+    public function clear() {
+        self.active-text = "";
+    }
 }
 
 export global Theme {
@@ -558,7 +562,12 @@ export component IconButton inherits Rectangle {
     touch := TouchArea {
         enabled: root.enabled;
         mouse-cursor: root.enabled ? pointer : default;
-        clicked => { root.clicked(); }
+        clicked => {
+            if (root.tooltip != "") {
+                TooltipBar.hide(root.tooltip);
+            }
+            root.clicked();
+        }
         changed has-hover => {
             if (root.tooltip != "") {
                 if (self.has-hover) {
@@ -606,3 +615,88 @@ export component SurfaceCard inherits Rectangle {
     border-width: 1px;
     border-color: root.card-border;
 }
+
+export component SettingCheckBox inherits Rectangle {
+    in property <string> text: "";
+    in-out property <bool> checked: false;
+    in property <bool> enabled: true;
+    callback toggled(bool);
+
+    min-height: 26px;
+    min-width: 0px;
+    border-radius: Theme.radius-sm;
+    background: !root.enabled ? transparent :
+        chk-touch.pressed ? Theme.surface-pressed :
+        chk-touch.has-hover ? Theme.bg-hover : transparent;
+    border-width: chk-focus.has-focus && root.enabled ? 1px : 0px;
+    border-color: Theme.focus-ring;
+    opacity: root.enabled ? 1.0 : 0.45;
+
+    animate background, opacity { duration: Theme.dur-fast; easing: ease-out; }
+
+    chk-focus := FocusScope {
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") {
+                root.checked = !root.checked;
+                root.toggled(root.checked);
+                return EventResult.accept;
+            }
+            return EventResult.reject;
+        }
+    }
+
+    chk-touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => {
+            root.checked = !root.checked;
+            root.toggled(root.checked);
+        }
+    }
+
+    HorizontalLayout {
+        min-width: 0px;
+        padding-left: 4px;
+        padding-right: 4px;
+        padding-top: 3px;
+        padding-bottom: 3px;
+        spacing: 9px;
+
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 18px;
+                height: 18px;
+                border-radius: 5px;
+                background: root.checked
+                    ? Theme.accent
+                    : (chk-touch.has-hover ? Theme.bg-input : Theme.surface-low);
+                border-width: root.checked ? 0px : 1.5px;
+                border-color: chk-touch.has-hover ? Theme.accent-ink : Theme.border-strong;
+
+                animate background, border-color { duration: Theme.dur-fast; easing: ease-out; }
+
+                if root.checked: FluentIcon {
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    width: 12px;
+                    height: 12px;
+                    icon-name: "check";
+                    icon-color: Theme.accent-fg;
+                }
+            }
+        }
+
+        Text {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            text: root.text;
+            color: Theme.text-primary;
+            font-size: Theme.type-body;
+            wrap: word-wrap;
+            vertical-alignment: center;
+        }
+    }
+}
+

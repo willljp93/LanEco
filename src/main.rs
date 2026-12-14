@@ -449,17 +449,21 @@ fn active_scope_tuple(ui: &MainWindow) -> (&'static str, String) {
     }
 }
 
+fn format_pinned_banner_snippet(msg: &StoredMessage) -> String {
+    let (_, _, clean) = extract_quote_prefix(&msg.body);
+    if parse_poll_body(clean).is_some() {
+        "Encuesta fijada".to_string()
+    } else {
+        let first_line = clean.lines().next().unwrap_or(clean).trim();
+        format!("{}: {}", msg.sender_nick, first_line)
+    }
+}
+
 fn refresh_pinned_banner(ui: &MainWindow, hist: &HistoryStore, scope_type: &str, scope_name: &str) {
     match hist.load_pinned(scope_type, scope_name) {
         Ok(list) if !list.is_empty() => {
             let latest = &list[0];
-            let (_, _, clean) = extract_quote_prefix(&latest.body);
-            let snippet = if parse_poll_body(clean).is_some() {
-                "Encuesta fijada".to_string()
-            } else {
-                let first_line = clean.lines().next().unwrap_or(clean).trim();
-                format!("{}: {}", latest.sender_nick, first_line)
-            };
+            let snippet = format_pinned_banner_snippet(latest);
             ui.set_pinned_banner_text(snippet.into());
             ui.set_pinned_banner_count(list.len() as i32);
             ui.set_pinned_banner_db_id(latest.id as i32);
@@ -1204,6 +1208,7 @@ fn jump_chat_to_search_target(ui: &MainWindow) {
 }
 
 static NEXT_LOCAL_ROW_ID: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(1);
+static JUMP_HIGHLIGHT_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 fn ensure_row_selectable_id(item: &mut ChatMessageItem) {
     if !item.is_system && item.msg_id == 0 && item.db_id == 0 && item.wire_id.is_empty() {
@@ -1407,6 +1412,7 @@ fn load_scope_messages_with_target(
     ui.set_active_search_index(-1);
     ui.set_selected_count(0);
     ui.set_selection_mode(false);
+    JUMP_HIGHLIGHT_GEN.fetch_add(1, Ordering::Relaxed);
     let mut target_idx: Option<i32> = None;
 
     if let Some(model) = ui
@@ -5990,6 +5996,7 @@ fn run() -> Result<()> {
     {
         fn apply_in_chat_search(ui: &MainWindow, query: &str, step_delta: Option<isize>) {
             let q = query.trim().to_ascii_lowercase();
+            JUMP_HIGHLIGHT_GEN.fetch_add(1, Ordering::Relaxed);
             let msg_rc = ui.get_messages();
             let Some(model) = msg_rc.as_any().downcast_ref::<VecModel<ChatMessageItem>>() else {
                 ui.set_in_chat_match_count(0);
@@ -6260,6 +6267,143 @@ fn run() -> Result<()> {
                     });
                 }
             }
+        });
+    }
+
+    {
+        let ui_weak = main_window.as_weak();
+        let hist = history.clone();
+        let cfg_jp = shared_config.clone();
+        let local_short_jp = identity.peer_id().short_hex();
+        let prof_dir_jp = paths.profile_dir.clone();
+        let playing_jp = playing_audio_path.clone();
+        main_window.on_jump_to_pinned_clicked(move |db_id, wire_id_str| {
+            let Some(ui) = ui_weak.upgrade() else {
+                return;
+            };
+            let (stype, sname) = active_scope_tuple(&ui);
+            let Ok(pinned_list) = hist.load_pinned(stype, &sname) else {
+                return;
+            };
+            if pinned_list.is_empty() {
+                return;
+            }
+
+            let wire_trimmed = wire_id_str.trim();
+            let cur_idx = pinned_list
+                .iter()
+                .position(|m| {
+                    (db_id > 0 && m.id == i64::from(db_id))
+                        || (!wire_trimmed.is_empty()
+                            && m.wire_msg_id > 0
+                            && m.wire_msg_id.to_string() == wire_trimmed)
+                })
+                .unwrap_or(0);
+
+            let target_msg = &pinned_list[cur_idx];
+            let target_db_id = target_msg.id;
+            let target_wire = if target_msg.wire_msg_id > 0 {
+                target_msg.wire_msg_id.to_string()
+            } else {
+                String::new()
+            };
+
+            // Estilo Telegram: si hay más de 1 mensaje fijado,
+            // rotar banner al siguiente con cada clic
+            if pinned_list.len() > 1 {
+                let next_idx = (cur_idx + 1) % pinned_list.len();
+                let next_msg = &pinned_list[next_idx];
+                ui.set_pinned_banner_text(format_pinned_banner_snippet(next_msg).into());
+                ui.set_pinned_banner_count(pinned_list.len() as i32);
+                ui.set_pinned_banner_db_id(next_msg.id as i32);
+                ui.set_pinned_banner_wire_id(if next_msg.wire_msg_id > 0 {
+                    next_msg.wire_msg_id.to_string().into()
+                } else {
+                    "".into()
+                });
+            }
+
+            let msgs_rc = ui.get_messages();
+            let Some(model) = msgs_rc.as_any().downcast_ref::<VecModel<ChatMessageItem>>() else {
+                return;
+            };
+
+            let mut found_row_idx: Option<usize> = None;
+            for i in 0..model.row_count() {
+                if let Some(row) = model.row_data(i) {
+                    let matches_db = target_db_id > 0 && row.db_id == target_db_id as i32;
+                    let matches_wire =
+                        !target_wire.is_empty() && row.wire_id.as_str() == target_wire;
+                    if matches_db || matches_wire {
+                        found_row_idx = Some(i);
+                        break;
+                    }
+                }
+            }
+
+            let row_idx = if let Some(idx) = found_row_idx {
+                idx
+            } else {
+                let cur_play = playing_jp.lock().map(|g| g.clone()).unwrap_or_default();
+                load_scope_messages_with_target(
+                    &ui,
+                    &hist,
+                    &local_short_jp,
+                    Some(&prof_dir_jp),
+                    stype,
+                    &sname,
+                    &cur_play,
+                    Some(target_db_id),
+                );
+                play_ui_action_sound(&cfg_jp);
+                return;
+            };
+
+            let gen = JUMP_HIGHLIGHT_GEN.fetch_add(1, Ordering::Relaxed) + 1;
+            for i in 0..model.row_count() {
+                if let Some(mut row) = model.row_data(i) {
+                    let is_target = i == row_idx;
+                    if is_target {
+                        row.is_search_match = true;
+                        row.is_search_active = true;
+                        model.set_row_data(i, row);
+                    } else if ui.get_in_chat_search_query().is_empty()
+                        && (row.is_search_match || row.is_search_active)
+                    {
+                        row.is_search_match = false;
+                        row.is_search_active = false;
+                        model.set_row_data(i, row);
+                    }
+                }
+            }
+
+            ui.set_active_search_index(row_idx as i32);
+            jump_chat_to_search_target(&ui);
+            play_ui_action_sound(&cfg_jp);
+
+            let ui_timer = ui_weak.clone();
+            slint::Timer::single_shot(Duration::from_millis(1800), move || {
+                if JUMP_HIGHLIGHT_GEN.load(Ordering::Relaxed) != gen {
+                    return;
+                }
+                let Some(u) = ui_timer.upgrade() else {
+                    return;
+                };
+                if !u.get_in_chat_search_query().is_empty() {
+                    return;
+                }
+                let msgs = u.get_messages();
+                if let Some(m) = msgs.as_any().downcast_ref::<VecModel<ChatMessageItem>>() {
+                    if let Some(mut row) = m.row_data(row_idx) {
+                        row.is_search_match = false;
+                        row.is_search_active = false;
+                        m.set_row_data(row_idx, row);
+                    }
+                }
+                if u.get_active_search_index() == row_idx as i32 {
+                    u.set_active_search_index(-1);
+                }
+            });
         });
     }
 
