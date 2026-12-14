@@ -820,7 +820,7 @@ impl HistoryStore {
              WHERE scope_type = ?1 AND scope_name = ?2
              ORDER BY rowid ASC",
         )?;
-        let mut grouped: HashMap<(String, u64), Vec<(String, usize, bool)>> = HashMap::new();
+        let mut grouped: HashMap<(String, u64), Vec<ReactionSummary>> = HashMap::new();
         let rows = stmt.query_map(params![scope_type, scope_name], |row| {
             let target_sender: String = row.get(0)?;
             let wire: i64 = row.get(1)?;
@@ -831,30 +831,20 @@ impl HistoryStore {
         for item in rows {
             let (target_sender, wire, emoji, reactor) = item?;
             let list = grouped.entry((target_sender, wire)).or_default();
-            if let Some(found) = list.iter_mut().find(|(e, _, _)| e == &emoji) {
-                found.1 += 1;
+            if let Some(found) = list.iter_mut().find(|r| r.emoji == emoji) {
+                found.count += 1;
                 if reactor == self_peer_id {
-                    found.2 = true;
+                    found.includes_self = true;
                 }
             } else {
-                list.push((emoji, 1, reactor == self_peer_id));
+                list.push(ReactionSummary {
+                    emoji,
+                    count: 1,
+                    includes_self: reactor == self_peer_id,
+                });
             }
         }
-        Ok(grouped
-            .into_iter()
-            .map(|(k, v)| {
-                (
-                    k,
-                    v.into_iter()
-                        .map(|(emoji, count, includes_self)| ReactionSummary {
-                            emoji,
-                            count,
-                            includes_self,
-                        })
-                        .collect(),
-                )
-            })
-            .collect())
+        Ok(grouped)
     }
 
     #[allow(clippy::too_many_arguments)]

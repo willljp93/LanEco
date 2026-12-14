@@ -1,7 +1,7 @@
 mod discovery;
 mod transfers;
 
-pub use discovery::{NetworkInterfaceInfo, list_network_interfaces};
+pub use discovery::list_network_interfaces;
 pub use transfers::{is_audio_file_ext, is_image_file_ext};
 
 use self::discovery::{DiscoveryRateLimiter, run_udp_discovery, start_mdns_discovery};
