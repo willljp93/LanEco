@@ -518,8 +518,12 @@ mod tests {
 
         // Comprobar cota máxima ante inundación de IPs distintas
         for idx in 0..1500u32 {
-            let flood_ip =
-                IpAddr::V4(Ipv4Addr::new(10, 1, ((idx >> 8) & 0xFF) as u8, (idx & 0xFF) as u8));
+            let flood_ip = IpAddr::V4(Ipv4Addr::new(
+                10,
+                1,
+                ((idx >> 8) & 0xFF) as u8,
+                (idx & 0xFF) as u8,
+            ));
             let _ = limiter.allow_attempt(flood_ip, None, t0);
         }
         assert!(limiter.by_ip.len() <= MAX_TRACKED_RATE_ENTRIES);

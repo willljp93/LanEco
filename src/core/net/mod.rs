@@ -7,8 +7,8 @@ pub use transfers::{is_audio_file_ext, is_image_file_ext};
 use self::discovery::{DiscoveryRateLimiter, run_udp_discovery, start_mdns_discovery};
 use self::transfers::{
     PendingInboundTransfer, PendingOutboundTransfer, folder_name_from_rel,
-    handle_file_offer_response, handle_inbound_file_stream, initiate_file_offer,
-    offer_is_folder, run_outbound_file_stream,
+    handle_file_offer_response, handle_inbound_file_stream, initiate_file_offer, offer_is_folder,
+    run_outbound_file_stream,
 };
 use crate::core::config::{NetworkConfig, PrivacyConfig, TransfersConfig};
 use crate::core::crypto::{
@@ -2905,8 +2905,7 @@ mod tests {
         })
         .await;
         assert_eq!(
-            received_count,
-            1,
+            received_count, 1,
             "El frame repetido con igual msg_id debe descartarse"
         );
 

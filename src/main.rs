@@ -3685,7 +3685,8 @@ fn run() -> Result<()> {
                 } else if wire_id > 0
                     && is_own
                     && let Err(err) =
-                        ctx.hist.delete_message_by_wire(ctx.local_full, ctx.local_short, wire_id)
+                        ctx.hist
+                            .delete_message_by_wire(ctx.local_full, ctx.local_short, wire_id)
                 {
                     error!(wire_id, error = %err, "Error eliminando mensaje por wire_id");
                 }
