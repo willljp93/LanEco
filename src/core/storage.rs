@@ -1404,9 +1404,7 @@ mod tests {
             store.load_outbox_for_peer("peer2").expect("outbox").len(),
             1
         );
-        store
-            .remove_outbox_by_wire("peer2", 501)
-            .expect("remove");
+        store.remove_outbox_by_wire("peer2", 501).expect("remove");
         assert_eq!(
             store.load_outbox_for_peer("peer2").expect("outbox").len(),
             0

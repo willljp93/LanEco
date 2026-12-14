@@ -1890,7 +1890,8 @@ fn run() -> Result<()> {
             };
             for m in saved {
                 let is_own = !m.is_system
-                    && (m.sender_peer_id == local_short_init || m.sender_peer_full == local_full_init);
+                    && (m.sender_peer_id == local_short_init
+                        || m.sender_peer_full == local_full_init);
                 let ts = if show_ts {
                     format_ts_from_ms(m.timestamp_unix_ms, short_ts)
                 } else {
@@ -3683,11 +3684,8 @@ fn run() -> Result<()> {
                     }
                 } else if wire_id > 0
                     && is_own
-                    && let Err(err) = ctx.hist.delete_message_by_wire(
-                        ctx.local_full,
-                        ctx.local_short,
-                        wire_id,
-                    )
+                    && let Err(err) =
+                        ctx.hist.delete_message_by_wire(ctx.local_full, ctx.local_short, wire_id)
                 {
                     error!(wire_id, error = %err, "Error eliminando mensaje por wire_id");
                 }

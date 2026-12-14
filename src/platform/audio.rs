@@ -1,6 +1,7 @@
 use crate::core::config::{NotificationsConfig, SoundRule};
 use anyhow::{Context, Result};
-use rodio::{Decoder, OutputStream, Sink};
+use rodio::buffer::SamplesBuffer;
+use rodio::{Decoder, DeviceSinkBuilder, Player, nz};
 use std::fs;
 use std::io::Cursor;
 use std::path::Path;
@@ -51,15 +52,14 @@ pub fn play_sound_for_event(cfg: &NotificationsConfig, event: SoundEvent) {
             let custom_bytes = custom_path.and_then(|p| fs::read(p).ok());
             let bytes = custom_bytes.unwrap_or_else(|| fallback_bytes.to_vec());
 
-            let Ok((_stream, handle)) = OutputStream::try_default() else {
+            let Ok(mut device_sink) = DeviceSinkBuilder::open_default_sink() else {
                 return;
             };
-            let Ok(sink) = Sink::try_new(&handle) else {
-                return;
-            };
+            device_sink.log_on_drop(false);
+            let player = Player::connect_new(device_sink.mixer());
             if let Ok(source) = Decoder::new_wav(Cursor::new(bytes)) {
-                sink.append(source);
-                sink.sleep_until_end();
+                player.append(source);
+                player.sleep_until_end();
             }
         });
 }
@@ -166,15 +166,16 @@ impl VoicePlayer {
         std::thread::Builder::new()
             .name("laneco-voice-play".to_string())
             .spawn(move || {
-                if let Ok((_stream, handle)) = OutputStream::try_default()
-                    && let Ok(sink) = Sink::try_new(&handle)
-                    && let Ok(source) = Decoder::new_wav(Cursor::new(bytes))
-                {
-                    sink.append(source);
-                    while !sink.empty() && !stop_clone.load(Ordering::SeqCst) {
-                        std::thread::sleep(Duration::from_millis(55));
+                if let Ok(mut device_sink) = DeviceSinkBuilder::open_default_sink() {
+                    device_sink.log_on_drop(false);
+                    let player = Player::connect_new(device_sink.mixer());
+                    if let Ok(source) = Decoder::new_wav(Cursor::new(bytes)) {
+                        player.append(source);
+                        while !player.empty() && !stop_clone.load(Ordering::SeqCst) {
+                            std::thread::sleep(Duration::from_millis(55));
+                        }
+                        player.stop();
                     }
-                    sink.stop();
                 }
                 if let Ok(mut guard) = active_arc.lock()
                     && guard.as_ref().is_some_and(|a| {
@@ -202,28 +203,26 @@ impl LiveVoicePlayback {
         let _ = std::thread::Builder::new()
             .name("laneco-voice-live-out".to_string())
             .spawn(move || {
-                let Ok((_stream, handle)) = OutputStream::try_default() else {
+                let Ok(mut device_sink) = DeviceSinkBuilder::open_default_sink() else {
                     while rx.recv().is_ok() {}
                     return;
                 };
-                let Ok(sink) = Sink::try_new(&handle) else {
-                    while rx.recv().is_ok() {}
-                    return;
-                };
+                device_sink.log_on_drop(false);
+                let player = Player::connect_new(device_sink.mixer());
                 while let Ok(frame_bytes) = rx.recv() {
                     if frame_bytes.len() < 2 {
                         continue;
                     }
                     // Mantiene latencia baja descartando cola si supera ~6 frames
-                    if sink.len() > 6 {
-                        sink.clear();
+                    if player.len() > 6 {
+                        player.clear();
                     }
                     let mut samples = Vec::with_capacity(frame_bytes.len() / 2);
                     for chunk in frame_bytes.as_chunks::<2>().0 {
-                        samples.push(i16::from_le_bytes(*chunk));
+                        samples.push(f32::from(i16::from_le_bytes(*chunk)) / 32768.0);
                     }
-                    let buf = rodio::buffer::SamplesBuffer::new(1, 16_000, samples);
-                    sink.append(buf);
+                    let buf = SamplesBuffer::new(nz!(1), nz!(16_000), samples);
+                    player.append(buf);
                 }
             });
         Self { tx }
@@ -275,20 +274,19 @@ impl CallRingtonePlayer {
             .spawn(move || {
                 let custom_bytes = custom_path.and_then(|p| fs::read(p).ok());
                 let bytes = custom_bytes.unwrap_or_else(|| DEFAULT_RINGTONE_WAV.to_vec());
-                let Ok((_stream, handle)) = OutputStream::try_default() else {
+                let Ok(mut device_sink) = DeviceSinkBuilder::open_default_sink() else {
                     return;
                 };
-                let Ok(sink) = Sink::try_new(&handle) else {
-                    return;
-                };
+                device_sink.log_on_drop(false);
+                let player = Player::connect_new(device_sink.mixer());
                 while !stop_clone.load(Ordering::SeqCst) {
                     if let Ok(source) = Decoder::new_wav(Cursor::new(bytes.clone())) {
-                        sink.append(source);
-                        while !sink.empty() && !stop_clone.load(Ordering::SeqCst) {
+                        player.append(source);
+                        while !player.empty() && !stop_clone.load(Ordering::SeqCst) {
                             std::thread::sleep(Duration::from_millis(60));
                         }
                         if stop_clone.load(Ordering::SeqCst) {
-                            sink.stop();
+                            player.stop();
                             break;
                         }
                     } else {
@@ -302,7 +300,7 @@ impl CallRingtonePlayer {
                         std::thread::sleep(Duration::from_millis(60));
                     }
                 }
-                sink.stop();
+                player.stop();
             });
     }
 }

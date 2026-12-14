@@ -6,9 +6,9 @@ pub use transfers::{is_audio_file_ext, is_image_file_ext};
 
 use self::discovery::{DiscoveryRateLimiter, run_udp_discovery, start_mdns_discovery};
 use self::transfers::{
-    PendingInboundTransfer, PendingOutboundTransfer, handle_file_offer_response,
-    handle_inbound_file_stream, initiate_file_offer, offer_is_folder, folder_name_from_rel,
-    run_outbound_file_stream,
+    PendingInboundTransfer, PendingOutboundTransfer, folder_name_from_rel,
+    handle_file_offer_response, handle_inbound_file_stream, initiate_file_offer,
+    offer_is_folder, run_outbound_file_stream,
 };
 use crate::core::config::{NetworkConfig, PrivacyConfig, TransfersConfig};
 use crate::core::crypto::{
@@ -23,8 +23,9 @@ use crate::core::protocol::{
 };
 use anyhow::{Context, Result, anyhow};
 use quinn::{Connection, Endpoint, RecvStream, SendStream};
-use rand::RngCore;
-use rand::rngs::OsRng;
+use rand::Rng;
+use rand::rand_core::UnwrapErr;
+use rand::rngs::SysRng;
 use rustls_pki_types::CertificateDer;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
@@ -467,7 +468,7 @@ impl SharedState {
     fn next_id(&self) -> u64 {
         loop {
             // 63 bits positivos no-cero para evitar desbordamientos de signo al persistir en SQLite i64.
-            let candidate = OsRng.next_u64() & ((1u64 << 63) - 1);
+            let candidate = UnwrapErr(SysRng).next_u64() & ((1u64 << 63) - 1);
             if candidate != 0 {
                 return candidate;
             }
@@ -601,9 +602,7 @@ impl P2pEngine {
                     let st = accept_state.clone();
                     tokio::spawn(async move {
                         let res = tokio::time::timeout(HANDSHAKE_TIMEOUT, async move {
-                            let conn = incoming
-                                .await
-                                .context("Error aceptando conexión QUIC")?;
+                            let conn = incoming.await.context("Error aceptando conexión QUIC")?;
                             Ok::<Connection, anyhow::Error>(conn)
                         })
                         .await;
@@ -1231,11 +1230,7 @@ async fn broadcast_to_channel_members(state: &SharedState, channel: &str, env: W
         let peer_ch = state.peer_channels.read().await;
         peers
             .iter()
-            .filter(|(pid, _)| {
-                peer_ch
-                    .get(pid)
-                    .is_some_and(|set| set.contains(channel))
-            })
+            .filter(|(pid, _)| peer_ch.get(pid).is_some_and(|set| set.contains(channel)))
             .map(|(_, s)| s.outbound_tx.clone())
             .collect()
     };
@@ -1294,11 +1289,11 @@ pub(super) async fn try_connect_peer(
                 .clear_backoff(target.ip(), claimed_peer_id);
         }
         Err(err) => {
-            state
-                .discovery_limiter
-                .write()
-                .await
-                .record_failure(target.ip(), claimed_peer_id, Instant::now());
+            state.discovery_limiter.write().await.record_failure(
+                target.ip(),
+                claimed_peer_id,
+                Instant::now(),
+            );
             debug!(target = %target, error = %err, "Intento de conexión P2P no completado");
         }
     }
@@ -1421,7 +1416,9 @@ async fn connect_and_handshake(
         }
         Err(_) => {
             conn.close(1u32.into(), b"handshake-timeout");
-            return Err(anyhow!("Timeout completando handshake saliente con {target}"));
+            return Err(anyhow!(
+                "Timeout completando handshake saliente con {target}"
+            ));
         }
     };
 
@@ -1625,9 +1622,7 @@ async fn run_peer_session(
 
     {
         let mut pch = state.peer_channels.write().await;
-        pch.entry(peer_id)
-            .or_default()
-            .insert("#Main".to_string());
+        pch.entry(peer_id).or_default().insert("#Main".to_string());
     }
 
     if replaced_existing {
@@ -2362,7 +2357,10 @@ mod tests {
                 .expect("timeout escuchando")
             {
                 Some(NetEvent::Listening { bind_addr }) => {
-                    return SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, bind_addr.port()));
+                    return SocketAddr::V4(SocketAddrV4::new(
+                        Ipv4Addr::LOCALHOST,
+                        bind_addr.port(),
+                    ));
                 }
                 Some(_) => continue,
                 None => panic!("canal cerrado antes de Listening"),
@@ -2384,8 +2382,7 @@ mod tests {
 
     #[tokio::test]
     async fn two_local_nodes_transfer_file_with_blake3_verification() {
-        let temp_base =
-            std::env::temp_dir().join(format!("laneco_p2p_ft_{}", std::process::id()));
+        let temp_base = std::env::temp_dir().join(format!("laneco_p2p_ft_{}", std::process::id()));
         let src_dir = temp_base.join("src");
         let dl_dir = temp_base.join("dl");
         let _ = std::fs::remove_dir_all(&temp_base);
@@ -2503,8 +2500,9 @@ mod tests {
 
         // El atacante establece su propia conexión QUIC mTLS y reenvía el HandshakeHello capturado
         let (_a_srv, a_cli, _) = build_quic_configs(&attacker, 5, 18).unwrap();
-        let mut att_ep = Endpoint::client(SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)))
-            .expect("client ep");
+        let mut att_ep =
+            Endpoint::client(SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)))
+                .expect("client ep");
         att_ep.set_default_client_config(a_cli);
         let conn = att_ep
             .connect(def_addr, "localhost")
@@ -2526,7 +2524,10 @@ mod tests {
             ..
         }) = reply
         {
-            assert!(!ack.accepted, "El servidor debe rechazar el HandshakeHello repetido");
+            assert!(
+                !ack.accepted,
+                "El servidor debe rechazar el HandshakeHello repetido"
+            );
         }
 
         // Asegurar que el defensor no emitió PeerConnected
@@ -2540,7 +2541,10 @@ mod tests {
         })
         .await
         .unwrap_or(false);
-        assert!(!got_connected, "No debe aceptarse suplantación por replay de HandshakeHello");
+        assert!(
+            !got_connected,
+            "No debe aceptarse suplantación por replay de HandshakeHello"
+        );
 
         let _ = h_def.send_command(NetCommand::Shutdown).await;
         let _ = std::fs::remove_dir_all(&tmp);
@@ -2611,7 +2615,10 @@ mod tests {
         })
         .await
         .unwrap_or(false);
-        assert!(!leaked, "Un par no miembro no debe recibir mensajes de #Secreto");
+        assert!(
+            !leaked,
+            "Un par no miembro no debe recibir mensajes de #Secreto"
+        );
 
         // Bob se une ahora al canal con contraseña -> ambos se ven y reciben mensaje cifrado
         hb.send_command(NetCommand::JoinChannel {
@@ -2721,8 +2728,14 @@ mod tests {
             }
         })
         .await;
-        assert!(saw_warning, "Debe emitirse advertencia de seguridad ante downgrade a texto plano");
-        assert!(!accepted_plaintext, "El texto plano en canal con contraseña debe rechazarse");
+        assert!(
+            saw_warning,
+            "Debe emitirse advertencia de seguridad ante downgrade a texto plano"
+        );
+        assert!(
+            !accepted_plaintext,
+            "El texto plano en canal con contraseña debe rechazarse"
+        );
 
         let _ = ha.send_command(NetCommand::Shutdown).await;
         let _ = hb.send_command(NetCommand::Shutdown).await;
@@ -2736,9 +2749,11 @@ mod tests {
         let (srv_cfg, _s_cli, srv_cert) = build_quic_configs(&srv_id, 5, 18).unwrap();
         let (_c_srv, cli_cfg, _) = build_quic_configs(&cli_id, 5, 18).unwrap();
 
-        let srv_ep =
-            Endpoint::server(srv_cfg, SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)))
-                .unwrap();
+        let srv_ep = Endpoint::server(
+            srv_cfg,
+            SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)),
+        )
+        .unwrap();
         let srv_addr = srv_ep.local_addr().unwrap();
 
         let mut cli_ep =
@@ -2776,7 +2791,11 @@ mod tests {
             handle_inbound_connection_with_timeout(state, conn, Duration::from_millis(250)).await
         });
 
-        let cli_conn = cli_ep.connect(srv_addr, "localhost").unwrap().await.unwrap();
+        let cli_conn = cli_ep
+            .connect(srv_addr, "localhost")
+            .unwrap()
+            .await
+            .unwrap();
         // Mantenemos el stream abierto sin enviar HandshakeHello
         let (_s, _r) = cli_conn.open_bi().await.unwrap();
 
@@ -2784,7 +2803,10 @@ mod tests {
             .await
             .expect("el servidor debe expirar en ~250ms")
             .unwrap();
-        assert!(res.is_err(), "Handshake sin Hello debe abortarse por timeout");
+        assert!(
+            res.is_err(),
+            "Handshake sin Hello debe abortarse por timeout"
+        );
     }
 
     #[tokio::test]
@@ -2792,7 +2814,10 @@ mod tests {
         let mut w = PeerReplayWindow::default();
         let now = 1_750_000_000_000u64;
         assert!(w.check_and_insert(101, now, now));
-        assert!(!w.check_and_insert(101, now, now), "msg_id duplicado rechazado");
+        assert!(
+            !w.check_and_insert(101, now, now),
+            "msg_id duplicado rechazado"
+        );
         assert!(!w.check_and_insert(0, now, now), "msg_id 0 rechazado");
         assert!(
             !w.check_and_insert(102, now + MAX_FUTURE_CLOCK_SKEW_MS + 10_000, now),
@@ -2825,7 +2850,11 @@ mod tests {
         let mut cli_ep =
             Endpoint::client(SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0))).unwrap();
         cli_ep.set_default_client_config(cli_cfg);
-        let conn = cli_ep.connect(srv_addr, "localhost").unwrap().await.unwrap();
+        let conn = cli_ep
+            .connect(srv_addr, "localhost")
+            .unwrap()
+            .await
+            .unwrap();
         let exporter = export_handshake_binding(&conn).unwrap();
         let (mut sc, mut rc) = conn.open_bi().await.unwrap();
         let hello = WireEnvelope {
@@ -2875,7 +2904,11 @@ mod tests {
             }
         })
         .await;
-        assert_eq!(received_count, 1, "El frame repetido con igual msg_id debe descartarse");
+        assert_eq!(
+            received_count,
+            1,
+            "El frame repetido con igual msg_id debe descartarse"
+        );
 
         let _ = h_srv.send_command(NetCommand::Shutdown).await;
         let _ = std::fs::remove_dir_all(&tmp);

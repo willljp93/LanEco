@@ -21,24 +21,24 @@ tokio = { version = "1.44", features = ["rt-multi-thread", "macros", "net", "io-
 quinn = "0.11"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 rustls-pki-types = "1"
-rcgen = "0.14"
+rcgen = "0.14.12"
 
 # Descubrimiento de red e interfaces (NIC)
-mdns-sd = "0.17"
+mdns-sd = "0.22"
 socket2 = "0.6"
-if-addrs = "0.15"
+if-addrs = "0.16"
 
 # Criptografía e integridad
-ed25519-dalek = { version = "2.2", features = ["rand_core", "pkcs8"] }
+ed25519-dalek = { version = "3.0", features = ["alloc", "rand_core", "pkcs8"] }
 blake3 = "1.8"
-chacha20poly1305 = "0.10"
-argon2 = "0.5"
-rand = "0.8"
+chacha20poly1305 = "0.11"
+argon2 = "0.6"
+rand = "0.10"
 
 # Serialización, configuración, CLI, logs y almacenamiento
 serde = { version = "1.0", features = ["derive"] }
-postcard = { version = "1.1", features = ["alloc"] }
-toml = "0.8"
+postcard = { version = "1.2", features = ["alloc"] }
+toml = "1.2"
 clap = { version = "4.5", features = ["derive"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
@@ -46,19 +46,18 @@ tracing-appender = "0.2"
 bytes = "1.10"
 anyhow = "1.0"
 thiserror = "2.0"
-rusqlite = { version = "0.35", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
 
 # Audio, System Tray, Portapapeles y Diálogos Nativos
-tray-icon = "0.21"
-muda = "0.17"
-rodio = { version = "0.20", default-features = false, features = ["wav"] }
+tray-icon = "0.28"
+rodio = { version = "0.23", default-features = false, features = ["playback", "wav"] }
 arboard = "3.7"
-rfd = "0.17"
+rfd = "0.18"
 
 # APIs nativas Win32 / WinRT
 [target.'cfg(windows)'.dependencies]
 tauri-winrt-notification = "0.8"
-windows = { version = "0.61", features = [
+windows = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
     "Win32_Security",

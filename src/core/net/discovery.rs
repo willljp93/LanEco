@@ -85,7 +85,9 @@ pub(super) fn validate_discovery_beacon(
         return Err(anyhow!("Beacon propio"));
     }
     if PeerId::from_pubkey(&beacon.ed25519_pubkey) != beacon.peer_id {
-        return Err(anyhow!("Beacon con peer_id inconsistente respecto a ed25519_pubkey"));
+        return Err(anyhow!(
+            "Beacon con peer_id inconsistente respecto a ed25519_pubkey"
+        ));
     }
     if beacon.quic_port < 1024 {
         return Err(anyhow!(
@@ -162,12 +164,7 @@ impl DiscoveryRateLimiter {
         true
     }
 
-    pub(super) fn record_failure(
-        &mut self,
-        ip: IpAddr,
-        peer_id: Option<PeerId>,
-        now: Instant,
-    ) {
+    pub(super) fn record_failure(&mut self, ip: IpAddr, peer_id: Option<PeerId>, now: Instant) {
         Self::bump_record(&mut self.by_ip, ip, now);
         if let Some(pid) = peer_id {
             Self::bump_record(&mut self.by_peer, pid, now);
@@ -521,7 +518,8 @@ mod tests {
 
         // Comprobar cota máxima ante inundación de IPs distintas
         for idx in 0..1500u32 {
-            let flood_ip = IpAddr::V4(Ipv4Addr::new(10, 1, ((idx >> 8) & 0xFF) as u8, (idx & 0xFF) as u8));
+            let flood_ip =
+                IpAddr::V4(Ipv4Addr::new(10, 1, ((idx >> 8) & 0xFF) as u8, (idx & 0xFF) as u8));
             let _ = limiter.allow_attempt(flood_ip, None, t0);
         }
         assert!(limiter.by_ip.len() <= MAX_TRACKED_RATE_ENTRIES);

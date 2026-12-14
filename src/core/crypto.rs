@@ -8,8 +8,9 @@ use chacha20poly1305::{ChaCha20Poly1305, Nonce};
 use ed25519_dalek::pkcs8::EncodePrivateKey;
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use quinn::crypto::rustls::{QuicClientConfig, QuicServerConfig};
-use rand::RngCore;
-use rand::rngs::OsRng;
+use rand::Rng;
+use rand::rand_core::UnwrapErr;
+use rand::rngs::SysRng;
 use rcgen::{CertificateParams, KeyPair, PKCS_ED25519};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::CryptoProvider;
@@ -112,7 +113,7 @@ impl NodeIdentity {
                 ));
             }
         } else {
-            let mut csprng = OsRng;
+            let mut csprng = UnwrapErr(SysRng);
             let key = SigningKey::generate(&mut csprng);
             let mut raw_bytes = key.to_bytes();
             if let Err(err) = write_protected_identity_file(&key_path, &raw_bytes, &protect) {
@@ -136,7 +137,7 @@ impl NodeIdentity {
     }
 
     pub fn generate_ephemeral() -> Self {
-        let mut csprng = OsRng;
+        let mut csprng = UnwrapErr(SysRng);
         let signing_key = SigningKey::generate(&mut csprng);
         let pubkey = signing_key.verifying_key().to_bytes();
         let peer_id = PeerId::from_pubkey(&pubkey);
@@ -222,7 +223,8 @@ pub fn verify_tls_binding(
         .map_err(|_| anyhow!("Longitud de firma Ed25519 inválida"))?;
     let signature = Signature::from_bytes(&sig_arr);
 
-    let msg = build_tls_binding_message(expected_role, actual_tls_cert_blake3, expected_tls_exporter);
+    let msg =
+        build_tls_binding_message(expected_role, actual_tls_cert_blake3, expected_tls_exporter);
     verifying_key
         .verify_strict(&msg, &signature)
         .map_err(|_| anyhow!("Firma Ed25519 del handshake inválida para esta sesión TLS"))
@@ -523,15 +525,15 @@ pub fn encrypt_channel_message_with_key(
     plaintext: &str,
 ) -> Result<ChannelBody> {
     let mut nonce_bytes = [0u8; 12];
-    OsRng.fill_bytes(&mut nonce_bytes);
+    UnwrapErr(SysRng).fill_bytes(&mut nonce_bytes);
 
     let cipher = ChaCha20Poly1305::new(key.into());
-    let nonce = Nonce::from_slice(&nonce_bytes);
+    let nonce = Nonce::from(nonce_bytes);
     let aad = build_channel_aad(channel, sender_peer_id, msg_id);
 
     let ciphertext = cipher
         .encrypt(
-            nonce,
+            &nonce,
             Payload {
                 msg: plaintext.as_bytes(),
                 aad: &aad,
@@ -553,15 +555,15 @@ pub fn decrypt_channel_message_with_key(
     body: &ChannelBody,
 ) -> Result<String> {
     match body {
-        ChannelBody::PlainText(_) => {
-            Err(anyhow!("Downgrade a texto plano rechazado en canal cifrado"))
-        }
+        ChannelBody::PlainText(_) => Err(anyhow!(
+            "Downgrade a texto plano rechazado en canal cifrado"
+        )),
         ChannelBody::Encrypted { nonce, ciphertext } => {
             let cipher = ChaCha20Poly1305::new(key.into());
             let aad = build_channel_aad(channel, sender_peer_id, msg_id);
             let plaintext = cipher
                 .decrypt(
-                    Nonce::from_slice(nonce),
+                    nonce.into(),
                     Payload {
                         msg: ciphertext.as_slice(),
                         aad: &aad,
@@ -656,15 +658,12 @@ mod tests {
             let body =
                 encrypt_channel_message_with_key(&key, "#Privado", &sender, idx, "Hola seguro")
                     .expect("cifrado");
-            let plain =
-                decrypt_channel_message_with_key(&key, "#Privado", &sender, idx, &body)
-                    .expect("descifrado");
+            let plain = decrypt_channel_message_with_key(&key, "#Privado", &sender, idx, &body)
+                .expect("descifrado");
             assert_eq!(plain, "Hola seguro");
 
             // AAD inválido: otro canal, otro emisor u otro msg_id debe fallar
-            assert!(
-                decrypt_channel_message_with_key(&key, "#Otro", &sender, idx, &body).is_err()
-            );
+            assert!(decrypt_channel_message_with_key(&key, "#Otro", &sender, idx, &body).is_err());
             assert!(
                 decrypt_channel_message_with_key(&key, "#Privado", &other_sender, idx, &body)
                     .is_err()
@@ -683,7 +682,9 @@ mod tests {
         let wrong_key = derive_channel_key_for_channel("#Privado", "otra_clave").expect("kdf");
         let body =
             encrypt_channel_message_with_key(&key, "#Privado", &sender, 42, "Secreto").unwrap();
-        assert!(decrypt_channel_message_with_key(&wrong_key, "#Privado", &sender, 42, &body).is_err());
+        assert!(
+            decrypt_channel_message_with_key(&wrong_key, "#Privado", &sender, 42, &body).is_err()
+        );
 
         // Rechaza downgrade a texto plano
         assert!(
@@ -704,27 +705,27 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).expect("crear dir temp");
 
-        let legacy = SigningKey::generate(&mut OsRng);
+        let legacy = SigningKey::generate(&mut UnwrapErr(SysRng));
         let expected_peer = PeerId::from_pubkey(&legacy.verifying_key().to_bytes());
         let key_path = dir.join("identity.key");
         fs::write(&key_path, legacy.to_bytes()).expect("escribir formato legacy 32B");
 
-        let fake_protect = |raw: &[u8]| -> Result<Vec<u8>> {
-            Ok(raw.iter().map(|b| b ^ 0xA5).collect())
-        };
-        let fake_unprotect = |blob: &[u8]| -> Result<Vec<u8>> {
-            Ok(blob.iter().map(|b| b ^ 0xA5).collect())
-        };
+        let fake_protect =
+            |raw: &[u8]| -> Result<Vec<u8>> { Ok(raw.iter().map(|b| b ^ 0xA5).collect()) };
+        let fake_unprotect =
+            |blob: &[u8]| -> Result<Vec<u8>> { Ok(blob.iter().map(|b| b ^ 0xA5).collect()) };
 
-        let migrated = NodeIdentity::load_or_generate_with_dpapi(&dir, fake_protect, fake_unprotect)
-            .expect("migración válida");
+        let migrated =
+            NodeIdentity::load_or_generate_with_dpapi(&dir, fake_protect, fake_unprotect)
+                .expect("migración válida");
         assert_eq!(migrated.peer_id(), expected_peer);
 
         let disk = fs::read(&key_path).expect("leer clave migrada");
         assert!(disk.starts_with(DPAPI_KEY_MAGIC));
 
-        let reloaded = NodeIdentity::load_or_generate_with_dpapi(&dir, fake_protect, fake_unprotect)
-            .expect("recarga protegida");
+        let reloaded =
+            NodeIdentity::load_or_generate_with_dpapi(&dir, fake_protect, fake_unprotect)
+                .expect("recarga protegida");
         assert_eq!(reloaded.peer_id(), expected_peer);
 
         let _ = fs::remove_dir_all(&dir);
@@ -737,7 +738,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).expect("crear dir");
 
-        let legacy = SigningKey::generate(&mut OsRng);
+        let legacy = SigningKey::generate(&mut UnwrapErr(SysRng));
         let expected = PeerId::from_pubkey(&legacy.verifying_key().to_bytes());
         fs::write(dir.join("identity.key"), legacy.to_bytes()).expect("escribir legacy");
 

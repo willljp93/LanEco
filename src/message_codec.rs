@@ -1,5 +1,6 @@
-use rand::RngCore;
-use rand::rngs::OsRng;
+use rand::Rng;
+use rand::rand_core::UnwrapErr;
+use rand::rngs::SysRng;
 use std::path::{Path, PathBuf};
 
 const IMAGE_BODY_PREFIX: &str = "[[IMAGE:";
@@ -12,7 +13,7 @@ const POLL_BODY_PREFIX: &str = "[[POLL:";
 /// Genera un identificador de mensaje CSPRNG no nulo de 63 bits compatible con `i64` en SQLite.
 pub fn random_wire_id() -> u64 {
     loop {
-        let candidate = OsRng.next_u64() & ((1u64 << 63) - 1);
+        let candidate = UnwrapErr(SysRng).next_u64() & ((1u64 << 63) - 1);
         if candidate != 0 {
             return candidate;
         }
@@ -288,7 +289,10 @@ mod tests {
     fn roundtrips_media_poll_and_quote_codecs() {
         let p = Path::new("C:/tmp/foto.png");
         let img = encode_image_body(p, "captura");
-        assert_eq!(parse_image_body(&img), Some((p.to_path_buf(), "captura".into())));
+        assert_eq!(
+            parse_image_body(&img),
+            Some((p.to_path_buf(), "captura".into()))
+        );
 
         let fld = encode_folder_body(Path::new("C:/tmp/docs"), 12, "Docs | v1");
         assert_eq!(
@@ -299,11 +303,18 @@ mod tests {
         let fil = encode_file_body(Path::new("C:/tmp/a.pdf"), "1.5 MB", "a.pdf");
         assert_eq!(
             parse_file_body(&fil),
-            Some((PathBuf::from("C:/tmp/a.pdf"), "1.5 MB".into(), "a.pdf".into()))
+            Some((
+                PathBuf::from("C:/tmp/a.pdf"),
+                "1.5 MB".into(),
+                "a.pdf".into(),
+            ))
         );
 
         let aud = encode_audio_body(Path::new("C:/tmp/v.wav"), 42);
-        assert_eq!(parse_audio_body(&aud), Some((PathBuf::from("C:/tmp/v.wav"), 42)));
+        assert_eq!(
+            parse_audio_body(&aud),
+            Some((PathBuf::from("C:/tmp/v.wav"), 42))
+        );
 
         let pol = encode_poll_body("poll_123");
         assert_eq!(parse_poll_body(&pol), Some("poll_123"));

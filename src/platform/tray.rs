@@ -161,7 +161,7 @@ impl TrayController {
         let cb_menu = cb_arc.clone();
         let state_menu = state.clone();
 
-        MenuEvent::set_event_handler(Some(move |ev: MenuEvent| {
+        MenuEvent::set_event_handler(Some(Arc::new(move |ev: MenuEvent| {
             if ev.id == ids_menu.open {
                 if let Ok(mut guard) = state_menu.lock() {
                     if !guard.active {
@@ -196,7 +196,7 @@ impl TrayController {
             } else if ev.id == ids_menu.quit {
                 cb_menu(TrayAction::Quit);
             }
-        }));
+        })));
 
         let cb_tray = cb_arc;
         let state_tray = state.clone();
