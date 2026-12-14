@@ -6393,12 +6393,12 @@ fn run() -> Result<()> {
                     return;
                 }
                 let msgs = u.get_messages();
-                if let Some(m) = msgs.as_any().downcast_ref::<VecModel<ChatMessageItem>>() {
-                    if let Some(mut row) = m.row_data(row_idx) {
-                        row.is_search_match = false;
-                        row.is_search_active = false;
-                        m.set_row_data(row_idx, row);
-                    }
+                if let Some(m) = msgs.as_any().downcast_ref::<VecModel<ChatMessageItem>>()
+                    && let Some(mut row) = m.row_data(row_idx)
+                {
+                    row.is_search_match = false;
+                    row.is_search_active = false;
+                    m.set_row_data(row_idx, row);
                 }
                 if u.get_active_search_index() == row_idx as i32 {
                     u.set_active_search_index(-1);
