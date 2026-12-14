@@ -195,6 +195,10 @@ export component ChatView inherits Rectangle {
     min-width: 0px;
 
     main-col := VerticalLayout {
+        x: 0px;
+        y: 0px;
+        width: 100%;
+        height: 100%;
         // 1) Cabecera Fluent 2 responsiva: fila única en ancho normal, 2 filas en ventanas estrechas
         Rectangle {
             height: header-col.preferred-height;
@@ -882,110 +886,108 @@ export component ChatView inherits Rectangle {
             background: root.chat-canvas-bg;
 
             VerticalLayout {
+                x: 0px;
+                y: 0px;
+                width: 100%;
+                height: 100%;
                 min-height: 0px;
 
                 // 1.8) Banner interactivo de mensaje fijado en la conversación (estilo Telegram)
                 if root.pinned-banner-text != "": HorizontalLayout {
-            vertical-stretch: 0;
-            padding-left: Theme.space-3;
-            padding-right: Theme.space-3;
-            padding-top: Theme.space-2;
-            pin-banner := Rectangle {
-                horizontal-stretch: 1;
-                min-width: 0px;
-                height: 38px;
-                border-radius: Theme.radius-md;
-                clip: true;
-                background: pin-banner-t.pressed ? Theme.surface-pressed :
-                    pin-banner-t.has-hover ? Theme.glass-base : Theme.glass-surface;
-                backdrop-blur: Theme.blur-sm;
-                border-width: 1px;
-                border-color: pin-banner-t.has-hover ? Theme.accent-ink : Theme.accent-ink.transparentize(0.5);
-                animate background, border-color { duration: Theme.dur-fast; easing: ease-out; }
-
-                Rectangle {
-                    x: 0px;
-                    y: 4px;
-                    width: 3px;
-                    height: parent.height - 8px;
-                    border-radius: 1.5px;
-                    background: Theme.accent-ink;
-                }
-
-                pin-banner-t := TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => {
-                        TooltipBar.clear();
-                        root.active-quick-react-idx = -1;
-                        root.jump-to-pinned-clicked(root.pinned-banner-db-id, root.pinned-banner-wire-id);
-                    }
-                    changed has-hover => {
-                        if (self.has-hover) {
-                            TooltipBar.show(
-                                root.pinned-banner-count > 1
-                                    ? ("Ir al mensaje fijado (clic para alternar entre " + root.pinned-banner-count + ")")
-                                    : "Ir al mensaje fijado en la conversación",
-                                pin-banner.absolute-position.x,
-                                pin-banner.absolute-position.y,
-                                pin-banner.width,
-                                pin-banner.height,
-                            );
-                        } else {
-                            TooltipBar.hide(
-                                root.pinned-banner-count > 1
-                                    ? ("Ir al mensaje fijado (clic para alternar entre " + root.pinned-banner-count + ")")
-                                    : "Ir al mensaje fijado en la conversación",
-                            );
-                        }
-                    }
-                }
-
-                HorizontalLayout {
                     min-width: 0px;
+                    vertical-stretch: 0;
                     padding-left: Theme.space-3;
-                    padding-right: Theme.space-2;
-                    spacing: Theme.space-2;
-                    VerticalLayout {
-                        alignment: center;
-                        FluentIcon { width: 14px; height: 14px; icon-name: "pin"; icon-color: Theme.accent-ink; }
-                    }
-                    Text {
-                        text: root.pinned-banner-count > 1 ? ("Fijado (" + root.pinned-banner-count + "):") : "Fijado:";
-                        color: Theme.accent-ink;
-                        font-size: Theme.type-caption;
-                        font-weight: 700;
-                        vertical-alignment: center;
-                    }
-                    Text {
-                        text: root.pinned-banner-text;
-                        color: Theme.text-primary;
-                        font-size: Theme.type-secondary;
-                        overflow: elide;
-                        min-width: 0px;
+                    padding-right: Theme.space-3;
+                    padding-top: Theme.space-2;
+                    pin-banner := Rectangle {
                         horizontal-stretch: 1;
-                        vertical-alignment: center;
-                    }
-                    if root.width >= 480px: Text {
-                        text: "Ir al mensaje";
-                        color: pin-banner-t.has-hover ? Theme.accent-ink : Theme.text-muted;
-                        font-size: Theme.type-micro;
-                        font-weight: 600;
-                        vertical-alignment: center;
-                    }
-                    VerticalLayout {
-                        alignment: center;
-                        IconButton {
-                            width: 24px;
-                            height: 24px;
-                            icon-size: 12px;
-                            icon-name: "close";
-                            tooltip: "Desfijar mensaje destacado";
-                            clicked => { root.unpin-banner-clicked(root.pinned-banner-db-id, root.pinned-banner-wire-id); }
+                        min-width: 0px;
+                        height: 38px;
+                        border-radius: Theme.radius-md;
+                        clip: true;
+                        background: pin-banner-t.pressed ? Theme.surface-pressed :
+                            pin-banner-t.has-hover ? Theme.glass-base : Theme.glass-surface;
+                        backdrop-blur: Theme.blur-sm;
+                        border-width: 1px;
+                        border-color: pin-banner-t.has-hover ? Theme.accent-ink : Theme.accent-ink.transparentize(0.5);
+                        animate background, border-color { duration: Theme.dur-fast; easing: ease-out; }
+
+                        Rectangle {
+                            x: 0px;
+                            y: 4px;
+                            width: 3px;
+                            height: parent.height - 8px;
+                            border-radius: 1.5px;
+                            background: Theme.accent-ink;
+                        }
+
+                        pin-banner-t := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                TooltipBar.clear();
+                                root.active-quick-react-idx = -1;
+                                root.jump-to-pinned-clicked(root.pinned-banner-db-id, root.pinned-banner-wire-id);
+                            }
+                            changed has-hover => {
+                                if (self.has-hover) {
+                                    TooltipBar.show(
+                                        root.pinned-banner-count > 1
+                                            ? ("Ir al mensaje fijado (clic para alternar entre " + root.pinned-banner-count + ")")
+                                            : "Ir al mensaje fijado en la conversación",
+                                        pin-banner.absolute-position.x,
+                                        pin-banner.absolute-position.y,
+                                        pin-banner.width,
+                                        pin-banner.height,
+                                    );
+                                } else {
+                                    TooltipBar.hide(
+                                        root.pinned-banner-count > 1
+                                            ? ("Ir al mensaje fijado (clic para alternar entre " + root.pinned-banner-count + ")")
+                                            : "Ir al mensaje fijado en la conversación",
+                                    );
+                                }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            min-width: 0px;
+                            padding-left: Theme.space-3;
+                            padding-right: Theme.space-2;
+                            spacing: Theme.space-2;
+                            VerticalLayout {
+                                alignment: center;
+                                FluentIcon { width: 14px; height: 14px; icon-name: "pin"; icon-color: Theme.accent-ink; }
+                            }
+                            Text {
+                                text: root.pinned-banner-count > 1 ? ("Fijado (" + root.pinned-banner-count + "):") : "Fijado:";
+                                color: Theme.accent-ink;
+                                font-size: Theme.type-caption;
+                                font-weight: 700;
+                                vertical-alignment: center;
+                            }
+                            Text {
+                                text: root.pinned-banner-text;
+                                color: Theme.text-primary;
+                                font-size: Theme.type-secondary;
+                                overflow: elide;
+                                min-width: 0px;
+                                horizontal-stretch: 1;
+                                vertical-alignment: center;
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                IconButton {
+                                    width: 24px;
+                                    height: 24px;
+                                    icon-size: 12px;
+                                    icon-name: "close";
+                                    tooltip: "Desfijar mensaje destacado";
+                                    clicked => { root.unpin-banner-clicked(root.pinned-banner-db-id, root.pinned-banner-wire-id); }
+                                }
+                            }
                         }
                     }
                 }
-            }
-        }
 
         // 1.9) Creador rápido de encuesta en chat (responsivo en ventanas estrechas)
         if root.show-poll-composer: HorizontalLayout {
