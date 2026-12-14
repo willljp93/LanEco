@@ -1,0 +1,5 @@
+{
+  "name": "LanEco",
+  "description": "Cliente P2P cifrado de mensajería para LAN/VLAN en Rust y Slint (Windows x64).",
+  "requestFramePermissions": []
+}
