@@ -6359,7 +6359,7 @@ fn run() -> Result<()> {
                 return;
             };
 
-            let gen = JUMP_HIGHLIGHT_GEN.fetch_add(1, Ordering::Relaxed) + 1;
+            let jump_generation = JUMP_HIGHLIGHT_GEN.fetch_add(1, Ordering::Relaxed) + 1;
             for i in 0..model.row_count() {
                 if let Some(mut row) = model.row_data(i) {
                     let is_target = i == row_idx;
@@ -6383,7 +6383,7 @@ fn run() -> Result<()> {
 
             let ui_timer = ui_weak.clone();
             slint::Timer::single_shot(Duration::from_millis(1800), move || {
-                if JUMP_HIGHLIGHT_GEN.load(Ordering::Relaxed) != gen {
+                if JUMP_HIGHLIGHT_GEN.load(Ordering::Relaxed) != jump_generation {
                     return;
                 }
                 let Some(u) = ui_timer.upgrade() else {
