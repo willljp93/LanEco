@@ -29,7 +29,9 @@ pub const TLS_EXPORTER_LABEL: &[u8] = b"EXPORTER-laneco-handshake-v2";
 const DPAPI_KEY_MAGIC: &[u8] = b"LNECO_DP";
 
 #[cfg(test)]
-static CHANNEL_KDF_CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+thread_local! {
+    static CHANNEL_KDF_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HandshakeRole {
@@ -492,7 +494,7 @@ pub fn derive_channel_salt(channel: &str) -> [u8; 16] {
 
 pub fn derive_channel_key(password: &str, salt: &[u8; 16]) -> Result<[u8; 32]> {
     #[cfg(test)]
-    CHANNEL_KDF_CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    CHANNEL_KDF_CALLS.with(|calls| calls.set(calls.get() + 1));
 
     let mut key = [0u8; 32];
     Argon2::default()
@@ -649,9 +651,9 @@ mod tests {
         let sender = PeerId::from_pubkey(&[1u8; 32]);
         let other_sender = PeerId::from_pubkey(&[2u8; 32]);
 
-        let before = CHANNEL_KDF_CALLS.load(std::sync::atomic::Ordering::Relaxed);
+        let before = CHANNEL_KDF_CALLS.with(std::cell::Cell::get);
         let key = derive_channel_key_for_channel("#Privado", "secreto123").expect("derivación");
-        let after_join = CHANNEL_KDF_CALLS.load(std::sync::atomic::Ordering::Relaxed);
+        let after_join = CHANNEL_KDF_CALLS.with(std::cell::Cell::get);
         assert_eq!(after_join, before + 1);
 
         for idx in 1..=5u64 {
@@ -674,10 +676,7 @@ mod tests {
             );
         }
         // Enviar/recibir 5 mensajes reutiliza clave cacheada sin volver a ejecutar Argon2
-        assert_eq!(
-            CHANNEL_KDF_CALLS.load(std::sync::atomic::Ordering::Relaxed),
-            after_join
-        );
+        assert_eq!(CHANNEL_KDF_CALLS.with(std::cell::Cell::get), after_join);
 
         let wrong_key = derive_channel_key_for_channel("#Privado", "otra_clave").expect("kdf");
         let body =
