@@ -199,7 +199,7 @@ export component ChatView inherits Rectangle {
         y: 0px;
         width: 100%;
         height: 100%;
-        // 1) Cabecera Fluent 2 responsiva: fila única en ancho normal, 2 filas en ventanas estrechas
+        // 1) Cabecera Fluent 2 responsiva: fila única en ancho normal, 2 líneas compactas en ventanas estrechas
         Rectangle {
             height: header-col.preferred-height;
             clip: true;
@@ -213,13 +213,13 @@ export component ChatView inherits Rectangle {
                 width: parent.width;
 
                 HorizontalLayout {
-                    min-height: root.compact-header ? 50px : 56px;
+                    min-height: root.compact-header ? 60px : 56px;
                     min-width: 0px;
-                    padding-left: Theme.space-3;
-                    padding-right: Theme.space-3;
-                    padding-top: 6px;
-                    padding-bottom: 6px;
-                    spacing: Theme.space-2;
+                    padding-left: root.compact-header ? Theme.space-2 : Theme.space-3;
+                    padding-right: root.compact-header ? Theme.space-2 : Theme.space-3;
+                    padding-top: root.compact-header ? 5px : 6px;
+                    padding-bottom: root.compact-header ? 5px : 6px;
+                    spacing: root.compact-header ? Theme.space-1 : Theme.space-2;
 
                     VerticalLayout {
                         alignment: center;
@@ -378,6 +378,103 @@ export component ChatView inherits Rectangle {
                         }
                     }
 
+                    if root.compact-header: VerticalLayout {
+                        horizontal-stretch: 0;
+                        min-width: 0px;
+                        alignment: center;
+                        spacing: 3px;
+
+                        HorizontalLayout {
+                            min-width: 0px;
+                            spacing: 3px;
+                            alignment: end;
+
+                            if root.callable-peer-id != "" && root.voice-call-state == 0: IconButton {
+                                width: 24px;
+                                height: 24px;
+                                border-radius: Theme.radius-sm;
+                                icon-name: "phone";
+                                icon-size: 13px;
+                                tooltip: "Iniciar llamada de voz P2P / Push-to-Talk";
+                                clicked => { root.start-voice-call-clicked(root.callable-peer-id); }
+                            }
+                            IconButton {
+                                width: 24px;
+                                height: 24px;
+                                border-radius: Theme.radius-sm;
+                                icon-name: "search";
+                                icon-size: 13px;
+                                active: root.show-in-chat-search;
+                                tooltip: "Buscar mensajes en este chat (Ctrl+F)";
+                                clicked => {
+                                    root.show-in-chat-search = !root.show-in-chat-search;
+                                    if (!root.show-in-chat-search && root.in-chat-search-query != "") {
+                                        root.in-chat-search-query = "";
+                                        root.in-chat-search-changed("");
+                                    }
+                                }
+                            }
+                            if !root.is-private-scope && !root.is-main-scope: IconButton {
+                                width: 24px;
+                                height: 24px;
+                                border-radius: Theme.radius-sm;
+                                icon-name: "leave";
+                                icon-size: 13px;
+                                danger: true;
+                                tooltip: "Salir de este grupo (" + root.active-channel + ")";
+                                clicked => { root.leave-channel-clicked(root.active-channel); }
+                            }
+                            IconButton {
+                                width: 24px;
+                                height: 24px;
+                                border-radius: Theme.radius-sm;
+                                icon-name: "trash";
+                                icon-size: 13px;
+                                tooltip: "Limpiar historial visible de este chat";
+                                clicked => { root.clear-chat-clicked(); }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            min-width: 0px;
+                            spacing: 3px;
+                            alignment: end;
+
+                            IconButton {
+                                width: 24px;
+                                height: 24px;
+                                border-radius: Theme.radius-sm;
+                                icon-name: "bell";
+                                icon-size: 13px;
+                                active: root.dnd-auto-active;
+                                tooltip: root.dnd-auto-active
+                                    ? "No Molestar inteligente activo · Clic para enviar zumbido"
+                                    : "Enviar zumbido de atención";
+                                clicked => { root.nudge-clicked(); }
+                            }
+                            IconButton {
+                                width: 24px;
+                                height: 24px;
+                                border-radius: Theme.radius-sm;
+                                icon-name: "megaphone";
+                                icon-size: 13px;
+                                active: root.show-mass-compose;
+                                tooltip: "Enviar aviso masivo a toda la red";
+                                clicked => { root.show-mass-compose = !root.show-mass-compose; }
+                            }
+                            IconButton {
+                                width: 24px;
+                                height: 24px;
+                                border-radius: Theme.radius-sm;
+                                icon-name: "plus";
+                                icon-size: 13px;
+                                active: root.show-channel-join;
+                                tooltip: "Unirse o crear un canal o grupo";
+                                clicked => { root.show-channel-join = !root.show-channel-join; }
+                            }
+                        }
+                    }
+
                     VerticalLayout {
                         horizontal-stretch: 0;
                         alignment: center;
@@ -466,120 +563,6 @@ export component ChatView inherits Rectangle {
                                 }
                             }
                         }
-                    }
-                }
-
-                // Segunda fila de barra de herramientas cuando la ventana es estrecha
-                if root.compact-header: Rectangle {
-                    height: 38px;
-                    clip: true;
-                    background: Theme.window-surface-low;
-                    backdrop-blur: Theme.window-is-acrylic ? Theme.blur-sm : 0px;
-
-                    Rectangle {
-                        y: 0px;
-                        width: parent.width;
-                        height: 1px;
-                        background: Theme.divider;
-                    }
-
-                    HorizontalLayout {
-                        padding-left: Theme.space-2;
-                        padding-right: Theme.space-2;
-                        spacing: root.width < 320px ? 2px : Theme.space-1;
-                        alignment: end;
-
-                        if root.callable-peer-id != "" && root.voice-call-state == 0: VerticalLayout {
-                            alignment: center;
-                            IconButton {
-                                width: root.width < 320px ? 30px : Theme.ctrl-sm + 2px;
-                                height: 30px;
-                                icon-name: "phone";
-                                icon-size: 15px;
-                                tooltip: "Iniciar llamada de voz P2P / Push-to-Talk";
-                                clicked => { root.start-voice-call-clicked(root.callable-peer-id); }
-                            }
-                        }
-                        VerticalLayout {
-                            alignment: center;
-                            IconButton {
-                                width: root.width < 320px ? 30px : Theme.ctrl-sm + 2px;
-                                height: 30px;
-                                icon-name: "search";
-                                icon-size: 15px;
-                                active: root.show-in-chat-search;
-                                tooltip: "Buscar mensajes en este chat (Ctrl+F)";
-                                clicked => {
-                                    root.show-in-chat-search = !root.show-in-chat-search;
-                                    if (!root.show-in-chat-search && root.in-chat-search-query != "") {
-                                        root.in-chat-search-query = "";
-                                        root.in-chat-search-changed("");
-                                    }
-                                }
-                            }
-                        }
-                        if !root.is-private-scope && !root.is-main-scope: VerticalLayout {
-                            alignment: center;
-                            IconButton {
-                                width: root.width < 320px ? 30px : Theme.ctrl-sm + 2px;
-                                height: 30px;
-                                icon-name: "leave";
-                                icon-size: 15px;
-                                danger: true;
-                                tooltip: "Salir de este grupo (" + root.active-channel + ")";
-                                clicked => { root.leave-channel-clicked(root.active-channel); }
-                            }
-                        }
-                        VerticalLayout {
-                            alignment: center;
-                            IconButton {
-                                width: root.width < 320px ? 30px : Theme.ctrl-sm + 2px;
-                                height: 30px;
-                                icon-name: "trash";
-                                icon-size: 15px;
-                                tooltip: "Limpiar historial visible de este chat";
-                                clicked => { root.clear-chat-clicked(); }
-                            }
-                        }
-                        VerticalLayout {
-                            alignment: center;
-                            IconButton {
-                                width: root.width < 320px ? 30px : Theme.ctrl-sm + 2px;
-                                height: 30px;
-                                icon-name: "bell";
-                                icon-size: 16px;
-                                active: root.dnd-auto-active;
-                                tooltip: root.dnd-auto-active
-                                    ? "No Molestar inteligente activo · Clic para enviar zumbido"
-                                    : "Enviar zumbido de atención";
-                                clicked => { root.nudge-clicked(); }
-                            }
-                        }
-                        VerticalLayout {
-                            alignment: center;
-                            IconButton {
-                                width: root.width < 320px ? 30px : Theme.ctrl-sm + 2px;
-                                height: 30px;
-                                icon-name: "megaphone";
-                                icon-size: 16px;
-                                active: root.show-mass-compose;
-                                tooltip: "Enviar aviso masivo a toda la red";
-                                clicked => { root.show-mass-compose = !root.show-mass-compose; }
-                            }
-                        }
-                        VerticalLayout {
-                            alignment: center;
-                            IconButton {
-                                width: root.width < 320px ? 30px : Theme.ctrl-sm + 2px;
-                                height: 30px;
-                                icon-name: "plus";
-                                icon-size: 16px;
-                                active: root.show-channel-join;
-                                tooltip: "Unirse o crear un canal o grupo";
-                                clicked => { root.show-channel-join = !root.show-channel-join; }
-                            }
-                        }
-                        Rectangle { horizontal-stretch: 1; min-width: 0px; }
                     }
                 }
             }
