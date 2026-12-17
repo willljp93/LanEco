@@ -737,10 +737,6 @@ mod win32_impl {
         })
     }
 
-    pub fn set_window_opacity_by_title(window_title: &str, opacity_pct: u8, is_dark: bool) {
-        set_window_appearance_by_title(window_title, opacity_pct, is_dark, 0, 70);
-    }
-
     pub fn set_window_appearance_by_title(
         window_title: &str,
         opacity_pct: u8,
@@ -882,9 +878,9 @@ mod win32_impl {
                         let alpha_raw = (100u16.saturating_sub(u16::from(clamped))) * 80 / 70 + 18;
                         let tint_alpha = u32::from(alpha_raw.min(160) as u8);
                         let tint = if is_dark {
-                            (tint_alpha << 24) | 0x20_18_16
+                            (tint_alpha << 24) | 0x201816
                         } else {
-                            (tint_alpha << 24) | 0xFA_F6_F4
+                            (tint_alpha << 24) | 0xFAF6F4
                         };
                         let accent_state = if backdrop_style == 2 {
                             ACCENT_ENABLE_BLURBEHIND
@@ -1643,7 +1639,6 @@ mod win32_impl {
         Ok(())
     }
     pub fn enable_drag_drop_by_title(_title: &str) {}
-    pub fn set_window_opacity_by_title(_title: &str, _opacity_pct: u8, _is_dark: bool) {}
     pub fn set_window_appearance_by_title(
         _title: &str,
         _opacity_pct: u8,
@@ -1694,7 +1689,7 @@ pub use win32_impl::{
     is_windows_dark_mode, is_windows_reduced_motion, local_hour_24, open_external_url,
     open_local_file, open_native_emoji_picker, register_windows_toast_identity,
     request_firewall_rule_uac, restrict_profile_dir_acl, reveal_in_explorer,
-    set_window_appearance_by_title, set_window_opacity_by_title, set_windows_startup,
-    shake_window_by_title, show_toast_notification, start_system_event_listener,
-    start_voice_recording, stop_and_save_voice_recording,
+    set_window_appearance_by_title, set_windows_startup, shake_window_by_title,
+    show_toast_notification, start_system_event_listener, start_voice_recording,
+    stop_and_save_voice_recording,
 };
