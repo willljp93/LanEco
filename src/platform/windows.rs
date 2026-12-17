@@ -86,13 +86,6 @@ pub fn resolve_profile_paths(force_portable: bool, profile: &str) -> Result<Prof
     })
 }
 
-pub fn default_windows_nickname() -> String {
-    env::var("USERNAME")
-        .or_else(|_| env::var("USER"))
-        .or_else(|_| env::var("COMPUTERNAME"))
-        .unwrap_or_else(|_| "LanEcoUser".to_string())
-}
-
 pub fn save_clipboard_image_to_temp(profile_dir: &Path) -> Result<PathBuf> {
     let mut clipboard =
         arboard::Clipboard::new().context("No se pudo acceder al portapapeles de Windows")?;
@@ -172,9 +165,6 @@ pub enum WinSystemEvent {
 pub struct BackdropReport {
     pub requested_material: u8,
     pub effective_material: u8,
-    pub dwm_supported: bool,
-    pub transparency_enabled: bool,
-    pub high_contrast: bool,
     pub message: String,
 }
 
@@ -820,9 +810,6 @@ mod win32_impl {
             return BackdropReport {
                 requested_material: req,
                 effective_material: eff,
-                dwm_supported: eff != 0,
-                transparency_enabled,
-                high_contrast,
                 message: format!("Material {} pendiente de ventana", material_label(eff)),
             };
         };
@@ -830,9 +817,6 @@ mod win32_impl {
             return BackdropReport {
                 requested_material: req,
                 effective_material: 0,
-                dwm_supported: false,
-                transparency_enabled,
-                high_contrast,
                 message: "Ventana principal aún no inicializada".to_string(),
             };
         }
@@ -987,9 +971,6 @@ mod win32_impl {
         let report = BackdropReport {
             requested_material: req,
             effective_material: actual_effective,
-            dwm_supported: dwm_backdrop_supported,
-            transparency_enabled,
-            high_contrast,
             message,
         };
 
@@ -1828,9 +1809,6 @@ mod win32_impl {
         BackdropReport {
             requested_material: 0,
             effective_material: 0,
-            dwm_supported: false,
-            transparency_enabled: false,
-            high_contrast: false,
             message: "Efectos DWM solo disponibles en Windows 11".to_string(),
         }
     }

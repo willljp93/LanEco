@@ -392,43 +392,6 @@ pub fn validate_window_geometry(
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SidebarBreakpoints {
-    pub left_overlay: bool,
-    pub right_overlay: bool,
-}
-
-/// Calcula los modos acoplado/superpuesto con histéresis para evitar oscilaciones en los bordes:
-/// - Izquierda: entra en overlay por debajo de 780 px, vuelve a acoplarse desde 840 px.
-/// - Derecha: entra en overlay por debajo de 1020 px, vuelve a acoplarse desde 1080 px.
-pub fn compute_responsive_sidebars(
-    width_px: f32,
-    prev_left_overlay: bool,
-    prev_right_overlay: bool,
-    always_overlay: bool,
-) -> SidebarBreakpoints {
-    if always_overlay {
-        return SidebarBreakpoints {
-            left_overlay: true,
-            right_overlay: true,
-        };
-    }
-    let left_overlay = if prev_left_overlay {
-        width_px < 840.0
-    } else {
-        width_px < 780.0
-    };
-    let right_overlay = if prev_right_overlay {
-        width_px < 1080.0
-    } else {
-        width_px < 1020.0
-    };
-    SidebarBreakpoints {
-        left_overlay,
-        right_overlay,
-    }
-}
-
 #[derive(Debug, Clone, Serialize)]
 pub struct AppearanceConfig {
     pub theme: ThemeMode,
@@ -673,6 +636,40 @@ blur_intensity = 0
         let cfg_solid: AppConfig = toml::from_str(legacy_solid).expect("Debe migrar modo sólido");
         assert_eq!(cfg_solid.appearance.theme, ThemeMode::Light);
         assert_eq!(cfg_solid.appearance.window_material, 0);
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct SidebarBreakpoints {
+        left_overlay: bool,
+        right_overlay: bool,
+    }
+
+    fn compute_responsive_sidebars(
+        width_px: f32,
+        prev_left_overlay: bool,
+        prev_right_overlay: bool,
+        always_overlay: bool,
+    ) -> SidebarBreakpoints {
+        if always_overlay {
+            return SidebarBreakpoints {
+                left_overlay: true,
+                right_overlay: true,
+            };
+        }
+        let left_overlay = if prev_left_overlay {
+            width_px < 840.0
+        } else {
+            width_px < 780.0
+        };
+        let right_overlay = if prev_right_overlay {
+            width_px < 1080.0
+        } else {
+            width_px < 1020.0
+        };
+        SidebarBreakpoints {
+            left_overlay,
+            right_overlay,
+        }
     }
 
     #[test]
