@@ -185,7 +185,11 @@ export struct SettingsData {
     bubble-radius: int,
     glass-effect: bool,
     acrylic-opacity: float,
+    notification-opacity: float,
     window-opacity: float,
+    blur-intensity: float,
+    chat-bg-opacity: float,
+    backdrop-style: int,
     overlay-sidebars: bool,
     chat-bg-preset: int,
     chat-bg-custom: string,
@@ -230,8 +234,11 @@ export global Theme {
     in-out property <int> accent-index: 0; // 0=Azul, 1=Esmeralda, 2=Violeta, 3=Ámbar, 4=Coral
     in-out property <bool> system-is-dark: false;
     in-out property <bool> glass-enabled: true;
-    in-out property <float> acrylic-opacity: 0.85;
+    in-out property <float> acrylic-opacity: 0.80;
+    in-out property <float> notification-opacity: 0.90;
     in-out property <float> window-opacity: 1.0;
+    in-out property <float> blur-intensity: 0.70;
+    in-out property <float> chat-bg-opacity: 1.0;
     in-out property <bool> reduced-motion: false;
     in-out property <int> chat-bg-preset: 0; // 0=Auto, 1..4=Sólidos, 5..9=Degradados, 10=Personalizado
     in-out property <color> chat-bg-custom-color: #1E293B;
@@ -297,28 +304,29 @@ export global Theme {
 
     // Materiales Acrylic / Mica calibrados para desenfoque real estilo Windows 11
     out property <bool> window-is-acrylic: root.window-opacity < 0.995;
-    out property <float> win-transp: Math.max(0.0, Math.min(0.48, 1.0 - root.window-opacity));
+    out property <float> win-transp: Math.max(0.0, Math.min(0.74, 1.0 - root.window-opacity));
     out property <color> window-bg: root.window-is-acrylic
         ? root.bg-canvas.transparentize(root.win-transp)
         : root.bg-canvas;
     out property <color> window-sidebar-bg: root.window-is-acrylic
-        ? root.bg-sidebar.transparentize(Math.min(0.56, root.win-transp + 0.08))
+        ? root.bg-sidebar.transparentize(Math.min(0.78, root.win-transp + 0.08))
         : root.bg-sidebar;
     out property <color> window-surface-low: root.window-is-acrylic
-        ? root.surface-low.transparentize(Math.min(0.52, root.win-transp + 0.06))
+        ? root.surface-low.transparentize(Math.min(0.74, root.win-transp + 0.06))
         : root.surface-low;
     out property <color> window-surface-med: root.glass-enabled && root.window-is-acrylic
         ? root.glass-surface
-        : (root.window-is-acrylic ? root.bg-surface.transparentize(Math.min(0.45, root.win-transp)) : root.bg-surface);
+        : (root.window-is-acrylic ? root.bg-surface.transparentize(Math.min(0.68, root.win-transp)) : root.bg-surface);
     out property <color> glass-base: root.glass-enabled
-        ? (root.is-dark ? #161821.transparentize(Math.max(0.05, Math.min(0.75, 1.0 - root.acrylic-opacity))) : #FFFFFF.transparentize(Math.max(0.05, Math.min(0.75, 1.0 - root.acrylic-opacity))))
+        ? (root.is-dark ? #161821.transparentize(Math.max(0.04, Math.min(0.84, 1.0 - root.acrylic-opacity))) : #FFFFFF.transparentize(Math.max(0.04, Math.min(0.84, 1.0 - root.acrylic-opacity))))
         : (root.is-dark ? #22242A : #FFFFFF);
     out property <color> glass-surface: root.glass-enabled
-        ? (root.is-dark ? #1D202A.transparentize(Math.max(0.08, Math.min(0.80, 1.0 - root.acrylic-opacity * 0.9))) : #FFFFFF.transparentize(Math.max(0.08, Math.min(0.80, 1.0 - root.acrylic-opacity * 0.9))))
+        ? (root.is-dark ? #1D202A.transparentize(Math.max(0.06, Math.min(0.86, 1.0 - root.acrylic-opacity * 0.92))) : #FFFFFF.transparentize(Math.max(0.06, Math.min(0.86, 1.0 - root.acrylic-opacity * 0.92))))
         : (root.is-dark ? #2A2C34 : #FFFFFF);
-    out property <color> glass-tooltip-bg: root.glass-enabled
-        ? (root.is-dark ? #14161E.transparentize(Math.max(0.05, Math.min(0.65, 1.0 - root.acrylic-opacity))) : #FFFFFF.transparentize(Math.max(0.05, Math.min(0.65, 1.0 - root.acrylic-opacity))))
+    out property <color> glass-notification-bg: root.glass-enabled
+        ? (root.is-dark ? #14161E.transparentize(Math.max(0.04, Math.min(0.84, 1.0 - root.notification-opacity))) : #FFFFFF.transparentize(Math.max(0.04, Math.min(0.84, 1.0 - root.notification-opacity))))
         : (root.is-dark ? #1E2026 : #FFFFFF);
+    out property <color> glass-tooltip-bg: root.glass-notification-bg;
     out property <color> glass-border: root.glass-enabled
         ? (root.is-dark ? #FFFFFF.transparentize(0.78) : #000000.transparentize(0.84))
         : (root.is-dark ? #3E414C : #D4D7DF);
@@ -328,9 +336,10 @@ export global Theme {
     out property <color> modal-scrim: root.is-dark ? #000000.transparentize(0.64) : #000000.transparentize(0.80);
     out property <color> menu-scrim: root.is-dark ? #000000.transparentize(0.86) : #000000.transparentize(0.92);
     out property <color> avatar-scrim: #000000.transparentize(0.45);
-    out property <length> blur-sm: root.glass-enabled ? 16px : 0px;
-    out property <length> blur-md: root.glass-enabled ? 24px : 0px;
-    out property <length> blur-lg: root.glass-enabled ? 32px : 0px;
+    out property <float> blur-factor: root.glass-enabled ? Math.max(0.0, Math.min(1.0, root.blur-intensity)) : 0.0;
+    out property <length> blur-sm: 24px * root.blur-factor;
+    out property <length> blur-md: 34px * root.blur-factor;
+    out property <length> blur-lg: 46px * root.blur-factor;
 
     // Estados de presencia y semánticos (Info / Éxito / Advertencia / Error)
     out property <color> status-online: #22C55E;
@@ -699,4 +708,133 @@ export component SettingCheckBox inherits Rectangle {
         }
     }
 }
+
+export component SteppedPercentSlider inherits Rectangle {
+    in-out property <float> value: 80;
+    in property <float> minimum: 0;
+    in property <float> maximum: 100;
+    in property <float> step: 10;
+    in property <bool> enabled: true;
+    callback value-changed(float);
+
+    height: 28px;
+    min-width: 120px;
+    background: transparent;
+    opacity: root.enabled ? 1.0 : 0.42;
+
+    property <float> span: Math.max(1.0, root.maximum - root.minimum);
+    property <float> clamped-val: Math.max(root.minimum, Math.min(root.maximum, root.value));
+    property <float> ratio: (root.clamped-val - root.minimum) / root.span;
+    property <length> track-pad: 9px;
+    property <length> usable-w: Math.max(1px, root.width - root.track-pad * 2);
+
+    function commit-snapped(candidate: float) {
+        if (Math.abs(candidate - root.value) > 0.01) {
+            root.value = candidate;
+            root.value-changed(candidate);
+        }
+    }
+
+    function apply-pointer-x() {
+        if (root.enabled) {
+            root.commit-snapped(Math.max(
+                root.minimum,
+                Math.min(
+                    root.maximum,
+                    Math.round((root.minimum + Math.max(0.0, Math.min(1.0, (slider-touch.mouse-x - root.track-pad) / root.usable-w)) * root.span) / root.step) * root.step,
+                ),
+            ));
+        }
+    }
+
+    // Pista base
+    Rectangle {
+        x: root.track-pad;
+        y: (parent.height - self.height) / 2;
+        width: root.usable-w;
+        height: 6px;
+        border-radius: 3px;
+        background: Theme.surface-low;
+        border-width: 1px;
+        border-color: Theme.border-subtle;
+    }
+
+    // Relleno activo hasta el tramo seleccionado
+    Rectangle {
+        x: root.track-pad;
+        y: (parent.height - self.height) / 2;
+        width: Math.max(0px, root.usable-w * root.ratio);
+        height: 6px;
+        border-radius: 3px;
+        background: Theme.accent;
+        animate width { duration: Theme.dur-fast; easing: ease-out; }
+    }
+
+    // Marcas visuales cada 10% en la barra
+    for tick in [0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100]: Rectangle {
+        visible: tick >= root.minimum && tick <= root.maximum;
+        x: root.track-pad + root.usable-w * ((tick - root.minimum) / root.span) - self.width / 2;
+        y: (parent.height - self.height) / 2;
+        width: 2px;
+        height: (tick == 0 || tick == 50 || tick == 100) ? 12px : 8px;
+        border-radius: 1px;
+        background: tick <= root.clamped-val ? Theme.accent-ink : Theme.border-strong;
+        opacity: tick <= root.clamped-val ? 0.9 : 0.7;
+    }
+
+    // Indicador circular (Thumb)
+    Rectangle {
+        x: root.track-pad + root.usable-w * root.ratio - self.width / 2;
+        y: (parent.height - self.height) / 2;
+        width: slider-touch.pressed ? 18px : (slider-touch.has-hover ? 17px : 15px);
+        height: self.width;
+        border-radius: self.width / 2;
+        background: Theme.surface-elevated;
+        border-width: 2px;
+        border-color: Theme.accent-ink;
+        drop-shadow-color: Theme.glass-shadow;
+        drop-shadow-blur: 6px;
+        drop-shadow-offset-y: 1px;
+        animate x, width, height { duration: Theme.dur-fast; easing: ease-out; }
+
+        Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: 5px;
+            height: 5px;
+            border-radius: 2.5px;
+            background: Theme.accent-ink;
+        }
+    }
+
+    slider-touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                root.apply-pointer-x();
+            }
+        }
+        moved => {
+            if (self.pressed) {
+                root.apply-pointer-x();
+            }
+        }
+        scroll-event(event) => {
+            if (!root.enabled) {
+                return EventResult.reject;
+            }
+            if (event.delta-y > 0px || event.delta-x < 0px) {
+                root.commit-snapped(Math.min(root.maximum, root.value + root.step));
+                return EventResult.accept;
+            }
+            if (event.delta-y < 0px || event.delta-x > 0px) {
+                root.commit-snapped(Math.max(root.minimum, root.value - root.step));
+                return EventResult.accept;
+            }
+            return EventResult.reject;
+        }
+    }
+}
+
 

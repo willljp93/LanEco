@@ -738,6 +738,16 @@ mod win32_impl {
     }
 
     pub fn set_window_opacity_by_title(window_title: &str, opacity_pct: u8, is_dark: bool) {
+        set_window_appearance_by_title(window_title, opacity_pct, is_dark, 0, 70);
+    }
+
+    pub fn set_window_appearance_by_title(
+        window_title: &str,
+        opacity_pct: u8,
+        is_dark: bool,
+        backdrop_style: u8,
+        blur_pct: u8,
+    ) {
         let title_w = HSTRING::from(window_title);
         let Ok(hwnd) = (unsafe { FindWindowW(PCWSTR::null(), &title_w) }) else {
             return;
@@ -745,7 +755,8 @@ mod win32_impl {
         if hwnd.0.is_null() {
             return;
         }
-        let clamped = opacity_pct.clamp(55, 100);
+        let clamped = opacity_pct.clamp(30, 100);
+        let blur_clamped = blur_pct.clamp(0, 100);
         let api = load_dwm_backdrop_api();
 
         let dwm_enabled = unsafe {
@@ -761,17 +772,15 @@ mod win32_impl {
             unsafe {
                 let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
                 let layered_flag = WS_EX_LAYERED.0 as isize;
-                if (ex_style & layered_flag) != 0 {
-                    let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA);
-                    SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex_style & !layered_flag);
-                }
 
                 const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
                 const DWMWA_SYSTEMBACKDROP_TYPE: u32 = 38;
                 const DWMSBT_AUTO: u32 = 0;
+                const DWMSBT_MAINWINDOW: u32 = 2;
                 const DWMSBT_TRANSIENTWINDOW: u32 = 3;
                 const WCA_ACCENT_POLICY: u32 = 19;
                 const ACCENT_DISABLED: u32 = 0;
+                const ACCENT_ENABLE_BLURBEHIND: u32 = 3;
                 const ACCENT_ENABLE_ACRYLICBLURBEHIND: u32 = 4;
 
                 if let Some(set_attr) = api.set_attr {
@@ -784,7 +793,7 @@ mod win32_impl {
                     );
                 }
 
-                if clamped >= 100 {
+                if clamped >= 100 || blur_clamped == 0 {
                     if let Some(extend) = api.extend_frame {
                         let margins = DwmMargins {
                             cx_left_width: 0,
@@ -817,7 +826,23 @@ mod win32_impl {
                         };
                         let _ = set_comp(hwnd, &mut data);
                     }
+                    if clamped >= 100 {
+                        if (ex_style & layered_flag) != 0 {
+                            let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA);
+                            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex_style & !layered_flag);
+                        }
+                    } else {
+                        if (ex_style & layered_flag) == 0 {
+                            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex_style | layered_flag);
+                        }
+                        let alpha = ((u16::from(clamped) * 255) / 100) as u8;
+                        let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), alpha, LWA_ALPHA);
+                    }
                 } else {
+                    if (ex_style & layered_flag) != 0 {
+                        let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA);
+                        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex_style & !layered_flag);
+                    }
                     if let Some(extend) = api.extend_frame {
                         let margins = DwmMargins {
                             cx_left_width: -1,
@@ -828,23 +853,47 @@ mod win32_impl {
                         let _ = extend(hwnd, &margins);
                     }
                     let mut win11_ok = false;
-                    if let Some(set_attr) = api.set_attr {
-                        let backdrop = DWMSBT_TRANSIENTWINDOW;
+                    if backdrop_style != 2
+                        && let Some(set_attr) = api.set_attr
+                    {
+                        let backdrop = if backdrop_style == 1 {
+                            DWMSBT_MAINWINDOW
+                        } else {
+                            DWMSBT_TRANSIENTWINDOW
+                        };
                         win11_ok = set_attr(
                             hwnd,
                             DWMWA_SYSTEMBACKDROP_TYPE,
                             (&raw const backdrop).cast(),
                             size_of::<u32>() as u32,
                         ) >= 0;
+                    } else if let Some(set_attr) = api.set_attr {
+                        let backdrop = DWMSBT_AUTO;
+                        let _ = set_attr(
+                            hwnd,
+                            DWMWA_SYSTEMBACKDROP_TYPE,
+                            (&raw const backdrop).cast(),
+                            size_of::<u32>() as u32,
+                        );
                     }
-                    if !win11_ok && let Some(set_comp) = api.set_comp_attr {
+                    if (!win11_ok || backdrop_style == 2)
+                        && let Some(set_comp) = api.set_comp_attr
+                    {
+                        let alpha_raw =
+                            (100u16.saturating_sub(u16::from(clamped))) * 80 / 70 + 18;
+                        let tint_alpha = u32::from(alpha_raw.min(160) as u8);
                         let tint = if is_dark {
-                            0x28_20_18_16
+                            (tint_alpha << 24) | 0x20_18_16
                         } else {
-                            0x28_FA_F6_F4
+                            (tint_alpha << 24) | 0xFA_F6_F4
+                        };
+                        let accent_state = if backdrop_style == 2 {
+                            ACCENT_ENABLE_BLURBEHIND
+                        } else {
+                            ACCENT_ENABLE_ACRYLICBLURBEHIND
                         };
                         let mut policy = AccentPolicy {
-                            accent_state: ACCENT_ENABLE_ACRYLICBLURBEHIND,
+                            accent_state,
                             accent_flags: 0x02,
                             gradient_color: tint,
                             animation_id: 0,
@@ -1596,6 +1645,14 @@ mod win32_impl {
     }
     pub fn enable_drag_drop_by_title(_title: &str) {}
     pub fn set_window_opacity_by_title(_title: &str, _opacity_pct: u8, _is_dark: bool) {}
+    pub fn set_window_appearance_by_title(
+        _title: &str,
+        _opacity_pct: u8,
+        _is_dark: bool,
+        _backdrop_style: u8,
+        _blur_pct: u8,
+    ) {
+    }
     pub fn start_system_event_listener(_hotkey_spec: String, _tx: Sender<WinSystemEvent>) {}
     pub fn open_native_emoji_picker() {}
     pub fn start_voice_recording() -> Result<()> {
@@ -1638,7 +1695,7 @@ pub use win32_impl::{
     is_windows_dark_mode, is_windows_reduced_motion, local_hour_24, open_external_url,
     open_local_file, open_native_emoji_picker, register_windows_toast_identity,
     request_firewall_rule_uac, restrict_profile_dir_acl, reveal_in_explorer,
-    set_window_opacity_by_title, set_windows_startup, shake_window_by_title,
-    show_toast_notification, start_system_event_listener, start_voice_recording,
-    stop_and_save_voice_recording,
+    set_window_appearance_by_title, set_window_opacity_by_title, set_windows_startup,
+    shake_window_by_title, show_toast_notification, start_system_event_listener,
+    start_voice_recording, stop_and_save_voice_recording,
 };

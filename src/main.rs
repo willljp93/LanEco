@@ -39,7 +39,7 @@ use platform::windows::{
     is_ptt_hotkey_pressed, is_windows_dark_mode, is_windows_reduced_motion, local_hour_24,
     open_external_url, open_local_file, open_native_emoji_picker, read_clipboard_text,
     register_windows_toast_identity, request_firewall_rule_uac, resolve_profile_paths,
-    reveal_in_explorer, save_clipboard_image_to_temp, set_window_opacity_by_title,
+    reveal_in_explorer, save_clipboard_image_to_temp, set_window_appearance_by_title,
     set_windows_startup, shake_window_by_title, show_toast_notification,
     start_system_event_listener, start_voice_recording, stop_and_save_voice_recording,
 };
@@ -1032,6 +1032,58 @@ fn resolve_is_dark(cfg: &AppConfig) -> bool {
     }
 }
 
+fn apply_saved_appearance(ui: &MainWindow, cfg: &AppConfig, window_title: &str) {
+    let os_dark = is_windows_dark_mode();
+    let is_dark = match cfg.appearance.theme {
+        ThemeMode::Dark => true,
+        ThemeMode::Light => false,
+        ThemeMode::System => os_dark,
+    };
+    let layout_idx = match cfg.appearance.message_layout {
+        MessageLayout::Compact => 0,
+        MessageLayout::Bubbles => 1,
+        MessageLayout::Cards => 2,
+        MessageLayout::Irc => 3,
+        MessageLayout::WhatsApp => 4,
+        MessageLayout::Telegram => 5,
+    };
+    let theme_idx = match cfg.appearance.theme {
+        ThemeMode::System => 0,
+        ThemeMode::Light => 1,
+        ThemeMode::Dark => 2,
+    };
+    ui.invoke_set_os_dark_mode(os_dark);
+    ui.invoke_apply_theme_mode(theme_idx);
+    ui.invoke_apply_appearance(
+        i32::from(cfg.appearance.accent_index),
+        layout_idx,
+        cfg.appearance.show_avatars_in_chat,
+        i32::from(cfg.appearance.message_density),
+        i32::from(cfg.appearance.bubble_radius),
+        cfg.appearance.glass_effect,
+        i32::from(cfg.appearance.chat_bg_preset),
+        parse_hex_color(&cfg.appearance.chat_bg_custom, is_dark),
+    );
+    ui.invoke_set_acrylic_opacity(f32::from(cfg.appearance.acrylic_opacity) / 100.0);
+    ui.invoke_set_notification_opacity(f32::from(cfg.appearance.notification_opacity) / 100.0);
+    ui.invoke_set_window_opacity(f32::from(cfg.appearance.window_opacity) / 100.0);
+    ui.invoke_set_blur_intensity(f32::from(cfg.appearance.blur_intensity) / 100.0);
+    ui.invoke_set_chat_bg_opacity(f32::from(cfg.appearance.chat_bg_opacity) / 100.0);
+    ui.invoke_set_overlay_sidebars(cfg.appearance.overlay_sidebars);
+    let blur_pct = if cfg.appearance.glass_effect {
+        cfg.appearance.blur_intensity
+    } else {
+        0
+    };
+    set_window_appearance_by_title(
+        window_title,
+        cfg.appearance.window_opacity,
+        is_dark,
+        cfg.appearance.backdrop_style,
+        blur_pct,
+    );
+}
+
 fn to_settings_data(
     cfg: &AppConfig,
     downloads_fallback: &std::path::Path,
@@ -1139,7 +1191,11 @@ fn to_settings_data(
         bubble_radius: i32::from(cfg.appearance.bubble_radius),
         glass_effect: cfg.appearance.glass_effect,
         acrylic_opacity: f32::from(cfg.appearance.acrylic_opacity),
+        notification_opacity: f32::from(cfg.appearance.notification_opacity),
         window_opacity: f32::from(cfg.appearance.window_opacity),
+        blur_intensity: f32::from(cfg.appearance.blur_intensity),
+        chat_bg_opacity: f32::from(cfg.appearance.chat_bg_opacity),
+        backdrop_style: i32::from(cfg.appearance.backdrop_style),
         overlay_sidebars: cfg.appearance.overlay_sidebars,
         chat_bg_preset: i32::from(cfg.appearance.chat_bg_preset),
         chat_bg_custom: cfg.appearance.chat_bg_custom.clone().into(),
@@ -1838,7 +1894,12 @@ fn run() -> Result<()> {
         parse_hex_color(&config.appearance.chat_bg_custom, init_bg_dark),
     );
     main_window.invoke_set_acrylic_opacity(f32::from(config.appearance.acrylic_opacity) / 100.0);
+    main_window.invoke_set_notification_opacity(
+        f32::from(config.appearance.notification_opacity) / 100.0,
+    );
     main_window.invoke_set_window_opacity(f32::from(config.appearance.window_opacity) / 100.0);
+    main_window.invoke_set_blur_intensity(f32::from(config.appearance.blur_intensity) / 100.0);
+    main_window.invoke_set_chat_bg_opacity(f32::from(config.appearance.chat_bg_opacity) / 100.0);
     main_window.invoke_set_overlay_sidebars(config.appearance.overlay_sidebars);
     main_window.set_ptt_hotkey_label(config.general.ptt_hotkey.clone().into());
     main_window.set_settings(to_settings_data(
@@ -2053,10 +2114,17 @@ fn run() -> Result<()> {
                         ui.window().set_minimized(false);
                         enable_drag_drop_by_title(&title);
                         if let Ok(g) = cfg_m.lock() {
-                            set_window_opacity_by_title(
+                            let blur_pct = if g.appearance.glass_effect {
+                                g.appearance.blur_intensity
+                            } else {
+                                0
+                            };
+                            set_window_appearance_by_title(
                                 &title,
                                 g.appearance.window_opacity,
                                 resolve_is_dark(&g),
+                                g.appearance.backdrop_style,
+                                blur_pct,
                             );
                         }
                         vis.store(true, Ordering::SeqCst);
@@ -2136,10 +2204,22 @@ fn run() -> Result<()> {
     if !(args.minimized || config.general.start_minimized) {
         let title_dd = window_title.clone();
         let init_win_op = config.appearance.window_opacity;
+        let init_backdrop = config.appearance.backdrop_style;
+        let init_blur = if config.appearance.glass_effect {
+            config.appearance.blur_intensity
+        } else {
+            0
+        };
         let init_dark_dwm = init_bg_dark;
         slint::Timer::single_shot(Duration::from_millis(350), move || {
             enable_drag_drop_by_title(&title_dd);
-            set_window_opacity_by_title(&title_dd, init_win_op, init_dark_dwm);
+            set_window_appearance_by_title(
+                &title_dd,
+                init_win_op,
+                init_dark_dwm,
+                init_backdrop,
+                init_blur,
+            );
         });
     }
 
@@ -2181,10 +2261,17 @@ fn run() -> Result<()> {
                                     ui.window().set_minimized(false);
                                     enable_drag_drop_by_title(&title);
                                     if let Ok(g) = cfg_hk.lock() {
-                                        set_window_opacity_by_title(
+                                        let blur_pct = if g.appearance.glass_effect {
+                                            g.appearance.blur_intensity
+                                        } else {
+                                            0
+                                        };
+                                        set_window_appearance_by_title(
                                             &title,
                                             g.appearance.window_opacity,
                                             resolve_is_dark(&g),
+                                            g.appearance.backdrop_style,
+                                            blur_pct,
                                         );
                                     }
                                     vis.store(true, Ordering::SeqCst);
@@ -2250,16 +2337,22 @@ fn run() -> Result<()> {
                 sub_ticks = sub_ticks.wrapping_add(1);
                 let cur_os_dark = is_windows_dark_mode();
                 let cur_reduced_motion = is_windows_reduced_motion();
-                let (theme_mode, win_op, cur_auto_dnd) = cfg_away
+                let (theme_mode, win_op, backdrop_style, blur_pct, cur_auto_dnd) = cfg_away
                     .lock()
                     .map(|c| {
                         (
                             c.appearance.theme,
                             c.appearance.window_opacity,
+                            c.appearance.backdrop_style,
+                            if c.appearance.glass_effect {
+                                c.appearance.blur_intensity
+                            } else {
+                                0
+                            },
                             compute_auto_dnd(&c, &title_away),
                         )
                     })
-                    .unwrap_or((ThemeMode::System, 100, false));
+                    .unwrap_or((ThemeMode::System, 100, 0, 70, false));
                 if cur_auto_dnd != last_auto_dnd {
                     last_auto_dnd = cur_auto_dnd;
                     dnd_auto_loop.store(cur_auto_dnd, Ordering::SeqCst);
@@ -2279,7 +2372,13 @@ fn run() -> Result<()> {
                             if let Some(ui) = ui_w.upgrade() {
                                 ui.invoke_set_os_dark_mode(cur_os_dark);
                                 ui.invoke_apply_theme_mode(0);
-                                set_window_opacity_by_title(&t_theme, win_op, cur_os_dark);
+                                set_window_appearance_by_title(
+                                    &t_theme,
+                                    win_op,
+                                    cur_os_dark,
+                                    backdrop_style,
+                                    blur_pct,
+                                );
                             }
                         });
                     }
@@ -4348,6 +4447,7 @@ fn run() -> Result<()> {
         let dl_open = paths.downloads_dir.clone();
         let nic_open = nic_raw_names.clone();
         let ui_weak = main_window.as_weak();
+        let title_open = window_title.clone();
         main_window.on_open_settings_requested(move || {
             if let Ok(cfg) = cfg_open.lock() {
                 let (labels, raw_list, nic_idx, summary) =
@@ -4366,6 +4466,7 @@ fn run() -> Result<()> {
                     ui.set_trusted_peers_summary(trusted_sum.into());
                     ui.set_blocked_peers_summary(blocked_sum.into());
                     ui.set_settings(to_settings_data(&cfg, &dl_open, nic_idx));
+                    apply_saved_appearance(&ui, &cfg, &title_open);
                 }
             }
         });
@@ -4519,8 +4620,13 @@ fn run() -> Result<()> {
                 cfg.appearance.message_density = s.message_density.clamp(0, 2) as u8;
                 cfg.appearance.bubble_radius = s.bubble_radius.clamp(0, 2) as u8;
                 cfg.appearance.glass_effect = s.glass_effect;
-                cfg.appearance.acrylic_opacity = s.acrylic_opacity.clamp(40.0, 100.0) as u8;
-                cfg.appearance.window_opacity = s.window_opacity.clamp(55.0, 100.0) as u8;
+                cfg.appearance.acrylic_opacity = s.acrylic_opacity.clamp(20.0, 100.0).round() as u8;
+                cfg.appearance.notification_opacity =
+                    s.notification_opacity.clamp(20.0, 100.0).round() as u8;
+                cfg.appearance.window_opacity = s.window_opacity.clamp(30.0, 100.0).round() as u8;
+                cfg.appearance.blur_intensity = s.blur_intensity.clamp(0.0, 100.0).round() as u8;
+                cfg.appearance.chat_bg_opacity = s.chat_bg_opacity.clamp(0.0, 100.0).round() as u8;
+                cfg.appearance.backdrop_style = s.backdrop_style.clamp(0, 2) as u8;
                 cfg.appearance.overlay_sidebars = s.overlay_sidebars;
                 cfg.appearance.chat_bg_preset = s.chat_bg_preset.clamp(0, 10) as u8;
                 let bg_hex_clean = s.chat_bg_custom.trim().trim_start_matches('#');
@@ -4569,24 +4675,6 @@ fn run() -> Result<()> {
                 let auto_dnd_now = compute_auto_dnd(&cfg, &title_save);
                 dnd_auto_save.store(auto_dnd_now, Ordering::SeqCst);
                 let font_px = f32::from(cfg.appearance.chat_font_size);
-                let accent_idx = i32::from(cfg.appearance.accent_index);
-                let show_av = cfg.appearance.show_avatars_in_chat;
-                let density = i32::from(cfg.appearance.message_density);
-                let radius = i32::from(cfg.appearance.bubble_radius);
-                let glass_on = cfg.appearance.glass_effect;
-                let bg_preset = i32::from(cfg.appearance.chat_bg_preset);
-                let os_dark_now = is_windows_dark_mode();
-                let bg_dark_now = match cfg.appearance.theme {
-                    ThemeMode::Dark => true,
-                    ThemeMode::Light => false,
-                    ThemeMode::System => os_dark_now,
-                };
-                let bg_custom_color = parse_hex_color(&cfg.appearance.chat_bg_custom, bg_dark_now);
-                let theme_idx_save = match cfg.appearance.theme {
-                    ThemeMode::System => 0,
-                    ThemeMode::Light => 1,
-                    ThemeMode::Dark => 2,
-                };
                 let status_now = st_save
                     .lock()
                     .map(|g| *g)
@@ -4611,28 +4699,7 @@ fn run() -> Result<()> {
                     ui.set_dnd_auto_active(auto_dnd_now);
                     ui.set_nickname(new_nick.clone().into());
                     ui.set_chat_font_px(font_px);
-                    ui.invoke_set_os_dark_mode(os_dark_now);
-                    ui.invoke_apply_theme_mode(theme_idx_save);
-                    ui.invoke_apply_appearance(
-                        accent_idx,
-                        s.layout_index,
-                        show_av,
-                        density,
-                        radius,
-                        glass_on,
-                        bg_preset,
-                        bg_custom_color,
-                    );
-                    ui.invoke_set_acrylic_opacity(
-                        f32::from(cfg.appearance.acrylic_opacity) / 100.0,
-                    );
-                    ui.invoke_set_window_opacity(f32::from(cfg.appearance.window_opacity) / 100.0);
-                    ui.invoke_set_overlay_sidebars(cfg.appearance.overlay_sidebars);
-                    set_window_opacity_by_title(
-                        &title_save,
-                        cfg.appearance.window_opacity,
-                        bg_dark_now,
-                    );
+                    apply_saved_appearance(&ui, &cfg, &title_save);
                     show_ui_toast(&ui, &ts_save, "Configuración guardada.");
                     status_msg = ui.get_status_message().to_string();
                 }
@@ -4680,8 +4747,10 @@ fn run() -> Result<()> {
     {
         let title_op = window_title.clone();
         let ui_weak_op = main_window.as_weak();
-        main_window.on_preview_window_opacity(move |pct| {
-            let clamped = pct.clamp(55.0, 100.0) as u8;
+        main_window.on_preview_window_appearance(move |pct, style, blur_pct| {
+            let clamped = pct.clamp(30.0, 100.0).round() as u8;
+            let clamped_style = style.clamp(0, 2) as u8;
+            let clamped_blur = blur_pct.clamp(0.0, 100.0).round() as u8;
             let is_dark = if let Some(ui) = ui_weak_op.upgrade() {
                 ui.invoke_set_window_opacity(f32::from(clamped) / 100.0);
                 match ui.get_settings().theme_index {
@@ -4692,7 +4761,42 @@ fn run() -> Result<()> {
             } else {
                 is_windows_dark_mode()
             };
-            set_window_opacity_by_title(&title_op, clamped, is_dark);
+            set_window_appearance_by_title(
+                &title_op,
+                clamped,
+                is_dark,
+                clamped_style,
+                clamped_blur,
+            );
+        });
+    }
+
+    {
+        let ui_weak_bg = main_window.as_weak();
+        main_window.on_preview_chat_bg_custom(move |raw_hex| {
+            let clean = raw_hex.trim().trim_start_matches('#');
+            if clean.len() == 6
+                && clean.chars().all(|c| c.is_ascii_hexdigit())
+                && let Some(ui) = ui_weak_bg.upgrade()
+            {
+                let is_dark = match ui.get_settings().theme_index {
+                    1 => false,
+                    2 => true,
+                    _ => is_windows_dark_mode(),
+                };
+                let parsed = parse_hex_color(&format!("#{clean}"), is_dark);
+                ui.invoke_set_chat_bg_custom(parsed);
+            }
+        });
+    }
+
+    {
+        let ui_weak_toast = main_window.as_weak();
+        let ts_test = toast_seq.clone();
+        main_window.on_preview_test_toast(move || {
+            if let Some(ui) = ui_weak_toast.upgrade() {
+                show_ui_toast(&ui, &ts_test, "Vista previa de notificación Acrylic");
+            }
         });
     }
 

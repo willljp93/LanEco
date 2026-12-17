@@ -167,29 +167,30 @@ export component ChatView inherits Rectangle {
     property <string> callable-peer-id: root.private-target-id != "" ? root.private-target-id : root.selected-peer-id;
 
     property <bool> compact-header: root.width < 560px;
+    property <float> chat-bg-transp: Math.max(0.0, Math.min(1.0, 1.0 - Theme.chat-bg-opacity));
     property <brush> chat-canvas-bg:
-        Theme.chat-bg-preset == 1 ? (Theme.is-dark ? #18191D : #ECEFF4) :
-        Theme.chat-bg-preset == 2 ? (Theme.is-dark ? #0F1117 : #E2E8F0) :
-        Theme.chat-bg-preset == 3 ? (Theme.is-dark ? #0F172A : #E0EEFF) :
-        Theme.chat-bg-preset == 4 ? (Theme.is-dark ? #0D1F1A : #F4EDE0) :
+        Theme.chat-bg-preset == 1 ? (Theme.is-dark ? #18191D : #ECEFF4).transparentize(root.chat-bg-transp) :
+        Theme.chat-bg-preset == 2 ? (Theme.is-dark ? #0F1117 : #E2E8F0).transparentize(root.chat-bg-transp) :
+        Theme.chat-bg-preset == 3 ? (Theme.is-dark ? #0F172A : #E0EEFF).transparentize(root.chat-bg-transp) :
+        Theme.chat-bg-preset == 4 ? (Theme.is-dark ? #0D1F1A : #F4EDE0).transparentize(root.chat-bg-transp) :
         Theme.chat-bg-preset == 5 ? (Theme.is-dark
-            ? @linear-gradient(135deg, #0F172A 0%, #1E1B4B 50%, #0F292E 100%)
-            : @linear-gradient(135deg, #E0F2FE 0%, #EDE9FE 52%, #DCFCE7 100%)) :
+            ? @linear-gradient(135deg, #0F172A.transparentize(root.chat-bg-transp) 0%, #1E1B4B.transparentize(root.chat-bg-transp) 50%, #0F292E.transparentize(root.chat-bg-transp) 100%)
+            : @linear-gradient(135deg, #E0F2FE.transparentize(root.chat-bg-transp) 0%, #EDE9FE.transparentize(root.chat-bg-transp) 52%, #DCFCE7.transparentize(root.chat-bg-transp) 100%)) :
         Theme.chat-bg-preset == 6 ? (Theme.is-dark
-            ? @linear-gradient(145deg, #091526 0%, #0F2B46 55%, #113C57 100%)
-            : @linear-gradient(145deg, #DBEAFE 0%, #E0F2FE 55%, #CCFBF1 100%)) :
+            ? @linear-gradient(145deg, #091526.transparentize(root.chat-bg-transp) 0%, #0F2B46.transparentize(root.chat-bg-transp) 55%, #113C57.transparentize(root.chat-bg-transp) 100%)
+            : @linear-gradient(145deg, #DBEAFE.transparentize(root.chat-bg-transp) 0%, #E0F2FE.transparentize(root.chat-bg-transp) 55%, #CCFBF1.transparentize(root.chat-bg-transp) 100%)) :
         Theme.chat-bg-preset == 7 ? (Theme.is-dark
-            ? @linear-gradient(140deg, #1E1320 0%, #2D192B 52%, #2B1F1B 100%)
-            : @linear-gradient(140deg, #FCE7F3 0%, #FFEDD5 55%, #FEF3C7 100%)) :
+            ? @linear-gradient(140deg, #1E1320.transparentize(root.chat-bg-transp) 0%, #2D192B.transparentize(root.chat-bg-transp) 52%, #2B1F1B.transparentize(root.chat-bg-transp) 100%)
+            : @linear-gradient(140deg, #FCE7F3.transparentize(root.chat-bg-transp) 0%, #FFEDD5.transparentize(root.chat-bg-transp) 55%, #FEF3C7.transparentize(root.chat-bg-transp) 100%)) :
         Theme.chat-bg-preset == 8 ? (Theme.is-dark
-            ? @linear-gradient(140deg, #081C15 0%, #0F2922 52%, #132A2E 100%)
-            : @linear-gradient(140deg, #D1FAE5 0%, #ECFDF5 55%, #E0F2FE 100%)) :
+            ? @linear-gradient(140deg, #081C15.transparentize(root.chat-bg-transp) 0%, #0F2922.transparentize(root.chat-bg-transp) 52%, #132A2E.transparentize(root.chat-bg-transp) 100%)
+            : @linear-gradient(140deg, #D1FAE5.transparentize(root.chat-bg-transp) 0%, #ECFDF5.transparentize(root.chat-bg-transp) 55%, #E0F2FE.transparentize(root.chat-bg-transp) 100%)) :
         Theme.chat-bg-preset == 9 ? (Theme.is-dark
-            ? @linear-gradient(145deg, #140E26 0%, #241744 52%, #18233C 100%)
-            : @linear-gradient(145deg, #EDE9FE 0%, #E0E7FF 55%, #F3E8FF 100%)) :
-        Theme.chat-bg-preset == 10 ? Theme.chat-bg-custom-color :
-        (root.layout-style == 4 ? Theme.wa-chat-bg :
-         root.layout-style == 5 ? Theme.tg-chat-bg : transparent);
+            ? @linear-gradient(145deg, #140E26.transparentize(root.chat-bg-transp) 0%, #241744.transparentize(root.chat-bg-transp) 52%, #18233C.transparentize(root.chat-bg-transp) 100%)
+            : @linear-gradient(145deg, #EDE9FE.transparentize(root.chat-bg-transp) 0%, #E0E7FF.transparentize(root.chat-bg-transp) 55%, #F3E8FF.transparentize(root.chat-bg-transp) 100%)) :
+        Theme.chat-bg-preset == 10 ? Theme.chat-bg-custom-color.transparentize(root.chat-bg-transp) :
+        (root.layout-style == 4 ? Theme.wa-chat-bg.transparentize(root.chat-bg-transp) :
+         root.layout-style == 5 ? Theme.tg-chat-bg.transparentize(root.chat-bg-transp) : transparent);
 
     background: transparent;
     min-width: 0px;

@@ -3,7 +3,6 @@ import {
     Button,
     ComboBox,
     ScrollView,
-    Slider,
     Palette,
 } from "std-widgets.slint";
 import {
@@ -20,6 +19,7 @@ import {
     SectionHeader,
     SurfaceCard,
     SettingCheckBox,
+    SteppedPercentSlider,
     TooltipBar,
 } from "./theme.slint";
 export { PeerItem, ChatMessageItem, ChatTabItem, TransferItem, SettingsData, DropzoneItem, SearchResultItem }
@@ -98,6 +98,7 @@ export component MainWindow inherits Window {
     in property <int> selected-count: 0;
     in-out property <SettingsData> settings;
     in-out property <bool> show-settings: false;
+    in-out property <bool> show-transparency-studio: false;
     in-out property <int> settings-tab: 0;
     in-out property <bool> show-channel-join: false;
     in-out property <bool> show-mass-compose: false;
@@ -185,7 +186,9 @@ export component MainWindow inherits Window {
     callback dropzone-download-clicked(string, string);
     callback share-clipboard-clicked();
     callback copy-shared-clipboard-clicked();
-    callback preview-window-opacity(float);
+    callback preview-window-appearance(float, int, float);
+    callback preview-chat-bg-custom(string);
+    callback preview-test-toast();
 
     property <int> scroll-seq: 0;
     property <int> jump-seq: 0;
@@ -255,8 +258,24 @@ export component MainWindow inherits Window {
         Theme.acrylic-opacity = opacity;
     }
 
+    public function set-notification-opacity(opacity: float) {
+        Theme.notification-opacity = opacity;
+    }
+
     public function set-window-opacity(opacity: float) {
         Theme.window-opacity = opacity;
+    }
+
+    public function set-blur-intensity(intensity: float) {
+        Theme.blur-intensity = intensity;
+    }
+
+    public function set-chat-bg-opacity(opacity: float) {
+        Theme.chat-bg-opacity = opacity;
+    }
+
+    public function set-chat-bg-custom(c: color) {
+        Theme.chat-bg-custom-color = c;
     }
 
     public function set-overlay-sidebars(enabled: bool) {
@@ -295,10 +314,19 @@ export component MainWindow inherits Window {
     property <bool> user-hid-details: false;
     property <bool> details-forced-open: false;
     property <bool> effective-show-details: root.width < 960px ? root.details-forced-open : !root.user-hid-details;
+    property <bool> effective-overlay-sidebar: root.overlay-sidebars && root.width < 840px;
+    property <bool> effective-overlay-details: root.overlay-sidebars && root.width < 960px;
     property <length> active-sidebar-width: root.width < 580px ? 228px : 254px;
-    property <length> active-details-width: root.overlay-sidebars ? Math.min(296px, Math.max(240px, root.width - 56px)) : (root.width < 680px ? 260px : 296px);
+    property <length> active-details-width: root.effective-overlay-details ? Math.min(296px, Math.max(240px, root.width - 56px)) : (root.width < 680px ? 260px : 296px);
 
     changed show-settings => {
+        TooltipBar.clear();
+        if (!self.show-settings) {
+            self.show-transparency-studio = false;
+        }
+    }
+
+    changed show-transparency-studio => {
         TooltipBar.clear();
     }
 
@@ -414,8 +442,8 @@ export component MainWindow inherits Window {
         height: 100%;
         background: Theme.window-bg;
 
-    // Vista Principal (3 columnas Fluent con modo acoplado o modo Overlay Acrylic sin redimensionar)
-    if !root.show-settings: Rectangle {
+    // Vista Principal (3 columnas Fluent con modo acoplado o modo Overlay Acrylic solo en ventanas estrechas)
+    if !root.show-settings || root.show-transparency-studio: Rectangle {
         width: 100%;
         height: 100%;
         clip: true;
@@ -424,9 +452,9 @@ export component MainWindow inherits Window {
             width: 100%;
             height: 100%;
 
-            // Reservador izquierdo solo cuando los paneles están acoplados (docked)
+            // Reservador izquierdo solo cuando la barra izquierda está acoplada
             Rectangle {
-                width: (!root.overlay-sidebars && root.effective-show-sidebar) ? root.active-sidebar-width : 0px;
+                width: (!root.effective-overlay-sidebar && root.effective-show-sidebar) ? root.active-sidebar-width : 0px;
             }
 
             ChatView {
@@ -622,9 +650,9 @@ export component MainWindow inherits Window {
                 }
             }
 
-            // Reservador derecho solo cuando los paneles están acoplados (docked)
+            // Reservador derecho solo cuando el panel derecho está acoplado
             Rectangle {
-                width: root.overlay-sidebars ? 0px : right-panel.width;
+                width: root.effective-overlay-details ? 0px : right-panel.width;
             }
         }
 
@@ -633,7 +661,7 @@ export component MainWindow inherits Window {
             y: 0px;
             height: 100%;
             sidebar-width: root.active-sidebar-width;
-            overlay-mode: root.overlay-sidebars;
+            overlay-mode: root.effective-overlay-sidebar;
             nickname: root.nickname;
             status-index <=> root.status-index;
             status-message <=> root.status-message;
@@ -712,7 +740,7 @@ export component MainWindow inherits Window {
             y: 0px;
             height: 100%;
             panel-width: root.active-details-width;
-            overlay-mode: root.overlay-sidebars;
+            overlay-mode: root.effective-overlay-details;
             is-open: root.effective-show-details;
             active-tab <=> root.details-tab;
             transfers: root.transfers;
@@ -1801,7 +1829,7 @@ export component MainWindow inherits Window {
     }
 
     // Vista de Configuración Fluent 2 + Expressive con tarjetas agrupadas SurfaceCard
-    if root.show-settings: settings-view := Rectangle {
+    if root.show-settings && !root.show-transparency-studio: settings-view := Rectangle {
         property <bool> compact-settings: root.width < 680px;
         property <bool> compact-header-btns: root.width < 660px;
         property <length> label-col-w: root.width < 860px ? 165px : 210px;
@@ -1830,6 +1858,7 @@ export component MainWindow inherits Window {
                             tooltip: "Volver al chat sin guardar cambios";
                             clicked => {
                                 TooltipBar.clear();
+                                root.open-settings-requested();
                                 root.show-settings = false;
                             }
                         }
@@ -1861,6 +1890,7 @@ export component MainWindow inherits Window {
                             text: "Volver al chat";
                             clicked => {
                                 TooltipBar.clear();
+                                root.open-settings-requested();
                                 root.show-settings = false;
                             }
                         }
@@ -1899,6 +1929,7 @@ export component MainWindow inherits Window {
                         text: "Volver al chat";
                         clicked => {
                             TooltipBar.clear();
+                            root.open-settings-requested();
                             root.show-settings = false;
                         }
                     }
@@ -3605,446 +3636,711 @@ export component MainWindow inherits Window {
                                 SettingCheckBox { text: "Mostrar avatares junto a los mensajes"; checked <=> root.settings.show-avatars-in-chat; }
                                 SettingCheckBox { text: "Mostrar marcas de tiempo en chat"; checked <=> root.settings.show-timestamps; }
                                 SettingCheckBox { text: "Formato corto de hora (HH:MM sin segundos)"; checked <=> root.settings.short-timestamps; }
-                                SettingCheckBox { text: "Transparencia con desenfoque en ventanas flotantes y tooltips (Efecto cristal)"; checked <=> root.settings.glass-effect; }
-                                if root.settings.glass-effect && !settings-view.compact-settings: HorizontalLayout {
-                                    spacing: Theme.space-3;
-                                    Text {
-                                        text: "Transparencia Acrylic (pop-ups, avisos y notificaciones):";
-                                        color: Theme.text-primary;
-                                        font-size: Theme.type-body;
-                                        font-weight: 600;
-                                        width: settings-view.label-col-w;
-                                        wrap: word-wrap;
-                                        vertical-alignment: center;
-                                    }
-                                    HorizontalLayout {
-                                        horizontal-stretch: 1;
-                                        spacing: 10px;
-                                        Slider {
-                                            minimum: 40;
-                                            maximum: 100;
-                                            value <=> root.settings.acrylic-opacity;
-                                            min-width: 0px;
-                                            horizontal-stretch: 1;
-                                            changed(val) => {
-                                                Theme.acrylic-opacity = val / 100.0;
-                                            }
-                                        }
-                                        Text {
-                                            text: "" + Math.round(root.settings.acrylic-opacity) + "%";
-                                            color: Theme.accent-ink;
-                                            font-size: Theme.type-body;
-                                            font-weight: 700;
-                                            min-width: 44px;
-                                            vertical-alignment: center;
-                                        }
-                                    }
+                                SettingCheckBox {
+                                    text: "Barras laterales superpuestas en ventanas estrechas (Overlay Acrylic desde < 840 px / < 960 px)";
+                                    checked <=> root.settings.overlay-sidebars;
                                 }
-                                if root.settings.glass-effect && settings-view.compact-settings: VerticalLayout {
-                                    spacing: 4px;
-                                    Text {
-                                        text: "Transparencia Acrylic (pop-ups, avisos y notificaciones):";
-                                        color: Theme.text-primary;
-                                        font-size: Theme.type-body;
-                                        font-weight: 600;
-                                        wrap: word-wrap;
-                                    }
-                                    HorizontalLayout {
-                                        spacing: 10px;
-                                        Slider {
-                                            minimum: 40;
-                                            maximum: 100;
-                                            value <=> root.settings.acrylic-opacity;
-                                            min-width: 0px;
-                                            horizontal-stretch: 1;
-                                            changed(val) => {
-                                                Theme.acrylic-opacity = val / 100.0;
-                                            }
-                                        }
-                                        Text {
-                                            text: "" + Math.round(root.settings.acrylic-opacity) + "%";
-                                            color: Theme.accent-ink;
-                                            font-size: Theme.type-body;
-                                            font-weight: 700;
-                                            min-width: 44px;
-                                            vertical-alignment: center;
-                                        }
-                                    }
-                                }
-                                if !settings-view.compact-settings: HorizontalLayout {
-                                    spacing: Theme.space-3;
-                                    Text {
-                                        text: "Opacidad general de la ventana:";
-                                        color: Theme.text-primary;
-                                        font-size: Theme.type-body;
-                                        font-weight: 600;
-                                        width: settings-view.label-col-w;
-                                        wrap: word-wrap;
-                                        vertical-alignment: center;
-                                    }
-                                    HorizontalLayout {
-                                        horizontal-stretch: 1;
-                                        spacing: 10px;
-                                        Slider {
-                                            minimum: 55;
-                                            maximum: 100;
-                                            value <=> root.settings.window-opacity;
-                                            min-width: 0px;
-                                            horizontal-stretch: 1;
-                                            changed(val) => {
-                                                root.preview-window-opacity(val);
-                                            }
-                                        }
-                                        Text {
-                                            text: "" + Math.round(root.settings.window-opacity) + "%";
-                                            color: Theme.accent-ink;
-                                            font-size: Theme.type-body;
-                                            font-weight: 700;
-                                            min-width: 44px;
-                                            vertical-alignment: center;
-                                        }
-                                    }
-                                }
-                                if settings-view.compact-settings: VerticalLayout {
-                                    spacing: 4px;
-                                    Text {
-                                        text: "Opacidad general de la ventana:";
-                                        color: Theme.text-primary;
-                                        font-size: Theme.type-body;
-                                        font-weight: 600;
-                                        wrap: word-wrap;
-                                    }
-                                    HorizontalLayout {
-                                        spacing: 10px;
-                                        Slider {
-                                            minimum: 55;
-                                            maximum: 100;
-                                            value <=> root.settings.window-opacity;
-                                            min-width: 0px;
-                                            horizontal-stretch: 1;
-                                            changed(val) => {
-                                                root.preview-window-opacity(val);
-                                            }
-                                        }
-                                        Text {
-                                            text: "" + Math.round(root.settings.window-opacity) + "%";
-                                            color: Theme.accent-ink;
-                                            font-size: Theme.type-body;
-                                            font-weight: 700;
-                                            min-width: 44px;
-                                            vertical-alignment: center;
-                                        }
-                                    }
-                                }
-                                SettingCheckBox { text: "Barras laterales superpuestas sobre el chat (Overlay Acrylic sin redimensionar)"; checked <=> root.settings.overlay-sidebars; }
                                 Rectangle { height: 1px; background: Theme.divider; }
-                                VerticalLayout {
-                                    spacing: 8px;
-
-                                    Text {
-                                        text: "Fondo del área de chat:";
-                                        color: Theme.text-primary;
-                                        font-size: Theme.type-body;
-                                        font-weight: 600;
-                                        wrap: word-wrap;
-                                    }
-
-                                    Text {
-                                        text: settings-view.preview-bg-dark
-                                            ? "Tonos neutros y oscuros"
-                                            : "Tonos claros y suaves para modo Claro";
-                                        color: Theme.text-muted;
-                                        font-size: Theme.type-caption;
-                                        font-weight: 600;
-                                    }
-                                    if root.width >= 760px: HorizontalLayout {
-                                        spacing: 6px;
-                                        alignment: start;
-                                        for bg-opt in [
-                                            { id: 0, name: "Automático", preview: settings-view.preview-bg-dark ? @linear-gradient(135deg, #18191D 0%, #262A34 100%) : @linear-gradient(135deg, #F3F4F6 0%, #DBEAFE 100%) },
-                                            { id: 1, name: "Mica", preview: settings-view.preview-bg-dark ? @linear-gradient(135deg, #18191D 0%, #18191D 100%) : @linear-gradient(135deg, #ECEFF4 0%, #ECEFF4 100%) },
-                                            { id: 2, name: settings-view.preview-bg-dark ? "Pizarra" : "Niebla", preview: settings-view.preview-bg-dark ? @linear-gradient(135deg, #0F1117 0%, #0F1117 100%) : @linear-gradient(135deg, #CBD5E1 0%, #CBD5E1 100%) },
-                                            { id: 3, name: settings-view.preview-bg-dark ? "Azul" : "Cielo", preview: settings-view.preview-bg-dark ? @linear-gradient(135deg, #0F172A 0%, #0F172A 100%) : @linear-gradient(135deg, #BFDBFE 0%, #BFDBFE 100%) },
-                                            { id: 4, name: settings-view.preview-bg-dark ? "Bosque" : "Marfil", preview: settings-view.preview-bg-dark ? @linear-gradient(135deg, #0D1F1A 0%, #0D1F1A 100%) : @linear-gradient(135deg, #E7DEC8 0%, #E7DEC8 100%) },
-                                        ]: Rectangle {
-                                            height: 30px;
-                                            width: bg-s-lbl.preferred-width + 34px;
-                                            border-radius: Theme.radius-sm;
-                                            background: root.settings.chat-bg-preset == bg-opt.id ? Theme.bg-selected : Theme.surface-low;
-                                            border-width: 1px;
-                                            border-color: root.settings.chat-bg-preset == bg-opt.id ? Theme.accent-ink : Theme.border-subtle;
-                                            Rectangle {
-                                                x: 8px;
-                                                y: (parent.height - self.height) / 2;
-                                                width: 14px;
-                                                height: 14px;
-                                                border-radius: 7px;
-                                                background: bg-opt.preview;
-                                                border-width: 1px;
-                                                border-color: Theme.border-strong;
-                                            }
-                                            bg-s-lbl := Text {
-                                                x: 26px;
-                                                y: (parent.height - self.height) / 2;
-                                                text: bg-opt.name;
-                                                color: Theme.text-primary;
-                                                font-size: Theme.type-caption;
-                                                font-weight: 600;
-                                            }
-                                            TouchArea {
-                                                mouse-cursor: pointer;
-                                                clicked => { root.settings.chat-bg-preset = bg-opt.id; }
-                                            }
-                                        }
-                                    }
-                                    if root.width < 760px: VerticalLayout {
-                                        spacing: 6px;
+                                SurfaceCard {
+                                    card-bg: Theme.surface-low;
+                                    card-border: Theme.border-subtle;
+                                    card-radius: Theme.radius-md;
+                                    VerticalLayout {
+                                        padding: Theme.space-3;
+                                        spacing: Theme.space-2;
                                         HorizontalLayout {
-                                            spacing: 6px;
-                                            alignment: start;
-                                            for bg-opt in [
-                                                { id: 0, name: "Automático", preview: settings-view.preview-bg-dark ? @linear-gradient(135deg, #18191D 0%, #262A34 100%) : @linear-gradient(135deg, #F3F4F6 0%, #DBEAFE 100%) },
-                                                { id: 1, name: "Mica", preview: settings-view.preview-bg-dark ? @linear-gradient(135deg, #18191D 0%, #18191D 100%) : @linear-gradient(135deg, #ECEFF4 0%, #ECEFF4 100%) },
-                                                { id: 2, name: settings-view.preview-bg-dark ? "Pizarra" : "Niebla", preview: settings-view.preview-bg-dark ? @linear-gradient(135deg, #0F1117 0%, #0F1117 100%) : @linear-gradient(135deg, #CBD5E1 0%, #CBD5E1 100%) },
-                                            ]: Rectangle {
-                                                height: 30px;
-                                                width: bg-sn1-lbl.preferred-width + 34px;
-                                                border-radius: Theme.radius-sm;
-                                                background: root.settings.chat-bg-preset == bg-opt.id ? Theme.bg-selected : Theme.surface-low;
-                                                border-width: 1px;
-                                                border-color: root.settings.chat-bg-preset == bg-opt.id ? Theme.accent-ink : Theme.border-subtle;
+                                            spacing: Theme.space-2;
+                                            min-width: 0px;
+                                            VerticalLayout {
+                                                alignment: center;
                                                 Rectangle {
-                                                    x: 8px;
-                                                    y: (parent.height - self.height) / 2;
-                                                    width: 14px;
-                                                    height: 14px;
-                                                    border-radius: 7px;
-                                                    background: bg-opt.preview;
-                                                    border-width: 1px;
-                                                    border-color: Theme.border-strong;
+                                                    width: 32px;
+                                                    height: 32px;
+                                                    border-radius: Theme.radius-sm;
+                                                    background: Theme.info-bg;
+                                                    FluentIcon {
+                                                        x: (parent.width - self.width) / 2;
+                                                        y: (parent.height - self.height) / 2;
+                                                        width: 17px;
+                                                        height: 17px;
+                                                        icon-name: "palette";
+                                                        icon-color: Theme.accent-ink;
+                                                    }
                                                 }
-                                                bg-sn1-lbl := Text {
-                                                    x: 26px;
-                                                    y: (parent.height - self.height) / 2;
-                                                    text: bg-opt.name;
+                                            }
+                                            VerticalLayout {
+                                                horizontal-stretch: 1;
+                                                min-width: 0px;
+                                                spacing: 2px;
+                                                Text {
+                                                    text: "Transparencia Acrylic, desenfoque y fondos del chat";
                                                     color: Theme.text-primary;
-                                                    font-size: Theme.type-caption;
-                                                    font-weight: 600;
+                                                    font-size: Theme.type-body;
+                                                    font-weight: 700;
+                                                    wrap: word-wrap;
                                                 }
-                                                TouchArea {
-                                                    mouse-cursor: pointer;
-                                                    clicked => { root.settings.chat-bg-preset = bg-opt.id; }
+                                                Text {
+                                                    text: "Ventana " + Math.round(root.settings.window-opacity)
+                                                        + "% · Pop-ups " + Math.round(root.settings.acrylic-opacity)
+                                                        + "% · Notif. " + Math.round(root.settings.notification-opacity)
+                                                        + "% · Desenfoque " + Math.round(root.settings.blur-intensity)
+                                                        + "% · Fondo chat " + Math.round(root.settings.chat-bg-opacity) + "%";
+                                                    color: Theme.text-secondary;
+                                                    font-size: Theme.type-caption;
+                                                    wrap: word-wrap;
                                                 }
                                             }
                                         }
                                         HorizontalLayout {
-                                            spacing: 6px;
                                             alignment: start;
-                                            for bg-opt in [
-                                                { id: 3, name: settings-view.preview-bg-dark ? "Azul" : "Cielo", preview: settings-view.preview-bg-dark ? @linear-gradient(135deg, #0F172A 0%, #0F172A 100%) : @linear-gradient(135deg, #BFDBFE 0%, #BFDBFE 100%) },
-                                                { id: 4, name: settings-view.preview-bg-dark ? "Bosque" : "Marfil", preview: settings-view.preview-bg-dark ? @linear-gradient(135deg, #0D1F1A 0%, #0D1F1A 100%) : @linear-gradient(135deg, #E7DEC8 0%, #E7DEC8 100%) },
-                                            ]: Rectangle {
-                                                height: 30px;
-                                                width: bg-sn2-lbl.preferred-width + 34px;
-                                                border-radius: Theme.radius-sm;
-                                                background: root.settings.chat-bg-preset == bg-opt.id ? Theme.bg-selected : Theme.surface-low;
-                                                border-width: 1px;
-                                                border-color: root.settings.chat-bg-preset == bg-opt.id ? Theme.accent-ink : Theme.border-subtle;
-                                                Rectangle {
-                                                    x: 8px;
-                                                    y: (parent.height - self.height) / 2;
-                                                    width: 14px;
-                                                    height: 14px;
-                                                    border-radius: 7px;
-                                                    background: bg-opt.preview;
-                                                    border-width: 1px;
-                                                    border-color: Theme.border-strong;
-                                                }
-                                                bg-sn2-lbl := Text {
-                                                    x: 26px;
-                                                    y: (parent.height - self.height) / 2;
-                                                    text: bg-opt.name;
-                                                    color: Theme.text-primary;
-                                                    font-size: Theme.type-caption;
-                                                    font-weight: 600;
-                                                }
-                                                TouchArea {
-                                                    mouse-cursor: pointer;
-                                                    clicked => { root.settings.chat-bg-preset = bg-opt.id; }
+                                            Button {
+                                                text: "Abrir estudio de transparencia y fondos...";
+                                                primary: true;
+                                                clicked => {
+                                                    TooltipBar.clear();
+                                                    root.show-transparency-studio = true;
                                                 }
                                             }
                                         }
-                                    }
-
-                                    Text {
-                                        text: settings-view.preview-bg-dark
-                                            ? "Degradados populares"
-                                            : "Degradados pastel para modo Claro";
-                                        color: Theme.text-muted;
-                                        font-size: Theme.type-caption;
-                                        font-weight: 600;
-                                    }
-                                    if root.width >= 760px: HorizontalLayout {
-                                        spacing: 6px;
-                                        alignment: start;
-                                        for bg-grad in [
-                                            { id: 5, name: settings-view.preview-bg-dark ? "Aurora" : "Brisa", preview: settings-view.preview-bg-dark ? @linear-gradient(135deg, #0EA5E9 0%, #8B5CF6 55%, #10B981 100%) : @linear-gradient(135deg, #BAE6FD 0%, #DDD6FE 55%, #BBF7D0 100%) },
-                                            { id: 6, name: settings-view.preview-bg-dark ? "Océano" : "Glaciar", preview: settings-view.preview-bg-dark ? @linear-gradient(135deg, #1D4ED8 0%, #0284C7 55%, #0D9488 100%) : @linear-gradient(135deg, #BFDBFE 0%, #BAE6FD 55%, #99F6E4 100%) },
-                                            { id: 7, name: settings-view.preview-bg-dark ? "Atardecer" : "Durazno", preview: settings-view.preview-bg-dark ? @linear-gradient(135deg, #EC4899 0%, #F97316 55%, #EAB308 100%) : @linear-gradient(135deg, #FBCFE8 0%, #FED7AA 55%, #FDE68A 100%) },
-                                            { id: 8, name: settings-view.preview-bg-dark ? "Esmeralda" : "Menta", preview: settings-view.preview-bg-dark ? @linear-gradient(135deg, #059669 0%, #10B981 55%, #0284C7 100%) : @linear-gradient(135deg, #A7F3D0 0%, #BBF7D0 55%, #BAE6FD 100%) },
-                                            { id: 9, name: settings-view.preview-bg-dark ? "Medianoche" : "Lavanda", preview: settings-view.preview-bg-dark ? @linear-gradient(135deg, #312E81 0%, #6D28D9 55%, #1E3A8A 100%) : @linear-gradient(135deg, #DDD6FE 0%, #C7D2FE 55%, #E9D5FF 100%) },
-                                        ]: Rectangle {
-                                            height: 30px;
-                                            width: bg-g-lbl.preferred-width + 34px;
-                                            border-radius: Theme.radius-sm;
-                                            background: root.settings.chat-bg-preset == bg-grad.id ? Theme.bg-selected : Theme.surface-low;
-                                            border-width: 1px;
-                                            border-color: root.settings.chat-bg-preset == bg-grad.id ? Theme.accent-ink : Theme.border-subtle;
-                                            Rectangle {
-                                                x: 8px;
-                                                y: (parent.height - self.height) / 2;
-                                                width: 14px;
-                                                height: 14px;
-                                                border-radius: 7px;
-                                                background: bg-grad.preview;
-                                                border-width: 1px;
-                                                border-color: Theme.border-strong;
-                                            }
-                                            bg-g-lbl := Text {
-                                                x: 26px;
-                                                y: (parent.height - self.height) / 2;
-                                                text: bg-grad.name;
-                                                color: Theme.text-primary;
-                                                font-size: Theme.type-caption;
-                                                font-weight: 600;
-                                            }
-                                            TouchArea {
-                                                mouse-cursor: pointer;
-                                                clicked => { root.settings.chat-bg-preset = bg-grad.id; }
-                                            }
-                                        }
-                                    }
-                                    if root.width < 760px: VerticalLayout {
-                                        spacing: 6px;
-                                        HorizontalLayout {
-                                            spacing: 6px;
-                                            alignment: start;
-                                            for bg-grad in [
-                                                { id: 5, name: settings-view.preview-bg-dark ? "Aurora" : "Brisa", preview: settings-view.preview-bg-dark ? @linear-gradient(135deg, #0EA5E9 0%, #8B5CF6 55%, #10B981 100%) : @linear-gradient(135deg, #BAE6FD 0%, #DDD6FE 55%, #BBF7D0 100%) },
-                                                { id: 6, name: settings-view.preview-bg-dark ? "Océano" : "Glaciar", preview: settings-view.preview-bg-dark ? @linear-gradient(135deg, #1D4ED8 0%, #0284C7 55%, #0D9488 100%) : @linear-gradient(135deg, #BFDBFE 0%, #BAE6FD 55%, #99F6E4 100%) },
-                                                { id: 7, name: settings-view.preview-bg-dark ? "Atardecer" : "Durazno", preview: settings-view.preview-bg-dark ? @linear-gradient(135deg, #EC4899 0%, #F97316 55%, #EAB308 100%) : @linear-gradient(135deg, #FBCFE8 0%, #FED7AA 55%, #FDE68A 100%) },
-                                            ]: Rectangle {
-                                                height: 30px;
-                                                width: bg-gn1-lbl.preferred-width + 34px;
-                                                border-radius: Theme.radius-sm;
-                                                background: root.settings.chat-bg-preset == bg-grad.id ? Theme.bg-selected : Theme.surface-low;
-                                                border-width: 1px;
-                                                border-color: root.settings.chat-bg-preset == bg-grad.id ? Theme.accent-ink : Theme.border-subtle;
-                                                Rectangle {
-                                                    x: 8px;
-                                                    y: (parent.height - self.height) / 2;
-                                                    width: 14px;
-                                                    height: 14px;
-                                                    border-radius: 7px;
-                                                    background: bg-grad.preview;
-                                                    border-width: 1px;
-                                                    border-color: Theme.border-strong;
-                                                }
-                                                bg-gn1-lbl := Text {
-                                                    x: 26px;
-                                                    y: (parent.height - self.height) / 2;
-                                                    text: bg-grad.name;
-                                                    color: Theme.text-primary;
-                                                    font-size: Theme.type-caption;
-                                                    font-weight: 600;
-                                                }
-                                                TouchArea {
-                                                    mouse-cursor: pointer;
-                                                    clicked => { root.settings.chat-bg-preset = bg-grad.id; }
-                                                }
-                                            }
-                                        }
-                                        HorizontalLayout {
-                                            spacing: 6px;
-                                            alignment: start;
-                                            for bg-grad in [
-                                                { id: 8, name: settings-view.preview-bg-dark ? "Esmeralda" : "Menta", preview: settings-view.preview-bg-dark ? @linear-gradient(135deg, #059669 0%, #10B981 55%, #0284C7 100%) : @linear-gradient(135deg, #A7F3D0 0%, #BBF7D0 55%, #BAE6FD 100%) },
-                                                { id: 9, name: settings-view.preview-bg-dark ? "Medianoche" : "Lavanda", preview: settings-view.preview-bg-dark ? @linear-gradient(135deg, #312E81 0%, #6D28D9 55%, #1E3A8A 100%) : @linear-gradient(135deg, #DDD6FE 0%, #C7D2FE 55%, #E9D5FF 100%) },
-                                            ]: Rectangle {
-                                                height: 30px;
-                                                width: bg-gn2-lbl.preferred-width + 34px;
-                                                border-radius: Theme.radius-sm;
-                                                background: root.settings.chat-bg-preset == bg-grad.id ? Theme.bg-selected : Theme.surface-low;
-                                                border-width: 1px;
-                                                border-color: root.settings.chat-bg-preset == bg-grad.id ? Theme.accent-ink : Theme.border-subtle;
-                                                Rectangle {
-                                                    x: 8px;
-                                                    y: (parent.height - self.height) / 2;
-                                                    width: 14px;
-                                                    height: 14px;
-                                                    border-radius: 7px;
-                                                    background: bg-grad.preview;
-                                                    border-width: 1px;
-                                                    border-color: Theme.border-strong;
-                                                }
-                                                bg-gn2-lbl := Text {
-                                                    x: 26px;
-                                                    y: (parent.height - self.height) / 2;
-                                                    text: bg-grad.name;
-                                                    color: Theme.text-primary;
-                                                    font-size: Theme.type-caption;
-                                                    font-weight: 600;
-                                                }
-                                                TouchArea {
-                                                    mouse-cursor: pointer;
-                                                    clicked => { root.settings.chat-bg-preset = bg-grad.id; }
-                                                }
-                                            }
-                                        }
-                                    }
-
-                                    HorizontalLayout {
-                                        spacing: 8px;
-                                        Rectangle {
-                                            height: 30px;
-                                            width: bg-c-lbl.preferred-width + 34px;
-                                            border-radius: Theme.radius-sm;
-                                            background: root.settings.chat-bg-preset == 10 ? Theme.bg-selected : Theme.surface-low;
-                                            border-width: 1px;
-                                            border-color: root.settings.chat-bg-preset == 10 ? Theme.accent-ink : Theme.border-subtle;
-                                            Rectangle {
-                                                x: 8px;
-                                                y: (parent.height - self.height) / 2;
-                                                width: 14px;
-                                                height: 14px;
-                                                border-radius: 7px;
-                                                background: Theme.chat-bg-custom-color;
-                                                border-width: 1px;
-                                                border-color: Theme.border-strong;
-                                            }
-                                            bg-c-lbl := Text {
-                                                x: 26px;
-                                                y: (parent.height - self.height) / 2;
-                                                text: "Color Hex:";
-                                                color: Theme.text-primary;
-                                                font-size: Theme.type-caption;
-                                                font-weight: 600;
-                                            }
-                                            TouchArea {
-                                                mouse-cursor: pointer;
-                                                clicked => { root.settings.chat-bg-preset = 10; }
-                                            }
-                                        }
-                                        LineEdit {
-                                            width: 130px;
-                                            placeholder-text: settings-view.preview-bg-dark ? "#1E293B" : "#E0EEFF";
-                                            text <=> root.settings.chat-bg-custom;
-                                            edited => { root.settings.chat-bg-preset = 10; }
-                                        }
-                                        Rectangle { horizontal-stretch: 1; }
                                     }
                                 }
                             }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Subventana flotante de Estudio de Transparencia, Desenfoque y Fondos (vista previa en vivo sobre el chat)
+    if root.show-settings && root.show-transparency-studio: Rectangle {
+        property <bool> studio-dark: root.settings.theme-index == 2 ? true : root.settings.theme-index == 1 ? false : Theme.is-dark;
+
+        width: 100%;
+        height: 100%;
+        background: Theme.menu-scrim;
+
+        TouchArea {
+            clicked => {
+                TooltipBar.clear();
+            }
+        }
+
+        studio-card := Rectangle {
+            width: Math.min(540px, root.width - 28px);
+            height: Math.min(root.height - 28px, 650px);
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            clip: true;
+            border-radius: Theme.radius-xl;
+            background: Theme.glass-base;
+            backdrop-blur: Theme.blur-lg;
+            border-width: 1px;
+            border-color: Theme.glass-border;
+            drop-shadow-color: Theme.glass-shadow;
+            drop-shadow-blur: 32px;
+            drop-shadow-offset-y: 10px;
+
+            TouchArea {}
+
+            VerticalLayout {
+                width: 100%;
+                height: 100%;
+                padding: Theme.space-4;
+                spacing: Theme.space-3;
+
+                // Cabecera del Estudio
+                HorizontalLayout {
+                    spacing: Theme.space-2;
+                    min-width: 0px;
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 32px;
+                            height: 32px;
+                            border-radius: Theme.radius-md;
+                            background: Theme.info-bg;
+                            FluentIcon {
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                                width: 17px;
+                                height: 17px;
+                                icon-name: "palette";
+                                icon-color: Theme.accent-ink;
+                            }
+                        }
+                    }
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        spacing: 1px;
+                        Text {
+                            text: "Estudio de transparencia y cristal";
+                            color: Theme.text-primary;
+                            font-size: Theme.type-card + 1px;
+                            font-weight: 700;
+                            overflow: elide;
+                        }
+                        Text {
+                            text: "Ajustes por tramos de 10% con vista previa en vivo sobre el chat";
+                            color: Theme.text-secondary;
+                            font-size: Theme.type-caption;
+                            overflow: elide;
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        Button {
+                            text: "Probar aviso";
+                            clicked => {
+                                root.preview-test-toast();
+                            }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        IconButton {
+                            icon-name: "close";
+                            tooltip: "Volver a Ajustes";
+                            clicked => {
+                                TooltipBar.clear();
+                                root.show-transparency-studio = false;
+                            }
+                        }
+                    }
+                }
+
+                Rectangle { height: 1px; background: Theme.divider; }
+
+                // Cuerpo desplazable del Estudio
+                ScrollView {
+                    vertical-stretch: 1;
+                    min-height: 0px;
+
+                    VerticalLayout {
+                        width: parent.width - 8px;
+                        spacing: Theme.space-3;
+                        padding-right: 4px;
+
+                        // Bloque 1: Ventana Global y Efecto Windows
+                        SurfaceCard {
+                            card-bg: Theme.glass-surface;
+                            card-border: Theme.border-subtle;
+                            card-radius: Theme.radius-md;
+                            VerticalLayout {
+                                padding: Theme.space-3;
+                                spacing: Theme.space-2 + 2px;
+
+                                SectionHeader { title: "VENTANA GLOBAL Y MATERIAL WINDOWS"; }
+                                SettingCheckBox {
+                                    text: "Activar efecto cristal y desenfoque Acrylic";
+                                    checked <=> root.settings.glass-effect;
+                                    toggled(on) => {
+                                        Theme.glass-enabled = on;
+                                        root.preview-window-appearance(
+                                            root.settings.window-opacity,
+                                            root.settings.backdrop-style,
+                                            on ? root.settings.blur-intensity : 0,
+                                        );
+                                    }
+                                }
+
+                                VerticalLayout {
+                                    spacing: 4px;
+                                    HorizontalLayout {
+                                        Text {
+                                            text: "Opacidad global de la ventana:";
+                                            color: Theme.text-primary;
+                                            font-size: Theme.type-body;
+                                            font-weight: 600;
+                                            horizontal-stretch: 1;
+                                        }
+                                        Text {
+                                            text: "" + Math.round(root.settings.window-opacity) + "%";
+                                            color: Theme.accent-ink;
+                                            font-size: Theme.type-body;
+                                            font-weight: 700;
+                                        }
+                                    }
+                                    SteppedPercentSlider {
+                                        minimum: 30;
+                                        maximum: 100;
+                                        step: 10;
+                                        value <=> root.settings.window-opacity;
+                                        value-changed(val) => {
+                                            root.preview-window-appearance(
+                                                val,
+                                                root.settings.backdrop-style,
+                                                root.settings.glass-effect ? root.settings.blur-intensity : 0,
+                                            );
+                                        }
+                                    }
+                                }
+
+                                VerticalLayout {
+                                    spacing: 6px;
+                                    Text {
+                                        text: "Tipo de desenfoque del sistema (visible con opacidad < 100%):";
+                                        color: Theme.text-secondary;
+                                        font-size: Theme.type-caption;
+                                        font-weight: 600;
+                                        wrap: word-wrap;
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 6px;
+                                        for style-opt in [
+                                            { id: 0, name: "Acrylic" },
+                                            { id: 1, name: "Mica" },
+                                            { id: 2, name: "Desenfoque suave" },
+                                        ]: Rectangle {
+                                            horizontal-stretch: 1;
+                                            height: 30px;
+                                            border-radius: Theme.radius-sm;
+                                            background: root.settings.backdrop-style == style-opt.id ? Theme.bg-selected : Theme.surface-low;
+                                            border-width: 1px;
+                                            border-color: root.settings.backdrop-style == style-opt.id ? Theme.accent-ink : Theme.border-subtle;
+                                            Text {
+                                                text: style-opt.name;
+                                                color: root.settings.backdrop-style == style-opt.id ? Theme.accent-ink : Theme.text-primary;
+                                                font-size: Theme.type-caption;
+                                                font-weight: 600;
+                                                horizontal-alignment: center;
+                                                vertical-alignment: center;
+                                            }
+                                            TouchArea {
+                                                mouse-cursor: pointer;
+                                                clicked => {
+                                                    root.settings.backdrop-style = style-opt.id;
+                                                    root.preview-window-appearance(
+                                                        root.settings.window-opacity,
+                                                        style-opt.id,
+                                                        root.settings.glass-effect ? root.settings.blur-intensity : 0,
+                                                    );
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Bloque 2: Pop-ups, Notificaciones y Desenfoque
+                        SurfaceCard {
+                            card-bg: Theme.glass-surface;
+                            card-border: Theme.border-subtle;
+                            card-radius: Theme.radius-md;
+                            VerticalLayout {
+                                padding: Theme.space-3;
+                                spacing: Theme.space-2 + 2px;
+
+                                SectionHeader { title: "CAPAS FLOTANTES Y DESENFOQUE"; }
+
+                                VerticalLayout {
+                                    spacing: 4px;
+                                    HorizontalLayout {
+                                        Text {
+                                            text: "Pop-ups, menús y barras superpuestas:";
+                                            color: Theme.text-primary;
+                                            font-size: Theme.type-body;
+                                            font-weight: 600;
+                                            horizontal-stretch: 1;
+                                        }
+                                        Text {
+                                            text: "" + Math.round(root.settings.acrylic-opacity) + "%";
+                                            color: Theme.accent-ink;
+                                            font-size: Theme.type-body;
+                                            font-weight: 700;
+                                        }
+                                    }
+                                    SteppedPercentSlider {
+                                        minimum: 20;
+                                        maximum: 100;
+                                        step: 10;
+                                        enabled: root.settings.glass-effect;
+                                        value <=> root.settings.acrylic-opacity;
+                                        value-changed(val) => {
+                                            Theme.acrylic-opacity = val / 100.0;
+                                        }
+                                    }
+                                }
+
+                                VerticalLayout {
+                                    spacing: 4px;
+                                    HorizontalLayout {
+                                        Text {
+                                            text: "Notificaciones flotantes y tooltips:";
+                                            color: Theme.text-primary;
+                                            font-size: Theme.type-body;
+                                            font-weight: 600;
+                                            horizontal-stretch: 1;
+                                        }
+                                        Text {
+                                            text: "" + Math.round(root.settings.notification-opacity) + "%";
+                                            color: Theme.accent-ink;
+                                            font-size: Theme.type-body;
+                                            font-weight: 700;
+                                        }
+                                    }
+                                    SteppedPercentSlider {
+                                        minimum: 20;
+                                        maximum: 100;
+                                        step: 10;
+                                        enabled: root.settings.glass-effect;
+                                        value <=> root.settings.notification-opacity;
+                                        value-changed(val) => {
+                                            Theme.notification-opacity = val / 100.0;
+                                        }
+                                    }
+                                }
+
+                                VerticalLayout {
+                                    spacing: 4px;
+                                    HorizontalLayout {
+                                        Text {
+                                            text: "Intensidad de desenfoque (Blur):";
+                                            color: Theme.text-primary;
+                                            font-size: Theme.type-body;
+                                            font-weight: 600;
+                                            horizontal-stretch: 1;
+                                        }
+                                        Text {
+                                            text: "" + Math.round(root.settings.blur-intensity) + "%";
+                                            color: Theme.accent-ink;
+                                            font-size: Theme.type-body;
+                                            font-weight: 700;
+                                        }
+                                    }
+                                    SteppedPercentSlider {
+                                        minimum: 0;
+                                        maximum: 100;
+                                        step: 10;
+                                        enabled: root.settings.glass-effect;
+                                        value <=> root.settings.blur-intensity;
+                                        value-changed(val) => {
+                                            Theme.blur-intensity = val / 100.0;
+                                            root.preview-window-appearance(
+                                                root.settings.window-opacity,
+                                                root.settings.backdrop-style,
+                                                root.settings.glass-effect ? val : 0,
+                                            );
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Bloque 3: Fondo Personalizado Transparente del Área de Chat
+                        SurfaceCard {
+                            card-bg: Theme.glass-surface;
+                            card-border: Theme.border-subtle;
+                            card-radius: Theme.radius-md;
+                            VerticalLayout {
+                                padding: Theme.space-3;
+                                spacing: Theme.space-2 + 2px;
+
+                                SectionHeader { title: "FONDO DEL ÁREA DE CHAT (TRANSLÚCIDO)"; }
+
+                                VerticalLayout {
+                                    spacing: 4px;
+                                    HorizontalLayout {
+                                        Text {
+                                            text: "Opacidad del fondo personalizado del chat:";
+                                            color: Theme.text-primary;
+                                            font-size: Theme.type-body;
+                                            font-weight: 600;
+                                            horizontal-stretch: 1;
+                                        }
+                                        Text {
+                                            text: "" + Math.round(root.settings.chat-bg-opacity) + "%";
+                                            color: Theme.accent-ink;
+                                            font-size: Theme.type-body;
+                                            font-weight: 700;
+                                        }
+                                    }
+                                    SteppedPercentSlider {
+                                        minimum: 0;
+                                        maximum: 100;
+                                        step: 10;
+                                        value <=> root.settings.chat-bg-opacity;
+                                        value-changed(val) => {
+                                            Theme.chat-bg-opacity = val / 100.0;
+                                        }
+                                    }
+                                }
+
+                                Text {
+                                    text: studio-dark
+                                        ? "Tonos neutros y oscuros"
+                                        : "Tonos claros y suaves para modo Claro";
+                                    color: Theme.text-muted;
+                                    font-size: Theme.type-caption;
+                                    font-weight: 600;
+                                }
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    alignment: start;
+                                    for bg-opt in [
+                                        { id: 0, name: "Automático", preview: studio-dark ? @linear-gradient(135deg, #18191D 0%, #262A34 100%) : @linear-gradient(135deg, #F3F4F6 0%, #DBEAFE 100%) },
+                                        { id: 1, name: "Mica", preview: studio-dark ? @linear-gradient(135deg, #18191D 0%, #18191D 100%) : @linear-gradient(135deg, #ECEFF4 0%, #ECEFF4 100%) },
+                                        { id: 2, name: studio-dark ? "Pizarra" : "Niebla", preview: studio-dark ? @linear-gradient(135deg, #0F1117 0%, #0F1117 100%) : @linear-gradient(135deg, #CBD5E1 0%, #CBD5E1 100%) },
+                                    ]: Rectangle {
+                                        height: 30px;
+                                        width: st-s1-lbl.preferred-width + 34px;
+                                        border-radius: Theme.radius-sm;
+                                        background: root.settings.chat-bg-preset == bg-opt.id ? Theme.bg-selected : Theme.surface-low;
+                                        border-width: 1px;
+                                        border-color: root.settings.chat-bg-preset == bg-opt.id ? Theme.accent-ink : Theme.border-subtle;
+                                        Rectangle {
+                                            x: 8px;
+                                            y: (parent.height - self.height) / 2;
+                                            width: 14px;
+                                            height: 14px;
+                                            border-radius: 7px;
+                                            background: bg-opt.preview;
+                                            border-width: 1px;
+                                            border-color: Theme.border-strong;
+                                        }
+                                        st-s1-lbl := Text {
+                                            x: 26px;
+                                            y: (parent.height - self.height) / 2;
+                                            text: bg-opt.name;
+                                            color: Theme.text-primary;
+                                            font-size: Theme.type-caption;
+                                            font-weight: 600;
+                                        }
+                                        TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => {
+                                                root.settings.chat-bg-preset = bg-opt.id;
+                                                Theme.chat-bg-preset = bg-opt.id;
+                                            }
+                                        }
+                                    }
+                                }
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    alignment: start;
+                                    for bg-opt in [
+                                        { id: 3, name: studio-dark ? "Azul" : "Cielo", preview: studio-dark ? @linear-gradient(135deg, #0F172A 0%, #0F172A 100%) : @linear-gradient(135deg, #BFDBFE 0%, #BFDBFE 100%) },
+                                        { id: 4, name: studio-dark ? "Bosque" : "Marfil", preview: studio-dark ? @linear-gradient(135deg, #0D1F1A 0%, #0D1F1A 100%) : @linear-gradient(135deg, #E7DEC8 0%, #E7DEC8 100%) },
+                                    ]: Rectangle {
+                                        height: 30px;
+                                        width: st-s2-lbl.preferred-width + 34px;
+                                        border-radius: Theme.radius-sm;
+                                        background: root.settings.chat-bg-preset == bg-opt.id ? Theme.bg-selected : Theme.surface-low;
+                                        border-width: 1px;
+                                        border-color: root.settings.chat-bg-preset == bg-opt.id ? Theme.accent-ink : Theme.border-subtle;
+                                        Rectangle {
+                                            x: 8px;
+                                            y: (parent.height - self.height) / 2;
+                                            width: 14px;
+                                            height: 14px;
+                                            border-radius: 7px;
+                                            background: bg-opt.preview;
+                                            border-width: 1px;
+                                            border-color: Theme.border-strong;
+                                        }
+                                        st-s2-lbl := Text {
+                                            x: 26px;
+                                            y: (parent.height - self.height) / 2;
+                                            text: bg-opt.name;
+                                            color: Theme.text-primary;
+                                            font-size: Theme.type-caption;
+                                            font-weight: 600;
+                                        }
+                                        TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => {
+                                                root.settings.chat-bg-preset = bg-opt.id;
+                                                Theme.chat-bg-preset = bg-opt.id;
+                                            }
+                                        }
+                                    }
+                                }
+
+                                Text {
+                                    text: studio-dark
+                                        ? "Degradados populares"
+                                        : "Degradados pastel para modo Claro";
+                                    color: Theme.text-muted;
+                                    font-size: Theme.type-caption;
+                                    font-weight: 600;
+                                }
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    alignment: start;
+                                    for bg-grad in [
+                                        { id: 5, name: studio-dark ? "Aurora" : "Brisa", preview: studio-dark ? @linear-gradient(135deg, #0EA5E9 0%, #8B5CF6 55%, #10B981 100%) : @linear-gradient(135deg, #BAE6FD 0%, #DDD6FE 55%, #BBF7D0 100%) },
+                                        { id: 6, name: studio-dark ? "Océano" : "Glaciar", preview: studio-dark ? @linear-gradient(135deg, #1D4ED8 0%, #0284C7 55%, #0D9488 100%) : @linear-gradient(135deg, #BFDBFE 0%, #BAE6FD 55%, #99F6E4 100%) },
+                                        { id: 7, name: studio-dark ? "Atardecer" : "Durazno", preview: studio-dark ? @linear-gradient(135deg, #EC4899 0%, #F97316 55%, #EAB308 100%) : @linear-gradient(135deg, #FBCFE8 0%, #FED7AA 55%, #FDE68A 100%) },
+                                    ]: Rectangle {
+                                        height: 30px;
+                                        width: st-g1-lbl.preferred-width + 34px;
+                                        border-radius: Theme.radius-sm;
+                                        background: root.settings.chat-bg-preset == bg-grad.id ? Theme.bg-selected : Theme.surface-low;
+                                        border-width: 1px;
+                                        border-color: root.settings.chat-bg-preset == bg-grad.id ? Theme.accent-ink : Theme.border-subtle;
+                                        Rectangle {
+                                            x: 8px;
+                                            y: (parent.height - self.height) / 2;
+                                            width: 14px;
+                                            height: 14px;
+                                            border-radius: 7px;
+                                            background: bg-grad.preview;
+                                            border-width: 1px;
+                                            border-color: Theme.border-strong;
+                                        }
+                                        st-g1-lbl := Text {
+                                            x: 26px;
+                                            y: (parent.height - self.height) / 2;
+                                            text: bg-grad.name;
+                                            color: Theme.text-primary;
+                                            font-size: Theme.type-caption;
+                                            font-weight: 600;
+                                        }
+                                        TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => {
+                                                root.settings.chat-bg-preset = bg-grad.id;
+                                                Theme.chat-bg-preset = bg-grad.id;
+                                            }
+                                        }
+                                    }
+                                }
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    alignment: start;
+                                    for bg-grad in [
+                                        { id: 8, name: studio-dark ? "Esmeralda" : "Menta", preview: studio-dark ? @linear-gradient(135deg, #059669 0%, #10B981 55%, #0284C7 100%) : @linear-gradient(135deg, #A7F3D0 0%, #BBF7D0 55%, #BAE6FD 100%) },
+                                        { id: 9, name: studio-dark ? "Medianoche" : "Lavanda", preview: studio-dark ? @linear-gradient(135deg, #312E81 0%, #6D28D9 55%, #1E3A8A 100%) : @linear-gradient(135deg, #DDD6FE 0%, #C7D2FE 55%, #E9D5FF 100%) },
+                                    ]: Rectangle {
+                                        height: 30px;
+                                        width: st-g2-lbl.preferred-width + 34px;
+                                        border-radius: Theme.radius-sm;
+                                        background: root.settings.chat-bg-preset == bg-grad.id ? Theme.bg-selected : Theme.surface-low;
+                                        border-width: 1px;
+                                        border-color: root.settings.chat-bg-preset == bg-grad.id ? Theme.accent-ink : Theme.border-subtle;
+                                        Rectangle {
+                                            x: 8px;
+                                            y: (parent.height - self.height) / 2;
+                                            width: 14px;
+                                            height: 14px;
+                                            border-radius: 7px;
+                                            background: bg-grad.preview;
+                                            border-width: 1px;
+                                            border-color: Theme.border-strong;
+                                        }
+                                        st-g2-lbl := Text {
+                                            x: 26px;
+                                            y: (parent.height - self.height) / 2;
+                                            text: bg-grad.name;
+                                            color: Theme.text-primary;
+                                            font-size: Theme.type-caption;
+                                            font-weight: 600;
+                                        }
+                                        TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => {
+                                                root.settings.chat-bg-preset = bg-grad.id;
+                                                Theme.chat-bg-preset = bg-grad.id;
+                                            }
+                                        }
+                                    }
+                                }
+
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    Rectangle {
+                                        height: 30px;
+                                        width: st-c-lbl.preferred-width + 34px;
+                                        border-radius: Theme.radius-sm;
+                                        background: root.settings.chat-bg-preset == 10 ? Theme.bg-selected : Theme.surface-low;
+                                        border-width: 1px;
+                                        border-color: root.settings.chat-bg-preset == 10 ? Theme.accent-ink : Theme.border-subtle;
+                                        Rectangle {
+                                            x: 8px;
+                                            y: (parent.height - self.height) / 2;
+                                            width: 14px;
+                                            height: 14px;
+                                            border-radius: 7px;
+                                            background: Theme.chat-bg-custom-color;
+                                            border-width: 1px;
+                                            border-color: Theme.border-strong;
+                                        }
+                                        st-c-lbl := Text {
+                                            x: 26px;
+                                            y: (parent.height - self.height) / 2;
+                                            text: "Color Hex:";
+                                            color: Theme.text-primary;
+                                            font-size: Theme.type-caption;
+                                            font-weight: 600;
+                                        }
+                                        TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => {
+                                                root.settings.chat-bg-preset = 10;
+                                                Theme.chat-bg-preset = 10;
+                                                root.preview-chat-bg-custom(root.settings.chat-bg-custom);
+                                            }
+                                        }
+                                    }
+                                    LineEdit {
+                                        width: 130px;
+                                        placeholder-text: studio-dark ? "#1E293B" : "#E0EEFF";
+                                        text <=> root.settings.chat-bg-custom;
+                                        edited(txt) => {
+                                            root.settings.chat-bg-preset = 10;
+                                            Theme.chat-bg-preset = 10;
+                                            root.preview-chat-bg-custom(txt);
+                                        }
+                                    }
+                                    Rectangle { horizontal-stretch: 1; }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Rectangle { height: 1px; background: Theme.divider; }
+
+                // Pie del Estudio
+                HorizontalLayout {
+                    spacing: Theme.space-2;
+                    Button {
+                        text: "Restablecer";
+                        clicked => {
+                            root.settings.glass-effect = true;
+                            root.settings.window-opacity = 100;
+                            root.settings.backdrop-style = 0;
+                            root.settings.acrylic-opacity = 80;
+                            root.settings.notification-opacity = 90;
+                            root.settings.blur-intensity = 70;
+                            root.settings.chat-bg-opacity = 100;
+                            root.settings.chat-bg-preset = 0;
+                            Theme.glass-enabled = true;
+                            Theme.acrylic-opacity = 0.80;
+                            Theme.notification-opacity = 0.90;
+                            Theme.blur-intensity = 0.70;
+                            Theme.chat-bg-opacity = 1.0;
+                            Theme.chat-bg-preset = 0;
+                            root.preview-window-appearance(100, 0, 70);
+                        }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    Button {
+                        text: "Volver a Ajustes";
+                        clicked => {
+                            TooltipBar.clear();
+                            root.show-transparency-studio = false;
+                        }
+                    }
+                    Button {
+                        text: "Guardar";
+                        primary: true;
+                        clicked => {
+                            TooltipBar.clear();
+                            root.save-settings(root.settings);
+                            root.show-transparency-studio = false;
                         }
                     }
                 }
