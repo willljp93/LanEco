@@ -971,10 +971,11 @@ export component MainWindow inherits Window {
                         mouse-cursor: pointer;
                         clicked => {
                             root.details-tab = 0;
-                            if (root.width < 960px) {
-                                root.details-forced-open = true;
+                            if (root.right-is-overlay) {
+                                root.right-overlay-open = true;
+                                root.left-overlay-open = false;
                             } else {
-                                root.user-hid-details = false;
+                                root.right-docked-open = true;
                             }
                             root.show-details-panel = true;
                             root.context-peer-id = "";
@@ -3061,14 +3062,14 @@ export component MainWindow inherits Window {
                                             horizontal-stretch: 1;
                                             model: ["Sistema (Windows)", "Claro", "Oscuro"];
                                             current-index <=> root.settings.theme-index;
-                                            selected(idx) => {
+                                            selected => {
                                                 root.settings-dirty = true;
-                                                root.apply-theme-mode(idx);
+                                                root.apply-theme-mode(self.current-index);
                                                 root.preview-window-appearance(
                                                     root.settings.window-material,
                                                     root.settings.surface-tint,
                                                     root.settings.floating-opacity,
-                                                    idx,
+                                                    self.current-index,
                                                 );
                                             }
                                         }
@@ -3287,8 +3288,8 @@ export component MainWindow inherits Window {
                                             horizontal-stretch: 1;
                                             model: ["Compacto", "Burbujas", "Tarjetas modernas", "IRC / Clásico", "WhatsApp", "Telegram"];
                                             current-index <=> root.settings.layout-index;
-                                            selected(idx) => {
-                                                root.layout-style = idx;
+                                            selected => {
+                                                root.layout-style = self.current-index;
                                                 root.settings-dirty = true;
                                             }
                                         }
@@ -3308,8 +3309,8 @@ export component MainWindow inherits Window {
                                             horizontal-stretch: 1;
                                             model: ["Normal", "Compacta", "Amplia"];
                                             current-index <=> root.settings.message-density;
-                                            selected(idx) => {
-                                                root.message-density = idx;
+                                            selected => {
+                                                root.message-density = self.current-index;
                                                 root.settings-dirty = true;
                                             }
                                         }
@@ -3329,8 +3330,8 @@ export component MainWindow inherits Window {
                                             horizontal-stretch: 1;
                                             model: ["Recto (3 px)", "Medio (8 px)", "Redondeado (15 px)"];
                                             current-index <=> root.settings.bubble-radius;
-                                            selected(idx) => {
-                                                root.bubble-radius = idx;
+                                            selected => {
+                                                root.bubble-radius = self.current-index;
                                                 root.settings-dirty = true;
                                             }
                                         }
