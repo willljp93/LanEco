@@ -879,8 +879,7 @@ mod win32_impl {
                     if (!win11_ok || backdrop_style == 2)
                         && let Some(set_comp) = api.set_comp_attr
                     {
-                        let alpha_raw =
-                            (100u16.saturating_sub(u16::from(clamped))) * 80 / 70 + 18;
+                        let alpha_raw = (100u16.saturating_sub(u16::from(clamped))) * 80 / 70 + 18;
                         let tint_alpha = u32::from(alpha_raw.min(160) as u8);
                         let tint = if is_dark {
                             (tint_alpha << 24) | 0x20_18_16

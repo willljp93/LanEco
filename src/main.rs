@@ -1894,9 +1894,8 @@ fn run() -> Result<()> {
         parse_hex_color(&config.appearance.chat_bg_custom, init_bg_dark),
     );
     main_window.invoke_set_acrylic_opacity(f32::from(config.appearance.acrylic_opacity) / 100.0);
-    main_window.invoke_set_notification_opacity(
-        f32::from(config.appearance.notification_opacity) / 100.0,
-    );
+    main_window
+        .invoke_set_notification_opacity(f32::from(config.appearance.notification_opacity) / 100.0);
     main_window.invoke_set_window_opacity(f32::from(config.appearance.window_opacity) / 100.0);
     main_window.invoke_set_blur_intensity(f32::from(config.appearance.blur_intensity) / 100.0);
     main_window.invoke_set_chat_bg_opacity(f32::from(config.appearance.chat_bg_opacity) / 100.0);
