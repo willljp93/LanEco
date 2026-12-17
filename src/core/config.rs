@@ -16,6 +16,240 @@ pub struct AppConfig {
     pub window: WindowConfig,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum AppLanguage {
+    #[default]
+    Es,
+    En,
+}
+
+fn default_nickname() -> String {
+    std::env::var("USERNAME")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "Usuario".to_string())
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GeneralConfig {
+    pub nickname: String,
+    pub language: AppLanguage,
+    pub status: PresenceStatus,
+    pub status_message: String,
+    pub avatar_path: Option<PathBuf>,
+    pub launch_on_windows_startup: bool,
+    pub start_minimized: bool,
+    pub close_to_tray: bool,
+    pub check_firewall_on_startup: bool,
+    pub global_hotkey: String,
+    pub ptt_hotkey: String,
+    pub dnd_schedule_enabled: bool,
+    pub dnd_start_hour: u8,
+    pub dnd_end_hour: u8,
+    pub dnd_auto_fullscreen: bool,
+    pub dnd_allow_trusted_urgent: bool,
+}
+
+impl Default for GeneralConfig {
+    fn default() -> Self {
+        Self {
+            nickname: default_nickname(),
+            language: AppLanguage::Es,
+            status: PresenceStatus::Available,
+            status_message: String::new(),
+            avatar_path: None,
+            launch_on_windows_startup: false,
+            start_minimized: false,
+            close_to_tray: true,
+            check_firewall_on_startup: true,
+            global_hotkey: "Ctrl+Alt+L".to_string(),
+            ptt_hotkey: "F9".to_string(),
+            dnd_schedule_enabled: false,
+            dnd_start_hour: 22,
+            dnd_end_hour: 8,
+            dnd_auto_fullscreen: false,
+            dnd_allow_trusted_urgent: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NetworkConfig {
+    pub quic_port: u16,
+    pub discovery_port: u16,
+    pub enable_mdns: bool,
+    pub enable_multicast: bool,
+    pub multicast_group: String,
+    pub enable_broadcast_fallback: bool,
+    pub preferred_interface: Option<String>,
+    pub static_peers: Vec<String>,
+    pub heartbeat_interval_secs: u64,
+    pub peer_timeout_secs: u64,
+}
+
+impl Default for NetworkConfig {
+    fn default() -> Self {
+        Self {
+            quic_port: 45555,
+            discovery_port: 45554,
+            enable_mdns: true,
+            enable_multicast: true,
+            multicast_group: "239.255.77.88".to_string(),
+            enable_broadcast_fallback: true,
+            preferred_interface: None,
+            static_peers: Vec::new(),
+            heartbeat_interval_secs: 10,
+            peer_timeout_secs: 30,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SoundRule {
+    pub enabled: bool,
+    pub custom_wav_path: Option<PathBuf>,
+}
+
+impl Default for SoundRule {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            custom_wav_path: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct SoundsConfig {
+    pub public_message: SoundRule,
+    pub private_message: SoundRule,
+    pub file_transfer: SoundRule,
+    pub peer_presence: SoundRule,
+    pub nudge: SoundRule,
+    pub mass_message: SoundRule,
+    pub incoming_call: SoundRule,
+    pub ui_interactions: SoundRule,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NotificationsConfig {
+    pub enable_toast: bool,
+    pub respect_windows_dnd: bool,
+    pub allow_mass_message_popups: bool,
+    pub mute_all: bool,
+    pub nudge_cooldown_secs: u64,
+    pub toast_app_name: String,
+    pub toast_show_preview: bool,
+    pub toast_show_channel: bool,
+    pub sounds: SoundsConfig,
+}
+
+impl Default for NotificationsConfig {
+    fn default() -> Self {
+        Self {
+            enable_toast: true,
+            respect_windows_dnd: true,
+            allow_mass_message_popups: true,
+            mute_all: false,
+            nudge_cooldown_secs: 15,
+            toast_app_name: "LanEco".to_string(),
+            toast_show_preview: true,
+            toast_show_channel: true,
+            sounds: SoundsConfig::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(default)]
+pub struct TrustedPeerEntry {
+    pub peer_id: String,
+    pub public_key_hex: String,
+    pub alias: Option<String>,
+    pub verified_at_unix: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PrivacyConfig {
+    pub save_history: bool,
+    pub ephemeral_mode: bool,
+    pub send_typing_indicator: bool,
+    pub show_deleted_placeholder: bool,
+    pub auto_away_minutes: u32,
+    pub max_history_messages: usize,
+    pub trusted_peers: Vec<TrustedPeerEntry>,
+    pub blocked_peer_ids: Vec<String>,
+}
+
+impl Default for PrivacyConfig {
+    fn default() -> Self {
+        Self {
+            save_history: true,
+            ephemeral_mode: false,
+            send_typing_indicator: true,
+            show_deleted_placeholder: true,
+            auto_away_minutes: 5,
+            max_history_messages: 5000,
+            trusted_peers: Vec::new(),
+            blocked_peer_ids: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum TransferAcceptPolicy {
+    #[default]
+    AskAlways,
+    AutoAcceptTrusted,
+    AutoAcceptBelowLimit,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum FileConflictPolicy {
+    #[default]
+    Rename,
+    Overwrite,
+    Skip,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TransfersConfig {
+    pub download_dir: Option<PathBuf>,
+    pub accept_policy: TransferAcceptPolicy,
+    pub auto_accept_max_mb: u64,
+    pub bandwidth_limit_kbps: Option<u32>,
+    pub conflict_policy: FileConflictPolicy,
+    pub enable_shared_dropzone: bool,
+    pub enable_shared_clipboard: bool,
+    pub dropzone_max_mb: u64,
+}
+
+impl Default for TransfersConfig {
+    fn default() -> Self {
+        Self {
+            download_dir: None,
+            accept_policy: TransferAcceptPolicy::AskAlways,
+            auto_accept_max_mb: 25,
+            bandwidth_limit_kbps: None,
+            conflict_policy: FileConflictPolicy::Rename,
+            enable_shared_dropzone: true,
+            enable_shared_clipboard: true,
+            dropzone_max_mb: 100,
+        }
+    }
+}
+
 pub const MIN_WINDOW_WIDTH: u32 = 520;
 pub const MIN_WINDOW_HEIGHT: u32 = 440;
 pub const DEFAULT_WINDOW_WIDTH: u32 = 1180;
