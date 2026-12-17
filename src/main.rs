@@ -2128,6 +2128,7 @@ fn run() -> Result<()> {
     let rt_tray = rt.handle().clone();
     let status_tray = current_status.clone();
     let title_tray = window_title.clone();
+    let geom_init_tray_cb = initial_geom_applied.clone();
 
     let tray_ctrl = TrayController::new(
         &paths.profile_name,
@@ -2143,7 +2144,7 @@ fn run() -> Result<()> {
             let st_m = status_tray.clone();
             let title = title_tray.clone();
 
-            let geom_init_tray = initial_geom_applied.clone();
+            let geom_init_tray = geom_init_tray_cb.clone();
             let _ = slint::invoke_from_event_loop(move || match action {
                 TrayAction::ShowWindow => {
                     if let Some(ui) = ui_w.upgrade() {
@@ -2340,6 +2341,7 @@ fn run() -> Result<()> {
         let hist_dd = history.clone();
         let local_short_dd = identity.peer_id().short_hex();
         let title_dd = window_title.clone();
+        let geom_init_bridge = initial_geom_applied.clone();
 
         let _ = std::thread::Builder::new()
             .name("laneco-win-bridge".to_string())
@@ -2353,7 +2355,7 @@ fn run() -> Result<()> {
                             let tray = tray_hk.clone();
                             let title = title_dd.clone();
                             let cfg_hk = cfg_dd.clone();
-                            let geom_init_hk = initial_geom_applied.clone();
+                            let geom_init_hk = geom_init_bridge.clone();
                             let _ = slint::invoke_from_event_loop(move || {
                                 let Some(ui) = ui_w.upgrade() else {
                                     return;
@@ -7430,13 +7432,13 @@ fn run() -> Result<()> {
     let ui_weak_events = main_window.as_weak();
     let dir_events = peer_directory;
     let hist_events = history;
-    let cfg_events = shared_config;
+    let cfg_events = shared_config.clone();
     let status_events = current_status;
     let vis_events = is_window_visible;
     let unread_events = unread_count;
     let tray_events = tray_ctrl.clone();
-    let title_events = window_title;
-    let prof_dir_events = paths.profile_dir;
+    let title_events = window_title.clone();
+    let prof_dir_events = paths.profile_dir.clone();
     let p2p_events = p2p_handle.clone();
     let dz_paths_events = local_dropzone_paths.clone();
     let voice_events = voice_state.clone();

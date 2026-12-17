@@ -1796,12 +1796,6 @@ mod win32_impl {
     pub fn is_windows_reduced_motion() -> bool {
         false
     }
-    pub fn is_windows_transparency_enabled() -> bool {
-        false
-    }
-    pub fn is_windows_high_contrast() -> bool {
-        false
-    }
     pub fn set_windows_startup(_e: bool, _p: &str, _m: bool) -> Result<()> {
         Ok(())
     }
@@ -1895,10 +1889,10 @@ pub use win32_impl::{
     cancel_voice_recording, dpapi_protect, dpapi_unprotect, enable_drag_drop_by_title,
     enumerate_monitor_work_areas, flash_taskbar_by_title, get_window_placement_by_title,
     idle_seconds, is_firewall_rule_present, is_fullscreen_app_active, is_ptt_hotkey_pressed,
-    is_windows_dark_mode, is_windows_high_contrast, is_windows_reduced_motion,
-    is_windows_transparency_enabled, local_hour_24, open_external_url, open_local_file,
-    open_native_emoji_picker, register_windows_toast_identity, request_firewall_rule_uac,
-    restrict_profile_dir_acl, reveal_in_explorer, set_window_appearance_by_title,
-    set_windows_startup, shake_window_by_title, show_toast_notification,
-    start_system_event_listener, start_voice_recording, stop_and_save_voice_recording,
+    is_windows_dark_mode, is_windows_reduced_motion, local_hour_24, open_external_url,
+    open_local_file, open_native_emoji_picker, register_windows_toast_identity,
+    request_firewall_rule_uac, restrict_profile_dir_acl, reveal_in_explorer,
+    set_window_appearance_by_title, set_windows_startup, shake_window_by_title,
+    show_toast_notification, start_system_event_listener, start_voice_recording,
+    stop_and_save_voice_recording,
 };
