@@ -183,13 +183,9 @@ export struct SettingsData {
     show-avatars-in-chat: bool,
     message-density: int,
     bubble-radius: int,
-    glass-effect: bool,
-    acrylic-opacity: float,
-    notification-opacity: float,
-    window-opacity: float,
-    blur-intensity: float,
-    chat-bg-opacity: float,
-    backdrop-style: int,
+    window-material: int,
+    surface-tint: float,
+    floating-opacity: float,
     overlay-sidebars: bool,
     chat-bg-preset: int,
     chat-bg-custom: string,
@@ -233,12 +229,11 @@ export global TooltipBar {
 export global Theme {
     in-out property <int> accent-index: 0; // 0=Azul, 1=Esmeralda, 2=Violeta, 3=Ámbar, 4=Coral
     in-out property <bool> system-is-dark: false;
+    in-out property <int> window-material: 1; // 0=Sólido, 1=Mica, 2=Acrylic, 3=Mica Alt
+    in-out property <int> effective-material: 1; // Material realmente activo según DWM/accesibilidad
+    in-out property <float> surface-tint: 0.55; // 0.10..0.90 intensidad de tinte en superficies
+    in-out property <float> floating-opacity: 0.88; // 0.50..1.00 opacidad de capas flotantes
     in-out property <bool> glass-enabled: true;
-    in-out property <float> acrylic-opacity: 0.80;
-    in-out property <float> notification-opacity: 0.90;
-    in-out property <float> window-opacity: 1.0;
-    in-out property <float> blur-intensity: 0.70;
-    in-out property <float> chat-bg-opacity: 1.0;
     in-out property <bool> reduced-motion: false;
     in-out property <int> chat-bg-preset: 0; // 0=Auto, 1..4=Sólidos, 5..9=Degradados, 10=Personalizado
     in-out property <color> chat-bg-custom-color: #1E293B;
@@ -302,44 +297,53 @@ export global Theme {
     out property <color> own-bubble-bg: root.accent-ink.transparentize(root.is-dark ? 0.83 : 0.88);
     out property <color> own-bubble-border: root.accent-ink.transparentize(root.is-dark ? 0.54 : 0.62);
 
-    // Materiales Acrylic / Mica calibrados para desenfoque real estilo Windows 11
-    out property <bool> window-is-acrylic: root.window-opacity < 0.995;
-    out property <float> win-transp: Math.max(0.0, Math.min(0.74, 1.0 - root.window-opacity));
-    out property <color> window-bg: root.window-is-acrylic
-        ? root.bg-canvas.transparentize(root.win-transp)
+    // Materiales DWM de Windows 11 (Sólido / Mica / Acrylic / Mica Alt) + capas Fluent legibles
+    out property <bool> backdrop-active: root.effective-material > 0;
+    out property <bool> window-is-acrylic: root.backdrop-active;
+    out property <float> tint-clamped: Math.max(0.10, Math.min(0.90, root.surface-tint));
+    out property <float> float-op-clamped: Math.max(0.50, Math.min(1.00, root.floating-opacity));
+    out property <float> backdrop-tint-alpha: root.effective-material == 0 ? 1.0 :
+        root.effective-material == 2 ? Math.max(0.08, Math.min(0.72, 0.06 + root.tint-clamped * 0.68)) :
+        Math.max(0.04, Math.min(0.64, (root.tint-clamped - 0.05) * 0.66));
+    out property <color> window-bg: root.backdrop-active
+        ? root.bg-canvas.transparentize(1.0 - root.backdrop-tint-alpha)
         : root.bg-canvas;
-    out property <color> window-sidebar-bg: root.window-is-acrylic
-        ? root.bg-sidebar.transparentize(Math.min(0.78, root.win-transp + 0.08))
+    out property <color> window-sidebar-bg: root.backdrop-active
+        ? root.bg-sidebar.transparentize(Math.max(0.05, 1.0 - Math.min(0.78, root.backdrop-tint-alpha + 0.08)))
         : root.bg-sidebar;
-    out property <color> window-surface-low: root.window-is-acrylic
-        ? root.surface-low.transparentize(Math.min(0.74, root.win-transp + 0.06))
+    out property <color> window-surface-low: root.backdrop-active
+        ? root.surface-low.transparentize(Math.max(0.06, 1.0 - Math.min(0.92, 0.36 + root.tint-clamped * 0.56)))
         : root.surface-low;
-    out property <color> window-surface-med: root.glass-enabled && root.window-is-acrylic
-        ? root.glass-surface
-        : (root.window-is-acrylic ? root.bg-surface.transparentize(Math.min(0.68, root.win-transp)) : root.bg-surface);
-    out property <color> glass-base: root.glass-enabled
-        ? (root.is-dark ? #161821.transparentize(Math.max(0.04, Math.min(0.84, 1.0 - root.acrylic-opacity))) : #FFFFFF.transparentize(Math.max(0.04, Math.min(0.84, 1.0 - root.acrylic-opacity))))
-        : (root.is-dark ? #22242A : #FFFFFF);
-    out property <color> glass-surface: root.glass-enabled
-        ? (root.is-dark ? #1D202A.transparentize(Math.max(0.06, Math.min(0.86, 1.0 - root.acrylic-opacity * 0.92))) : #FFFFFF.transparentize(Math.max(0.06, Math.min(0.86, 1.0 - root.acrylic-opacity * 0.92))))
-        : (root.is-dark ? #2A2C34 : #FFFFFF);
-    out property <color> glass-notification-bg: root.glass-enabled
-        ? (root.is-dark ? #14161E.transparentize(Math.max(0.04, Math.min(0.84, 1.0 - root.notification-opacity))) : #FFFFFF.transparentize(Math.max(0.04, Math.min(0.84, 1.0 - root.notification-opacity))))
-        : (root.is-dark ? #1E2026 : #FFFFFF);
+    out property <color> window-surface-med: root.backdrop-active
+        ? root.bg-surface.transparentize(Math.max(0.04, 1.0 - Math.min(0.96, 0.54 + root.tint-clamped * 0.44)))
+        : root.bg-surface;
+    out property <color> chat-layer-bg: root.backdrop-active
+        ? root.bg-canvas.transparentize(Math.max(0.24, 1.0 - Math.min(0.68, 0.14 + root.tint-clamped * 0.46)))
+        : root.bg-canvas;
+    out property <float> chat-bg-transp: root.backdrop-active
+        ? Math.max(0.0, Math.min(0.40, (1.0 - root.tint-clamped) * 0.42))
+        : 0.0;
+    out property <color> glass-base: root.is-dark
+        ? #161821.transparentize(Math.max(0.0, Math.min(0.55, 1.0 - root.float-op-clamped)))
+        : #FFFFFF.transparentize(Math.max(0.0, Math.min(0.55, 1.0 - root.float-op-clamped)));
+    out property <color> glass-surface: root.is-dark
+        ? #1E212B.transparentize(Math.max(0.0, Math.min(0.50, (1.0 - root.float-op-clamped) * 0.85)))
+        : #FFFFFF.transparentize(Math.max(0.0, Math.min(0.50, (1.0 - root.float-op-clamped) * 0.80)));
+    out property <color> glass-notification-bg: root.is-dark
+        ? #141720.transparentize(Math.max(0.0, Math.min(0.52, (1.0 - root.float-op-clamped) * 0.90)))
+        : #FFFFFF.transparentize(Math.max(0.0, Math.min(0.52, (1.0 - root.float-op-clamped) * 0.85)));
     out property <color> glass-tooltip-bg: root.glass-notification-bg;
-    out property <color> glass-border: root.glass-enabled
-        ? (root.is-dark ? #FFFFFF.transparentize(0.78) : #000000.transparentize(0.84))
-        : (root.is-dark ? #3E414C : #D4D7DF);
+    out property <color> glass-border: root.is-dark ? #FFFFFF.transparentize(0.80) : #000000.transparentize(0.84);
     out property <color> glass-shadow: root.is-dark
         ? #000000.transparentize(0.42)
         : #000000.transparentize(0.84);
     out property <color> modal-scrim: root.is-dark ? #000000.transparentize(0.64) : #000000.transparentize(0.80);
-    out property <color> menu-scrim: root.is-dark ? #000000.transparentize(0.86) : #000000.transparentize(0.92);
+    out property <color> menu-scrim: root.is-dark ? #000000.transparentize(0.84) : #000000.transparentize(0.90);
+    out property <color> overlay-scrim: root.is-dark ? #000000.transparentize(0.66) : #000000.transparentize(0.82);
     out property <color> avatar-scrim: #000000.transparentize(0.45);
-    out property <float> blur-factor: root.glass-enabled ? Math.max(0.0, Math.min(1.0, root.blur-intensity)) : 0.0;
-    out property <length> blur-sm: 24px * root.blur-factor;
-    out property <length> blur-md: 34px * root.blur-factor;
-    out property <length> blur-lg: 46px * root.blur-factor;
+    out property <length> blur-sm: 18px;
+    out property <length> blur-md: 28px;
+    out property <length> blur-lg: 40px;
 
     // Estados de presencia y semánticos (Info / Éxito / Advertencia / Error)
     out property <color> status-online: #22C55E;
@@ -717,15 +721,18 @@ export component SteppedPercentSlider inherits Rectangle {
     in property <bool> enabled: true;
     callback value-changed(float);
 
-    height: 28px;
+    height: 30px;
     min-width: 120px;
-    background: transparent;
+    border-radius: Theme.radius-sm;
+    background: slider-focus.has-focus && root.enabled ? Theme.bg-hover : transparent;
+    border-width: slider-focus.has-focus && root.enabled ? 1px : 0px;
+    border-color: Theme.focus-ring;
     opacity: root.enabled ? 1.0 : 0.42;
 
     property <float> span: Math.max(1.0, root.maximum - root.minimum);
     property <float> clamped-val: Math.max(root.minimum, Math.min(root.maximum, root.value));
     property <float> ratio: (root.clamped-val - root.minimum) / root.span;
-    property <length> track-pad: 9px;
+    property <length> track-pad: 10px;
     property <length> usable-w: Math.max(1px, root.width - root.track-pad * 2);
 
     function commit-snapped(candidate: float) {
@@ -747,13 +754,28 @@ export component SteppedPercentSlider inherits Rectangle {
         }
     }
 
+    slider-focus := FocusScope {
+        enabled: root.enabled;
+        key-pressed(ev) => {
+            if (ev.text == Key.RightArrow || ev.text == Key.UpArrow) {
+                root.commit-snapped(Math.min(root.maximum, root.value + root.step));
+                return EventResult.accept;
+            }
+            if (ev.text == Key.LeftArrow || ev.text == Key.DownArrow) {
+                root.commit-snapped(Math.max(root.minimum, root.value - root.step));
+                return EventResult.accept;
+            }
+            return EventResult.reject;
+        }
+    }
+
     // Pista base
     Rectangle {
         x: root.track-pad;
         y: (parent.height - self.height) / 2;
         width: root.usable-w;
-        height: 6px;
-        border-radius: 3px;
+        height: 5px;
+        border-radius: 2.5px;
         background: Theme.surface-low;
         border-width: 1px;
         border-color: Theme.border-subtle;
@@ -764,10 +786,9 @@ export component SteppedPercentSlider inherits Rectangle {
         x: root.track-pad;
         y: (parent.height - self.height) / 2;
         width: Math.max(0px, root.usable-w * root.ratio);
-        height: 6px;
-        border-radius: 3px;
+        height: 5px;
+        border-radius: 2.5px;
         background: Theme.accent;
-        animate width { duration: Theme.dur-fast; easing: ease-out; }
     }
 
     // Marcas visuales cada 10% en la barra
@@ -776,10 +797,10 @@ export component SteppedPercentSlider inherits Rectangle {
         x: root.track-pad + root.usable-w * ((tick - root.minimum) / root.span) - self.width / 2;
         y: (parent.height - self.height) / 2;
         width: 2px;
-        height: (tick == 0 || tick == 50 || tick == 100) ? 12px : 8px;
+        height: (tick == root.minimum || tick == 50 || tick == root.maximum) ? 11px : 7px;
         border-radius: 1px;
         background: tick <= root.clamped-val ? Theme.accent-ink : Theme.border-strong;
-        opacity: tick <= root.clamped-val ? 0.9 : 0.7;
+        opacity: tick <= root.clamped-val ? 0.9 : 0.65;
     }
 
     // Indicador circular (Thumb)
@@ -795,7 +816,7 @@ export component SteppedPercentSlider inherits Rectangle {
         drop-shadow-color: Theme.glass-shadow;
         drop-shadow-blur: 6px;
         drop-shadow-offset-y: 1px;
-        animate x, width, height { duration: Theme.dur-fast; easing: ease-out; }
+        animate width, height { duration: Theme.dur-fast; easing: ease-out; }
 
         Rectangle {
             x: (parent.width - self.width) / 2;
@@ -812,6 +833,7 @@ export component SteppedPercentSlider inherits Rectangle {
         mouse-cursor: root.enabled ? pointer : default;
         pointer-event(event) => {
             if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left) {
+                slider-focus.focus();
                 root.apply-pointer-x();
             }
         }
@@ -836,5 +858,166 @@ export component SteppedPercentSlider inherits Rectangle {
         }
     }
 }
+
+// Tarjeta de ajuste estilo WinUI / Windows 11 SettingsCard
+export component SettingsCard inherits Rectangle {
+    in property <string> icon-name: "";
+    in property <string> title: "";
+    in property <string> description: "";
+
+    min-width: 0px;
+    border-radius: Theme.radius-md;
+    background: Theme.window-surface-med;
+    border-width: 1px;
+    border-color: Theme.border-subtle;
+    clip: true;
+
+    VerticalLayout {
+        padding: Theme.space-4;
+        spacing: Theme.space-3;
+        min-width: 0px;
+
+        if root.title != "": HorizontalLayout {
+            spacing: Theme.space-3;
+            min-width: 0px;
+
+            if root.icon-name != "": VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 32px;
+                    height: 32px;
+                    border-radius: Theme.radius-sm;
+                    background: Theme.info-bg;
+                    FluentIcon {
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        width: 16px;
+                        height: 16px;
+                        icon-name: root.icon-name;
+                        icon-color: Theme.accent-ink;
+                    }
+                }
+            }
+
+            VerticalLayout {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                alignment: center;
+                spacing: 2px;
+
+                Text {
+                    text: root.title;
+                    color: Theme.text-primary;
+                    font-size: Theme.type-card;
+                    font-weight: 600;
+                    wrap: word-wrap;
+                    min-width: 0px;
+                }
+                if root.description != "": Text {
+                    text: root.description;
+                    color: Theme.text-secondary;
+                    font-size: Theme.type-secondary;
+                    wrap: word-wrap;
+                    min-width: 0px;
+                }
+            }
+        }
+
+        if root.title != "": Rectangle {
+            height: 1px;
+            background: Theme.divider;
+        }
+
+        VerticalLayout {
+            min-width: 0px;
+            spacing: Theme.space-3;
+            @children
+        }
+    }
+}
+
+export component SettingsItemRow inherits Rectangle {
+    in property <string> icon-name: "";
+    in property <string> title: "";
+    in property <string> description: "";
+    in property <bool> interactive: false;
+    callback clicked();
+
+    min-height: 52px;
+    min-width: 0px;
+    border-radius: Theme.radius-md;
+    background: row-touch.pressed && root.interactive ? Theme.surface-pressed :
+        row-touch.has-hover ? Theme.bg-hover : Theme.window-surface-med;
+    border-width: 1px;
+    border-color: row-focus.has-focus ? Theme.focus-ring :
+        row-touch.has-hover ? Theme.border-strong : Theme.border-subtle;
+
+    animate background, border-color { duration: Theme.dur-fast; easing: ease-out; }
+
+    row-focus := FocusScope {
+        enabled: root.interactive;
+        key-pressed(ev) => {
+            if (ev.text == Key.Return || ev.text == " ") {
+                root.clicked();
+                return EventResult.accept;
+            }
+            return EventResult.reject;
+        }
+    }
+
+    row-touch := TouchArea {
+        enabled: root.interactive;
+        mouse-cursor: root.interactive ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+
+    HorizontalLayout {
+        padding-left: Theme.space-4;
+        padding-right: Theme.space-4;
+        padding-top: 10px;
+        padding-bottom: 10px;
+        spacing: Theme.space-3;
+        min-width: 0px;
+
+        if root.icon-name != "": VerticalLayout {
+            alignment: center;
+            FluentIcon {
+                width: 18px;
+                height: 18px;
+                icon-name: root.icon-name;
+                icon-color: Theme.text-secondary;
+            }
+        }
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            alignment: center;
+            spacing: 2px;
+
+            Text {
+                text: root.title;
+                color: Theme.text-primary;
+                font-size: Theme.type-body;
+                font-weight: 600;
+                wrap: word-wrap;
+                min-width: 0px;
+            }
+            if root.description != "": Text {
+                text: root.description;
+                color: Theme.text-secondary;
+                font-size: Theme.type-caption;
+                wrap: word-wrap;
+                min-width: 0px;
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            @children
+        }
+    }
+}
+
 
 

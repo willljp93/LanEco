@@ -167,7 +167,7 @@ export component ChatView inherits Rectangle {
     property <string> callable-peer-id: root.private-target-id != "" ? root.private-target-id : root.selected-peer-id;
 
     property <bool> compact-header: root.width < 560px;
-    property <float> chat-bg-transp: Math.max(0.0, Math.min(1.0, 1.0 - Theme.chat-bg-opacity));
+    property <float> chat-bg-transp: Theme.chat-bg-transp;
     property <brush> chat-canvas-bg:
         Theme.chat-bg-preset == 1 ? (Theme.is-dark ? #18191D : #ECEFF4).transparentize(root.chat-bg-transp) :
         Theme.chat-bg-preset == 2 ? (Theme.is-dark ? #0F1117 : #E2E8F0).transparentize(root.chat-bg-transp) :
@@ -223,6 +223,8 @@ export component ChatView inherits Rectangle {
                     spacing: root.compact-header ? Theme.space-1 : Theme.space-2;
 
                     VerticalLayout {
+                        width: Theme.ctrl-md;
+                        horizontal-stretch: 0;
                         alignment: center;
                         IconButton {
                             icon-name: "sidebar";

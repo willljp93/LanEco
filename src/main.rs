@@ -11,7 +11,7 @@ use cli::CliArgs;
 use core::commands::{IrcCommand, ParsedInput, parse_chat_input};
 use core::config::{
     AppConfig, AppLanguage, FileConflictPolicy, MessageLayout, ThemeMode, TransferAcceptPolicy,
-    TrustedPeerEntry,
+    TrustedPeerEntry, validate_window_geometry,
 };
 use core::crypto::{NodeIdentity, bytes_to_hex};
 use core::debug_log::{
@@ -33,17 +33,19 @@ use platform::audio::{
 };
 use platform::tray::{TrayAction, TrayController};
 use platform::windows::{
-    LiveMicCapture, WinSystemEvent, acquire_profile_mutex, attach_or_alloc_console,
-    cancel_voice_recording, copy_text_to_clipboard, enable_drag_drop_by_title,
-    flash_taskbar_by_title, idle_seconds, is_firewall_rule_present, is_fullscreen_app_active,
-    is_ptt_hotkey_pressed, is_windows_dark_mode, is_windows_reduced_motion, local_hour_24,
-    open_external_url, open_local_file, open_native_emoji_picker, read_clipboard_text,
-    register_windows_toast_identity, request_firewall_rule_uac, resolve_profile_paths,
-    reveal_in_explorer, save_clipboard_image_to_temp, set_window_appearance_by_title,
-    set_windows_startup, shake_window_by_title, show_toast_notification,
-    start_system_event_listener, start_voice_recording, stop_and_save_voice_recording,
+    LiveMicCapture, WinSystemEvent, acquire_profile_mutex, apply_window_geometry_by_title,
+    attach_or_alloc_console, cancel_voice_recording, copy_text_to_clipboard,
+    enable_drag_drop_by_title, enumerate_monitor_work_areas, flash_taskbar_by_title,
+    get_window_placement_by_title, idle_seconds, is_firewall_rule_present,
+    is_fullscreen_app_active, is_ptt_hotkey_pressed, is_windows_dark_mode,
+    is_windows_reduced_motion, local_hour_24, open_external_url, open_local_file,
+    open_native_emoji_picker, read_clipboard_text, register_windows_toast_identity,
+    request_firewall_rule_uac, resolve_profile_paths, reveal_in_explorer,
+    save_clipboard_image_to_temp, set_window_appearance_by_title, set_windows_startup,
+    shake_window_by_title, show_toast_notification, start_system_event_listener,
+    start_voice_recording, stop_and_save_voice_recording,
 };
-use slint::{CloseRequestResponse, ComponentHandle, Model, ModelRc, VecModel};
+use slint::{CloseRequestResponse, ComponentHandle, Model, ModelRc, PhysicalSize, VecModel};
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -1032,6 +1034,46 @@ fn resolve_is_dark(cfg: &AppConfig) -> bool {
     }
 }
 
+fn sync_window_geometry_to_config(window_title: &str, cfg_arc: &Arc<Mutex<AppConfig>>) -> bool {
+    let Some(snap) = get_window_placement_by_title(window_title) else {
+        return false;
+    };
+    let Ok(mut cfg) = cfg_arc.lock() else {
+        return false;
+    };
+    let mut changed = false;
+    if snap.is_normal_rect {
+        let w = snap.width.max(core::config::MIN_WINDOW_WIDTH);
+        let h = snap.height.max(core::config::MIN_WINDOW_HEIGHT);
+        if cfg.window.width != w
+            || cfg.window.height != h
+            || cfg.window.x != Some(snap.x)
+            || cfg.window.y != Some(snap.y)
+            || cfg.window.maximized
+        {
+            cfg.window.width = w;
+            cfg.window.height = h;
+            cfg.window.x = Some(snap.x);
+            cfg.window.y = Some(snap.y);
+            cfg.window.maximized = false;
+            changed = true;
+        }
+    } else if snap.maximized && !cfg.window.maximized {
+        cfg.window.maximized = true;
+        changed = true;
+    }
+    changed
+}
+
+fn flush_window_geometry(window_title: &str, cfg_arc: &Arc<Mutex<AppConfig>>, cfg_path: &Path) {
+    let _ = sync_window_geometry_to_config(window_title, cfg_arc);
+    if let Ok(cfg) = cfg_arc.lock()
+        && let Err(err) = cfg.save(cfg_path)
+    {
+        warn!(error = %err, "Error guardando geometría de ventana");
+    }
+}
+
 fn apply_saved_appearance(ui: &MainWindow, cfg: &AppConfig, window_title: &str) {
     let os_dark = is_windows_dark_mode();
     let is_dark = match cfg.appearance.theme {
@@ -1060,28 +1102,23 @@ fn apply_saved_appearance(ui: &MainWindow, cfg: &AppConfig, window_title: &str) 
         cfg.appearance.show_avatars_in_chat,
         i32::from(cfg.appearance.message_density),
         i32::from(cfg.appearance.bubble_radius),
-        cfg.appearance.glass_effect,
         i32::from(cfg.appearance.chat_bg_preset),
         parse_hex_color(&cfg.appearance.chat_bg_custom, is_dark),
     );
-    ui.invoke_set_acrylic_opacity(f32::from(cfg.appearance.acrylic_opacity) / 100.0);
-    ui.invoke_set_notification_opacity(f32::from(cfg.appearance.notification_opacity) / 100.0);
-    ui.invoke_set_window_opacity(f32::from(cfg.appearance.window_opacity) / 100.0);
-    ui.invoke_set_blur_intensity(f32::from(cfg.appearance.blur_intensity) / 100.0);
-    ui.invoke_set_chat_bg_opacity(f32::from(cfg.appearance.chat_bg_opacity) / 100.0);
     ui.invoke_set_overlay_sidebars(cfg.appearance.overlay_sidebars);
-    let blur_pct = if cfg.appearance.glass_effect {
-        cfg.appearance.blur_intensity
-    } else {
-        0
-    };
-    set_window_appearance_by_title(
+    let report = set_window_appearance_by_title(
         window_title,
-        cfg.appearance.window_opacity,
+        cfg.appearance.window_material,
         is_dark,
-        cfg.appearance.backdrop_style,
-        blur_pct,
+        false,
     );
+    ui.invoke_apply_material_settings(
+        i32::from(cfg.appearance.window_material),
+        i32::from(report.effective_material),
+        f32::from(cfg.appearance.surface_tint) / 100.0,
+        f32::from(cfg.appearance.floating_opacity) / 100.0,
+    );
+    ui.invoke_set_backdrop_status(i32::from(report.effective_material), report.message.into());
 }
 
 fn to_settings_data(
@@ -1189,13 +1226,9 @@ fn to_settings_data(
         show_avatars_in_chat: cfg.appearance.show_avatars_in_chat,
         message_density: i32::from(cfg.appearance.message_density),
         bubble_radius: i32::from(cfg.appearance.bubble_radius),
-        glass_effect: cfg.appearance.glass_effect,
-        acrylic_opacity: f32::from(cfg.appearance.acrylic_opacity),
-        notification_opacity: f32::from(cfg.appearance.notification_opacity),
-        window_opacity: f32::from(cfg.appearance.window_opacity),
-        blur_intensity: f32::from(cfg.appearance.blur_intensity),
-        chat_bg_opacity: f32::from(cfg.appearance.chat_bg_opacity),
-        backdrop_style: i32::from(cfg.appearance.backdrop_style),
+        window_material: i32::from(cfg.appearance.window_material),
+        surface_tint: f32::from(cfg.appearance.surface_tint),
+        floating_opacity: f32::from(cfg.appearance.floating_opacity),
         overlay_sidebars: cfg.appearance.overlay_sidebars,
         chat_bg_preset: i32::from(cfg.appearance.chat_bg_preset),
         chat_bg_custom: cfg.appearance.chat_bg_custom.clone().into(),
@@ -1800,6 +1833,11 @@ fn run() -> Result<()> {
     )?;
 
     let main_window = MainWindow::new().context("No se pudo crear la ventana principal Slint")?;
+    let restored_geom = validate_window_geometry(&config.window, &enumerate_monitor_work_areas());
+    main_window
+        .window()
+        .set_size(PhysicalSize::new(restored_geom.width, restored_geom.height));
+    let initial_geom_applied = Arc::new(AtomicBool::new(false));
     let profile_suffix = if paths.profile_name == "default" {
         String::new()
     } else {
@@ -1889,16 +1927,15 @@ fn run() -> Result<()> {
         config.appearance.show_avatars_in_chat,
         i32::from(config.appearance.message_density),
         i32::from(config.appearance.bubble_radius),
-        config.appearance.glass_effect,
         i32::from(config.appearance.chat_bg_preset),
         parse_hex_color(&config.appearance.chat_bg_custom, init_bg_dark),
     );
-    main_window.invoke_set_acrylic_opacity(f32::from(config.appearance.acrylic_opacity) / 100.0);
-    main_window
-        .invoke_set_notification_opacity(f32::from(config.appearance.notification_opacity) / 100.0);
-    main_window.invoke_set_window_opacity(f32::from(config.appearance.window_opacity) / 100.0);
-    main_window.invoke_set_blur_intensity(f32::from(config.appearance.blur_intensity) / 100.0);
-    main_window.invoke_set_chat_bg_opacity(f32::from(config.appearance.chat_bg_opacity) / 100.0);
+    main_window.invoke_apply_material_settings(
+        i32::from(config.appearance.window_material),
+        i32::from(config.appearance.window_material),
+        f32::from(config.appearance.surface_tint) / 100.0,
+        f32::from(config.appearance.floating_opacity) / 100.0,
+    );
     main_window.invoke_set_overlay_sidebars(config.appearance.overlay_sidebars);
     main_window.set_ptt_hotkey_label(config.general.ptt_hotkey.clone().into());
     main_window.set_settings(to_settings_data(
@@ -2106,24 +2143,35 @@ fn run() -> Result<()> {
             let st_m = status_tray.clone();
             let title = title_tray.clone();
 
+            let geom_init_tray = initial_geom_applied.clone();
             let _ = slint::invoke_from_event_loop(move || match action {
                 TrayAction::ShowWindow => {
                     if let Some(ui) = ui_w.upgrade() {
                         let _ = ui.show();
                         ui.window().set_minimized(false);
                         enable_drag_drop_by_title(&title);
-                        if let Ok(g) = cfg_m.lock() {
-                            let blur_pct = if g.appearance.glass_effect {
-                                g.appearance.blur_intensity
-                            } else {
-                                0
-                            };
-                            set_window_appearance_by_title(
+                        if !geom_init_tray.swap(true, Ordering::SeqCst) {
+                            let gx = restored_geom.x.unwrap_or(100);
+                            let gy = restored_geom.y.unwrap_or(100);
+                            apply_window_geometry_by_title(
                                 &title,
-                                g.appearance.window_opacity,
+                                gx,
+                                gy,
+                                restored_geom.width,
+                                restored_geom.height,
+                                restored_geom.maximized,
+                            );
+                        }
+                        if let Ok(g) = cfg_m.lock() {
+                            let rep = set_window_appearance_by_title(
+                                &title,
+                                g.appearance.window_material,
                                 resolve_is_dark(&g),
-                                g.appearance.backdrop_style,
-                                blur_pct,
+                                true,
+                            );
+                            ui.invoke_set_backdrop_status(
+                                i32::from(rep.effective_material),
+                                rep.message.into(),
                             );
                         }
                         vis.store(true, Ordering::SeqCst);
@@ -2178,9 +2226,12 @@ fn run() -> Result<()> {
 
     {
         let cfg_close = shared_config.clone();
+        let cfg_path_close = paths.config_path.clone();
+        let title_close = window_title.clone();
         let ui_weak_close = main_window.as_weak();
         let vis_close = is_window_visible.clone();
         main_window.window().on_close_requested(move || {
+            flush_window_geometry(&title_close, &cfg_close, &cfg_path_close);
             let close_to_tray = cfg_close
                 .lock()
                 .map(|c| c.general.close_to_tray)
@@ -2201,26 +2252,81 @@ fn run() -> Result<()> {
     start_system_event_listener(config.general.global_hotkey.clone(), win_tx);
 
     if !(args.minimized || config.general.start_minimized) {
+        let title_geom = window_title.clone();
+        let geom_init_timer = initial_geom_applied.clone();
+        slint::Timer::single_shot(Duration::from_millis(60), move || {
+            if !geom_init_timer.swap(true, Ordering::SeqCst) {
+                let gx = restored_geom.x.unwrap_or(100);
+                let gy = restored_geom.y.unwrap_or(100);
+                apply_window_geometry_by_title(
+                    &title_geom,
+                    gx,
+                    gy,
+                    restored_geom.width,
+                    restored_geom.height,
+                    restored_geom.maximized,
+                );
+            }
+        });
+
         let title_dd = window_title.clone();
-        let init_win_op = config.appearance.window_opacity;
-        let init_backdrop = config.appearance.backdrop_style;
-        let init_blur = if config.appearance.glass_effect {
-            config.appearance.blur_intensity
-        } else {
-            0
-        };
+        let init_mat = config.appearance.window_material;
         let init_dark_dwm = init_bg_dark;
-        slint::Timer::single_shot(Duration::from_millis(350), move || {
+        let init_tint = f32::from(config.appearance.surface_tint) / 100.0;
+        let init_float = f32::from(config.appearance.floating_opacity) / 100.0;
+        let ui_weak_dwm = main_window.as_weak();
+        slint::Timer::single_shot(Duration::from_millis(320), move || {
             enable_drag_drop_by_title(&title_dd);
-            set_window_appearance_by_title(
-                &title_dd,
-                init_win_op,
-                init_dark_dwm,
-                init_backdrop,
-                init_blur,
-            );
+            let rep = set_window_appearance_by_title(&title_dd, init_mat, init_dark_dwm, true);
+            if let Some(ui) = ui_weak_dwm.upgrade() {
+                ui.invoke_apply_material_settings(
+                    i32::from(init_mat),
+                    i32::from(rep.effective_material),
+                    init_tint,
+                    init_float,
+                );
+                ui.invoke_set_backdrop_status(
+                    i32::from(rep.effective_material),
+                    rep.message.into(),
+                );
+            }
         });
     }
+
+    let _geom_poll_timer = {
+        let timer = slint::Timer::default();
+        let title_poll = window_title.clone();
+        let cfg_poll = shared_config.clone();
+        let cfg_path_poll = paths.config_path.clone();
+        let vis_poll = is_window_visible.clone();
+        let geom_ready = initial_geom_applied.clone();
+        let last_dirty: Arc<Mutex<Option<Instant>>> = Arc::new(Mutex::new(None));
+        timer.start(
+            slint::TimerMode::Repeated,
+            Duration::from_millis(750),
+            move || {
+                if !geom_ready.load(Ordering::SeqCst) || !vis_poll.load(Ordering::SeqCst) {
+                    return;
+                }
+                let changed = sync_window_geometry_to_config(&title_poll, &cfg_poll);
+                if let Ok(mut dirty_guard) = last_dirty.lock() {
+                    if changed {
+                        *dirty_guard = Some(Instant::now());
+                    } else if let Some(ts) = *dirty_guard
+                        && ts.elapsed() >= Duration::from_millis(900)
+                    {
+                        if let Ok(cfg) = cfg_poll.lock()
+                            && let Err(err) = cfg.save(&cfg_path_poll)
+                        {
+                            warn!(error = %err, "Error guardando geometría de ventana");
+                        }
+                        *dirty_guard = None;
+                    }
+                }
+            },
+        );
+        timer
+    };
 
     {
         let ui_weak_hk = main_window.as_weak();
@@ -2247,6 +2353,7 @@ fn run() -> Result<()> {
                             let tray = tray_hk.clone();
                             let title = title_dd.clone();
                             let cfg_hk = cfg_dd.clone();
+                            let geom_init_hk = initial_geom_applied.clone();
                             let _ = slint::invoke_from_event_loop(move || {
                                 let Some(ui) = ui_w.upgrade() else {
                                     return;
@@ -2259,18 +2366,28 @@ fn run() -> Result<()> {
                                     let _ = ui.show();
                                     ui.window().set_minimized(false);
                                     enable_drag_drop_by_title(&title);
-                                    if let Ok(g) = cfg_hk.lock() {
-                                        let blur_pct = if g.appearance.glass_effect {
-                                            g.appearance.blur_intensity
-                                        } else {
-                                            0
-                                        };
-                                        set_window_appearance_by_title(
+                                    if !geom_init_hk.swap(true, Ordering::SeqCst) {
+                                        let gx = restored_geom.x.unwrap_or(100);
+                                        let gy = restored_geom.y.unwrap_or(100);
+                                        apply_window_geometry_by_title(
                                             &title,
-                                            g.appearance.window_opacity,
+                                            gx,
+                                            gy,
+                                            restored_geom.width,
+                                            restored_geom.height,
+                                            restored_geom.maximized,
+                                        );
+                                    }
+                                    if let Ok(g) = cfg_hk.lock() {
+                                        let rep = set_window_appearance_by_title(
+                                            &title,
+                                            g.appearance.window_material,
                                             resolve_is_dark(&g),
-                                            g.appearance.backdrop_style,
-                                            blur_pct,
+                                            true,
+                                        );
+                                        ui.invoke_set_backdrop_status(
+                                            i32::from(rep.effective_material),
+                                            rep.message.into(),
                                         );
                                     }
                                     vis.store(true, Ordering::SeqCst);
@@ -2336,22 +2453,16 @@ fn run() -> Result<()> {
                 sub_ticks = sub_ticks.wrapping_add(1);
                 let cur_os_dark = is_windows_dark_mode();
                 let cur_reduced_motion = is_windows_reduced_motion();
-                let (theme_mode, win_op, backdrop_style, blur_pct, cur_auto_dnd) = cfg_away
+                let (theme_mode, win_material, cur_auto_dnd) = cfg_away
                     .lock()
                     .map(|c| {
                         (
                             c.appearance.theme,
-                            c.appearance.window_opacity,
-                            c.appearance.backdrop_style,
-                            if c.appearance.glass_effect {
-                                c.appearance.blur_intensity
-                            } else {
-                                0
-                            },
+                            c.appearance.window_material,
                             compute_auto_dnd(&c, &title_away),
                         )
                     })
-                    .unwrap_or((ThemeMode::System, 100, 0, 70, false));
+                    .unwrap_or((ThemeMode::System, 1, false));
                 if cur_auto_dnd != last_auto_dnd {
                     last_auto_dnd = cur_auto_dnd;
                     dnd_auto_loop.store(cur_auto_dnd, Ordering::SeqCst);
@@ -2371,12 +2482,15 @@ fn run() -> Result<()> {
                             if let Some(ui) = ui_w.upgrade() {
                                 ui.invoke_set_os_dark_mode(cur_os_dark);
                                 ui.invoke_apply_theme_mode(0);
-                                set_window_appearance_by_title(
+                                let rep = set_window_appearance_by_title(
                                     &t_theme,
-                                    win_op,
+                                    win_material,
                                     cur_os_dark,
-                                    backdrop_style,
-                                    blur_pct,
+                                    false,
+                                );
+                                ui.invoke_set_backdrop_status(
+                                    i32::from(rep.effective_material),
+                                    rep.message.into(),
                                 );
                             }
                         });
@@ -4618,14 +4732,10 @@ fn run() -> Result<()> {
                 cfg.appearance.show_avatars_in_chat = s.show_avatars_in_chat;
                 cfg.appearance.message_density = s.message_density.clamp(0, 2) as u8;
                 cfg.appearance.bubble_radius = s.bubble_radius.clamp(0, 2) as u8;
-                cfg.appearance.glass_effect = s.glass_effect;
-                cfg.appearance.acrylic_opacity = s.acrylic_opacity.clamp(20.0, 100.0).round() as u8;
-                cfg.appearance.notification_opacity =
-                    s.notification_opacity.clamp(20.0, 100.0).round() as u8;
-                cfg.appearance.window_opacity = s.window_opacity.clamp(30.0, 100.0).round() as u8;
-                cfg.appearance.blur_intensity = s.blur_intensity.clamp(0.0, 100.0).round() as u8;
-                cfg.appearance.chat_bg_opacity = s.chat_bg_opacity.clamp(0.0, 100.0).round() as u8;
-                cfg.appearance.backdrop_style = s.backdrop_style.clamp(0, 2) as u8;
+                cfg.appearance.window_material = s.window_material.clamp(0, 3) as u8;
+                cfg.appearance.surface_tint = s.surface_tint.clamp(10.0, 90.0).round() as u8;
+                cfg.appearance.floating_opacity =
+                    s.floating_opacity.clamp(50.0, 100.0).round() as u8;
                 cfg.appearance.overlay_sidebars = s.overlay_sidebars;
                 cfg.appearance.chat_bg_preset = s.chat_bg_preset.clamp(0, 10) as u8;
                 let bg_hex_clean = s.chat_bg_custom.trim().trim_start_matches('#');
@@ -4746,27 +4856,28 @@ fn run() -> Result<()> {
     {
         let title_op = window_title.clone();
         let ui_weak_op = main_window.as_weak();
-        main_window.on_preview_window_appearance(move |pct, style, blur_pct| {
-            let clamped = pct.clamp(30.0, 100.0).round() as u8;
-            let clamped_style = style.clamp(0, 2) as u8;
-            let clamped_blur = blur_pct.clamp(0.0, 100.0).round() as u8;
-            let is_dark = if let Some(ui) = ui_weak_op.upgrade() {
-                ui.invoke_set_window_opacity(f32::from(clamped) / 100.0);
-                match ui.get_settings().theme_index {
-                    1 => false,
-                    2 => true,
-                    _ => is_windows_dark_mode(),
-                }
-            } else {
-                is_windows_dark_mode()
+        main_window.on_preview_window_appearance(move |mat, surface_tint, floating_op, theme_idx| {
+            let clamped_mat = mat.clamp(0, 3) as u8;
+            let clamped_tint = surface_tint.clamp(10.0, 90.0).round() as u8;
+            let clamped_float = floating_op.clamp(50.0, 100.0).round() as u8;
+            let is_dark = match theme_idx {
+                1 => false,
+                2 => true,
+                _ => is_windows_dark_mode(),
             };
-            set_window_appearance_by_title(
-                &title_op,
-                clamped,
-                is_dark,
-                clamped_style,
-                clamped_blur,
-            );
+            let report = set_window_appearance_by_title(&title_op, clamped_mat, is_dark, false);
+            if let Some(ui) = ui_weak_op.upgrade() {
+                ui.invoke_apply_material_settings(
+                    i32::from(clamped_mat),
+                    i32::from(report.effective_material),
+                    f32::from(clamped_tint) / 100.0,
+                    f32::from(clamped_float) / 100.0,
+                );
+                ui.invoke_set_backdrop_status(
+                    i32::from(report.effective_material),
+                    report.message.into(),
+                );
+            }
         });
     }
 
@@ -4794,7 +4905,7 @@ fn run() -> Result<()> {
         let ts_test = toast_seq.clone();
         main_window.on_preview_test_toast(move || {
             if let Some(ui) = ui_weak_toast.upgrade() {
-                show_ui_toast(&ui, &ts_test, "Vista previa de notificación Acrylic");
+                show_ui_toast(&ui, &ts_test, "Vista previa de capa flotante");
             }
         });
     }
@@ -9055,6 +9166,7 @@ fn run() -> Result<()> {
         return Err(err.into());
     }
 
+    flush_window_geometry(&window_title, &shared_config, &paths.config_path);
     ringtone_player.stop();
     let _ = rt.block_on(p2p_handle.send_command(NetCommand::Shutdown));
     tray_ctrl.shutdown();

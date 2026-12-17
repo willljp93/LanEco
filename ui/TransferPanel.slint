@@ -41,6 +41,7 @@ export component TransferPanel inherits Rectangle {
     in property <length> panel-width: 296px;
     in property <bool> overlay-mode: false;
 
+    width: root.panel-width;
     clip: true;
     background: root.overlay-mode ? Theme.glass-base : Theme.window-sidebar-bg;
     backdrop-blur: root.overlay-mode ? Theme.blur-lg : (Theme.window-is-acrylic ? Theme.blur-md : 0px);
@@ -48,21 +49,7 @@ export component TransferPanel inherits Rectangle {
     drop-shadow-blur: root.overlay-mode ? 24px : 0px;
     drop-shadow-offset-x: root.overlay-mode ? -4px : 0px;
 
-    states [
-        open when root.is-open : {
-            width: root.panel-width;
-            opacity: 1.0;
-        }
-        closed when !root.is-open : {
-            width: 0px;
-            opacity: 0.0;
-        }
-    ]
-
-    animate width, opacity {
-        duration: Theme.dur-panel;
-        easing: ease-out;
-    }
+    TouchArea {}
 
     // Separador izquierdo hairline (o borde glass en overlay)
     if root.is-open: Rectangle {
@@ -73,7 +60,7 @@ export component TransferPanel inherits Rectangle {
         background: root.overlay-mode ? Theme.glass-border : Theme.divider;
     }
 
-    if root.width > 40px: VerticalLayout {
+    if root.is-open: VerticalLayout {
         width: root.panel-width;
         height: 100%;
         padding: Theme.space-3;

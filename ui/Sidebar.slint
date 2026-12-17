@@ -46,6 +46,16 @@ export component Sidebar inherits Rectangle {
     drop-shadow-blur: root.overlay-mode ? 24px : 0px;
     drop-shadow-offset-x: root.overlay-mode ? 4px : 0px;
 
+    TouchArea {}
+
+    if root.overlay-mode: Rectangle {
+        x: parent.width - 1px;
+        y: 0px;
+        width: 1px;
+        height: parent.height;
+        background: Theme.glass-border;
+    }
+
     quick-status-blur := FocusScope {
         width: 0px;
         height: 0px;

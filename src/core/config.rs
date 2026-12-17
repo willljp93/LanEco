@@ -13,253 +13,189 @@ pub struct AppConfig {
     pub privacy: PrivacyConfig,
     pub transfers: TransfersConfig,
     pub appearance: AppearanceConfig,
+    pub window: WindowConfig,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+pub const MIN_WINDOW_WIDTH: u32 = 520;
+pub const MIN_WINDOW_HEIGHT: u32 = 440;
+pub const DEFAULT_WINDOW_WIDTH: u32 = 1180;
+pub const DEFAULT_WINDOW_HEIGHT: u32 = 760;
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
-pub struct GeneralConfig {
-    pub nickname: String,
-    pub status: PresenceStatus,
-    pub status_message: String,
-    pub avatar_path: Option<PathBuf>,
-    pub launch_on_windows_startup: bool,
-    pub start_minimized: bool,
-    pub close_to_tray: bool,
-    pub language: AppLanguage,
-    pub check_firewall_on_startup: bool,
-    pub global_hotkey: String,
-    pub ptt_hotkey: String,
-    pub dnd_schedule_enabled: bool,
-    pub dnd_start_hour: u8,
-    pub dnd_end_hour: u8,
-    pub dnd_auto_fullscreen: bool,
-    pub dnd_allow_trusted_urgent: bool,
+pub struct WindowConfig {
+    pub width: u32,
+    pub height: u32,
+    pub x: Option<i32>,
+    pub y: Option<i32>,
+    pub maximized: bool,
 }
 
-impl Default for GeneralConfig {
+impl Default for WindowConfig {
     fn default() -> Self {
         Self {
-            nickname: crate::platform::windows::default_windows_nickname(),
-            status: PresenceStatus::Available,
-            status_message: String::new(),
-            avatar_path: None,
-            launch_on_windows_startup: false,
-            start_minimized: false,
-            close_to_tray: true,
-            language: AppLanguage::Es,
-            check_firewall_on_startup: true,
-            global_hotkey: "Ctrl+Alt+V".to_string(),
-            ptt_hotkey: "Ctrl+Space".to_string(),
-            dnd_schedule_enabled: false,
-            dnd_start_hour: 22,
-            dnd_end_hour: 8,
-            dnd_auto_fullscreen: true,
-            dnd_allow_trusted_urgent: true,
+            width: DEFAULT_WINDOW_WIDTH,
+            height: DEFAULT_WINDOW_HEIGHT,
+            x: None,
+            y: None,
+            maximized: false,
         }
     }
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
-#[serde(rename_all = "lowercase")]
-pub enum AppLanguage {
-    #[default]
-    Es,
-    En,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MonitorRect {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
-pub struct NetworkConfig {
-    pub quic_port: u16,
-    pub enable_mdns: bool,
-    pub enable_multicast: bool,
-    pub multicast_group: String,
-    pub discovery_port: u16,
-    pub enable_broadcast_fallback: bool,
-    pub preferred_interface: Option<String>,
-    pub static_peers: Vec<String>,
-    pub heartbeat_interval_secs: u64,
-    pub peer_timeout_secs: u64,
-}
+impl MonitorRect {
+    pub fn width(self) -> i32 {
+        (self.right - self.left).max(0)
+    }
 
-impl Default for NetworkConfig {
-    fn default() -> Self {
-        Self {
-            quic_port: 45555,
-            enable_mdns: true,
-            enable_multicast: true,
-            multicast_group: "239.255.77.88".to_string(),
-            discovery_port: 45554,
-            enable_broadcast_fallback: true,
-            preferred_interface: None,
-            static_peers: Vec::new(),
-            heartbeat_interval_secs: 5,
-            peer_timeout_secs: 18,
-        }
+    pub fn height(self) -> i32 {
+        (self.bottom - self.top).max(0)
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
-pub struct NotificationsConfig {
-    pub enable_toast: bool,
-    pub respect_windows_dnd: bool,
-    pub allow_mass_message_popups: bool,
-    pub mute_all: bool,
-    pub nudge_cooldown_secs: u64,
-    pub toast_app_name: String,
-    pub toast_show_preview: bool,
-    pub toast_show_channel: bool,
-    pub sounds: SoundEventsConfig,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RestoredWindowGeometry {
+    pub width: u32,
+    pub height: u32,
+    pub x: Option<i32>,
+    pub y: Option<i32>,
+    pub maximized: bool,
 }
 
-impl Default for NotificationsConfig {
-    fn default() -> Self {
-        Self {
-            enable_toast: true,
-            respect_windows_dnd: true,
-            allow_mass_message_popups: true,
-            mute_all: false,
-            nudge_cooldown_secs: 15,
-            toast_app_name: "LanEco".to_string(),
-            toast_show_preview: true,
-            toast_show_channel: true,
-            sounds: SoundEventsConfig::default(),
+/// Valida la geometría guardada contra las áreas de trabajo visibles de los monitores.
+/// Si la posición previa queda fuera de pantalla o en un monitor desconectado, centra con
+/// el tamaño por defecto.
+pub fn validate_window_geometry(
+    saved: &WindowConfig,
+    monitors: &[MonitorRect],
+) -> RestoredWindowGeometry {
+    let base_w = if saved.width == 0 {
+        DEFAULT_WINDOW_WIDTH
+    } else {
+        saved.width.max(MIN_WINDOW_WIDTH)
+    };
+    let base_h = if saved.height == 0 {
+        DEFAULT_WINDOW_HEIGHT
+    } else {
+        saved.height.max(MIN_WINDOW_HEIGHT)
+    };
+
+    let Some(primary) = monitors.first().copied() else {
+        return RestoredWindowGeometry {
+            width: base_w,
+            height: base_h,
+            x: None,
+            y: None,
+            maximized: saved.maximized,
+        };
+    };
+
+    if let (Some(sx), Some(sy)) = (saved.x, saved.y) {
+        let sw = i32::try_from(base_w).unwrap_or(DEFAULT_WINDOW_WIDTH as i32);
+        let sh = i32::try_from(base_h).unwrap_or(DEFAULT_WINDOW_HEIGHT as i32);
+        let matched = monitors.iter().copied().find(|m| {
+            let inter_w = (sx + sw).min(m.right) - sx.max(m.left);
+            let inter_h = (sy + sh).min(m.bottom) - sy.max(m.top);
+            inter_w >= 120 && inter_h >= 80 && sy >= m.top - 16 && sy <= m.bottom - 48
+        });
+
+        if let Some(mon) = matched {
+            let mon_w = u32::try_from(mon.width().max(1)).unwrap_or(DEFAULT_WINDOW_WIDTH);
+            let mon_h = u32::try_from(mon.height().max(1)).unwrap_or(DEFAULT_WINDOW_HEIGHT);
+            let w = base_w.min(mon_w).max(MIN_WINDOW_WIDTH.min(mon_w));
+            let h = base_h.min(mon_h).max(MIN_WINDOW_HEIGHT.min(mon_h));
+            let max_x = (mon.right - i32::try_from(w).unwrap_or(0)).max(mon.left);
+            let max_y = (mon.bottom - i32::try_from(h).unwrap_or(0)).max(mon.top);
+            return RestoredWindowGeometry {
+                width: w,
+                height: h,
+                x: Some(sx.clamp(mon.left, max_x)),
+                y: Some(sy.clamp(mon.top, max_y)),
+                maximized: saved.maximized,
+            };
         }
+
+        // Posición previa fuera de los monitores visibles: centrar con tamaño por defecto.
+        let mon_w = u32::try_from(primary.width().max(1)).unwrap_or(DEFAULT_WINDOW_WIDTH);
+        let mon_h = u32::try_from(primary.height().max(1)).unwrap_or(DEFAULT_WINDOW_HEIGHT);
+        let w = DEFAULT_WINDOW_WIDTH
+            .min(mon_w)
+            .max(MIN_WINDOW_WIDTH.min(mon_w));
+        let h = DEFAULT_WINDOW_HEIGHT
+            .min(mon_h)
+            .max(MIN_WINDOW_HEIGHT.min(mon_h));
+        let cx = primary.left + (primary.width() - i32::try_from(w).unwrap_or(0)) / 2;
+        let cy = primary.top + (primary.height() - i32::try_from(h).unwrap_or(0)) / 2;
+        return RestoredWindowGeometry {
+            width: w,
+            height: h,
+            x: Some(cx.max(primary.left)),
+            y: Some(cy.max(primary.top)),
+            maximized: saved.maximized,
+        };
+    }
+
+    let mon_w = u32::try_from(primary.width().max(1)).unwrap_or(DEFAULT_WINDOW_WIDTH);
+    let mon_h = u32::try_from(primary.height().max(1)).unwrap_or(DEFAULT_WINDOW_HEIGHT);
+    let w = base_w.min(mon_w).max(MIN_WINDOW_WIDTH.min(mon_w));
+    let h = base_h.min(mon_h).max(MIN_WINDOW_HEIGHT.min(mon_h));
+    let cx = primary.left + (primary.width() - i32::try_from(w).unwrap_or(0)) / 2;
+    let cy = primary.top + (primary.height() - i32::try_from(h).unwrap_or(0)) / 2;
+    RestoredWindowGeometry {
+        width: w,
+        height: h,
+        x: Some(cx.max(primary.left)),
+        y: Some(cy.max(primary.top)),
+        maximized: saved.maximized,
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
-pub struct SoundEventsConfig {
-    pub public_message: SoundRule,
-    pub private_message: SoundRule,
-    pub file_transfer: SoundRule,
-    pub peer_presence: SoundRule,
-    pub nudge: SoundRule,
-    pub mass_message: SoundRule,
-    pub incoming_call: SoundRule,
-    pub ui_interactions: SoundRule,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SidebarBreakpoints {
+    pub left_overlay: bool,
+    pub right_overlay: bool,
 }
 
-impl Default for SoundEventsConfig {
-    fn default() -> Self {
-        Self {
-            public_message: SoundRule::enabled_default(),
-            private_message: SoundRule::enabled_default(),
-            file_transfer: SoundRule::enabled_default(),
-            peer_presence: SoundRule {
-                enabled: false,
-                custom_wav_path: None,
-            },
-            nudge: SoundRule::enabled_default(),
-            mass_message: SoundRule::enabled_default(),
-            incoming_call: SoundRule::enabled_default(),
-            ui_interactions: SoundRule::enabled_default(),
-        }
+/// Calcula los modos acoplado/superpuesto con histéresis para evitar oscilaciones en los bordes:
+/// - Izquierda: entra en overlay por debajo de 780 px, vuelve a acoplarse desde 840 px.
+/// - Derecha: entra en overlay por debajo de 1020 px, vuelve a acoplarse desde 1080 px.
+pub fn compute_responsive_sidebars(
+    width_px: f32,
+    prev_left_overlay: bool,
+    prev_right_overlay: bool,
+    always_overlay: bool,
+) -> SidebarBreakpoints {
+    if always_overlay {
+        return SidebarBreakpoints {
+            left_overlay: true,
+            right_overlay: true,
+        };
+    }
+    let left_overlay = if prev_left_overlay {
+        width_px < 840.0
+    } else {
+        width_px < 780.0
+    };
+    let right_overlay = if prev_right_overlay {
+        width_px < 1080.0
+    } else {
+        width_px < 1020.0
+    };
+    SidebarBreakpoints {
+        left_overlay,
+        right_overlay,
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-#[serde(default)]
-pub struct SoundRule {
-    pub enabled: bool,
-    pub custom_wav_path: Option<PathBuf>,
-}
-
-impl SoundRule {
-    fn enabled_default() -> Self {
-        Self {
-            enabled: true,
-            custom_wav_path: None,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
-pub struct PrivacyConfig {
-    pub save_history: bool,
-    pub max_history_messages: usize,
-    pub ephemeral_mode: bool,
-    pub send_typing_indicator: bool,
-    pub auto_away_minutes: u32,
-    pub show_deleted_placeholder: bool,
-    pub trusted_peers: Vec<TrustedPeerEntry>,
-    pub blocked_peer_ids: Vec<String>,
-}
-
-impl Default for PrivacyConfig {
-    fn default() -> Self {
-        Self {
-            save_history: true,
-            max_history_messages: 5_000,
-            ephemeral_mode: false,
-            send_typing_indicator: true,
-            auto_away_minutes: 10,
-            show_deleted_placeholder: true,
-            trusted_peers: Vec::new(),
-            blocked_peer_ids: Vec::new(),
-        }
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct TrustedPeerEntry {
-    pub peer_id: String,
-    pub public_key_hex: String,
-    pub alias: Option<String>,
-    pub verified_at_unix: u64,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
-pub struct TransfersConfig {
-    pub download_dir: Option<PathBuf>,
-    pub accept_policy: TransferAcceptPolicy,
-    pub auto_accept_max_mb: u64,
-    pub bandwidth_limit_kbps: Option<u32>,
-    pub conflict_policy: FileConflictPolicy,
-    pub enable_shared_dropzone: bool,
-    pub enable_shared_clipboard: bool,
-    pub dropzone_max_mb: u64,
-}
-
-impl Default for TransfersConfig {
-    fn default() -> Self {
-        Self {
-            download_dir: None,
-            accept_policy: TransferAcceptPolicy::AskAlways,
-            auto_accept_max_mb: 10,
-            bandwidth_limit_kbps: None,
-            conflict_policy: FileConflictPolicy::Rename,
-            enable_shared_dropzone: true,
-            enable_shared_clipboard: false,
-            dropzone_max_mb: 50,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum TransferAcceptPolicy {
-    #[default]
-    AskAlways,
-    AutoAcceptTrusted,
-    AutoAcceptBelowLimit,
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum FileConflictPolicy {
-    #[default]
-    Rename,
-    Overwrite,
-    Skip,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
+#[derive(Debug, Clone, Serialize)]
 pub struct AppearanceConfig {
     pub theme: ThemeMode,
     pub chat_font_size: u8,
@@ -270,13 +206,13 @@ pub struct AppearanceConfig {
     pub show_avatars_in_chat: bool,
     pub message_density: u8,
     pub bubble_radius: u8,
-    pub glass_effect: bool,
-    pub acrylic_opacity: u8,
-    pub notification_opacity: u8,
-    pub window_opacity: u8,
-    pub blur_intensity: u8,
-    pub chat_bg_opacity: u8,
-    pub backdrop_style: u8,
+    /// Material de ventana DWM: 0 = Sólido, 1 = Mica, 2 = Acrylic, 3 = Mica Alt (Tabbed)
+    pub window_material: u8,
+    /// Intensidad de tinte de superficies Fluent (10..=90)
+    pub surface_tint: u8,
+    /// Opacidad de capas flotantes: pop-ups, notificaciones y barras overlay (50..=100)
+    pub floating_opacity: u8,
+    /// Si true, fuerza barras laterales en modo overlay siempre (por defecto automático responsivo)
     pub overlay_sidebars: bool,
     pub chat_bg_preset: u8,
     pub chat_bg_custom: String,
@@ -294,17 +230,114 @@ impl Default for AppearanceConfig {
             show_avatars_in_chat: true,
             message_density: 0,
             bubble_radius: 1,
-            glass_effect: true,
-            acrylic_opacity: 80,
-            notification_opacity: 90,
-            window_opacity: 100,
-            blur_intensity: 70,
-            chat_bg_opacity: 100,
-            backdrop_style: 0,
+            window_material: 1,
+            surface_tint: 55,
+            floating_opacity: 88,
             overlay_sidebars: false,
             chat_bg_preset: 0,
             chat_bg_custom: "#1E293B".to_string(),
         }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(default)]
+struct AppearanceConfigRaw {
+    theme: Option<ThemeMode>,
+    chat_font_size: Option<u8>,
+    show_timestamps: Option<bool>,
+    short_timestamps: Option<bool>,
+    message_layout: Option<MessageLayout>,
+    accent_index: Option<u8>,
+    show_avatars_in_chat: Option<bool>,
+    message_density: Option<u8>,
+    bubble_radius: Option<u8>,
+    window_material: Option<u8>,
+    surface_tint: Option<u8>,
+    floating_opacity: Option<u8>,
+    overlay_sidebars: Option<bool>,
+    chat_bg_preset: Option<u8>,
+    chat_bg_custom: Option<String>,
+    // Campos heredados para migración transparente sin perder configuración previa
+    glass_effect: Option<bool>,
+    acrylic_opacity: Option<u8>,
+    notification_opacity: Option<u8>,
+    window_opacity: Option<u8>,
+    blur_intensity: Option<u8>,
+    backdrop_style: Option<u8>,
+}
+
+impl From<AppearanceConfigRaw> for AppearanceConfig {
+    fn from(raw: AppearanceConfigRaw) -> Self {
+        let def = AppearanceConfig::default();
+        let window_material = if let Some(m) = raw.window_material {
+            m.min(3)
+        } else if raw.glass_effect == Some(false) || raw.blur_intensity == Some(0) {
+            0
+        } else {
+            match raw.backdrop_style {
+                Some(1) => 1,
+                Some(2) => 2,
+                Some(0) => {
+                    if raw.window_opacity.is_some_and(|w| w < 100) {
+                        2
+                    } else {
+                        1
+                    }
+                }
+                _ => def.window_material,
+            }
+        };
+
+        let surface_tint = if let Some(t) = raw.surface_tint {
+            t.clamp(10, 90)
+        } else if let Some(w) = raw.window_opacity {
+            if w < 100 {
+                w.clamp(10, 90)
+            } else {
+                def.surface_tint
+            }
+        } else {
+            def.surface_tint
+        };
+
+        let floating_opacity = if let Some(f) = raw.floating_opacity {
+            f.clamp(50, 100)
+        } else if let Some(a) = raw.acrylic_opacity {
+            a.clamp(50, 100)
+        } else if let Some(n) = raw.notification_opacity {
+            n.clamp(50, 100)
+        } else {
+            def.floating_opacity
+        };
+
+        Self {
+            theme: raw.theme.unwrap_or(def.theme),
+            chat_font_size: raw.chat_font_size.unwrap_or(def.chat_font_size).clamp(10, 26),
+            show_timestamps: raw.show_timestamps.unwrap_or(def.show_timestamps),
+            short_timestamps: raw.short_timestamps.unwrap_or(def.short_timestamps),
+            message_layout: raw.message_layout.unwrap_or(def.message_layout),
+            accent_index: raw.accent_index.unwrap_or(def.accent_index).min(4),
+            show_avatars_in_chat: raw.show_avatars_in_chat.unwrap_or(def.show_avatars_in_chat),
+            message_density: raw.message_density.unwrap_or(def.message_density).min(2),
+            bubble_radius: raw.bubble_radius.unwrap_or(def.bubble_radius).min(2),
+            window_material,
+            surface_tint,
+            floating_opacity,
+            overlay_sidebars: raw.overlay_sidebars.unwrap_or(def.overlay_sidebars),
+            chat_bg_preset: raw.chat_bg_preset.unwrap_or(def.chat_bg_preset).min(10),
+            chat_bg_custom: raw.chat_bg_custom.unwrap_or(def.chat_bg_custom),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for AppearanceConfig {
+    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let raw = AppearanceConfigRaw::deserialize(deserializer)?;
+        Ok(Self::from(raw))
     }
 }
 
@@ -362,5 +395,144 @@ impl AppConfig {
         fs::rename(&tmp_path, path)
             .with_context(|| format!("Error renombrando {:?} a {:?}", tmp_path, path))?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn migrates_legacy_appearance_toml_safely() {
+        let legacy = r##"
+[appearance]
+theme = "dark"
+accent_index = 2
+glass_effect = true
+backdrop_style = 0
+window_opacity = 70
+acrylic_opacity = 65
+notification_opacity = 90
+blur_intensity = 80
+chat_bg_opacity = 50
+chat_bg_preset = 3
+chat_bg_custom = "#123456"
+"##;
+        let cfg: AppConfig = toml::from_str(legacy).expect("Debe migrar config heredada");
+        assert_eq!(cfg.appearance.theme, ThemeMode::Dark);
+        assert_eq!(cfg.appearance.accent_index, 2);
+        assert_eq!(cfg.appearance.window_material, 2); // Acrylic por window_opacity < 100
+        assert_eq!(cfg.appearance.surface_tint, 70);
+        assert_eq!(cfg.appearance.floating_opacity, 65);
+        assert_eq!(cfg.appearance.chat_bg_preset, 3);
+        assert_eq!(cfg.appearance.chat_bg_custom, "#123456");
+
+        let legacy_solid = r#"
+[appearance]
+theme = "light"
+glass_effect = false
+blur_intensity = 0
+"#;
+        let cfg_solid: AppConfig = toml::from_str(legacy_solid).expect("Debe migrar modo sólido");
+        assert_eq!(cfg_solid.appearance.theme, ThemeMode::Light);
+        assert_eq!(cfg_solid.appearance.window_material, 0);
+    }
+
+    #[test]
+    fn sidebar_breakpoints_apply_hysteresis_without_oscillation() {
+        // Ventana ancha: ambas barras acopladas
+        let wide = compute_responsive_sidebars(1200.0, false, false, false);
+        assert!(!wide.left_overlay);
+        assert!(!wide.right_overlay);
+
+        // Ventana media (900 px): izquierda fija, derecha en overlay
+        let med = compute_responsive_sidebars(900.0, wide.left_overlay, wide.right_overlay, false);
+        assert!(!med.left_overlay);
+        assert!(med.right_overlay);
+
+        // Histéresis derecha: a 1050 px sigue en overlay porque no supera 1080 px
+        let hold_right =
+            compute_responsive_sidebars(1050.0, med.left_overlay, med.right_overlay, false);
+        assert!(!hold_right.left_overlay);
+        assert!(hold_right.right_overlay);
+
+        // Ventana estrecha (700 px): ambas en overlay
+        let narrow = compute_responsive_sidebars(700.0, false, true, false);
+        assert!(narrow.left_overlay);
+        assert!(narrow.right_overlay);
+
+        // Histéresis izquierda: a 810 px sigue en overlay hasta llegar a >= 840 px
+        let hold_left =
+            compute_responsive_sidebars(810.0, narrow.left_overlay, narrow.right_overlay, false);
+        assert!(hold_left.left_overlay);
+        assert!(hold_left.right_overlay);
+
+        // Al llegar a 840 px vuelve a acoplarse la izquierda
+        let uncollapse_left = compute_responsive_sidebars(
+            840.0,
+            hold_left.left_overlay,
+            hold_left.right_overlay,
+            false,
+        );
+        assert!(!uncollapse_left.left_overlay);
+        assert!(uncollapse_left.right_overlay);
+    }
+
+    #[test]
+    fn window_geometry_validation_clamps_and_recovers_offscreen() {
+        let monitors = vec![
+            MonitorRect {
+                left: 0,
+                top: 0,
+                right: 1920,
+                bottom: 1040,
+            },
+            MonitorRect {
+                left: 1920,
+                top: 0,
+                right: 3840,
+                bottom: 1040,
+            },
+        ];
+
+        // Caso válido en monitor secundario
+        let valid = WindowConfig {
+            width: 1000,
+            height: 700,
+            x: Some(2100),
+            y: Some(120),
+            maximized: false,
+        };
+        let restored = validate_window_geometry(&valid, &monitors);
+        assert_eq!(restored.width, 1000);
+        assert_eq!(restored.height, 700);
+        assert_eq!(restored.x, Some(2100));
+        assert_eq!(restored.y, Some(120));
+
+        // Caso monitor desconectado / fuera de pantalla: centra con tamaño por defecto
+        let offscreen = WindowConfig {
+            width: 950,
+            height: 620,
+            x: Some(4500),
+            y: Some(200),
+            maximized: false,
+        };
+        let recovered = validate_window_geometry(&offscreen, &monitors);
+        assert_eq!(recovered.width, DEFAULT_WINDOW_WIDTH);
+        assert_eq!(recovered.height, DEFAULT_WINDOW_HEIGHT);
+        assert_eq!(recovered.x, Some((1920 - DEFAULT_WINDOW_WIDTH as i32) / 2));
+        assert_eq!(recovered.y, Some((1040 - DEFAULT_WINDOW_HEIGHT as i32) / 2));
+
+        // Caso tamaño por debajo del mínimo: aplica mínimo utilizable
+        let tiny = WindowConfig {
+            width: 200,
+            height: 150,
+            x: Some(50),
+            y: Some(50),
+            maximized: false,
+        };
+        let clamped = validate_window_geometry(&tiny, &monitors);
+        assert_eq!(clamped.width, MIN_WINDOW_WIDTH);
+        assert_eq!(clamped.height, MIN_WINDOW_HEIGHT);
     }
 }

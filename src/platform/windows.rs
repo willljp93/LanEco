@@ -168,21 +168,45 @@ pub enum WinSystemEvent {
     FilesDropped(Vec<PathBuf>),
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BackdropReport {
+    pub requested_material: u8,
+    pub effective_material: u8,
+    pub dwm_supported: bool,
+    pub transparency_enabled: bool,
+    pub high_contrast: bool,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WindowPlacementSnapshot {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    pub maximized: bool,
+    pub is_normal_rect: bool,
+}
+
 #[cfg(windows)]
 mod win32_impl {
-    use super::WinSystemEvent;
+    use super::{BackdropReport, WinSystemEvent, WindowPlacementSnapshot};
+    use crate::core::config::MonitorRect;
     use anyhow::{Context, Result, anyhow};
     use std::mem::size_of;
     use std::os::windows::process::CommandExt;
     use std::path::PathBuf;
     use std::process::Command;
-    use std::sync::OnceLock;
     use std::sync::atomic::{AtomicIsize, Ordering};
     use std::sync::mpsc::Sender;
+    use std::sync::{Mutex, OnceLock};
     use tauri_winrt_notification::Toast;
     use windows::Win32::Foundation::{
-        COLORREF, CloseHandle, ERROR_ALREADY_EXISTS, ERROR_SUCCESS, GetLastError, HANDLE, HMODULE,
-        HWND, LPARAM, LRESULT, RECT, WPARAM,
+        CloseHandle, ERROR_ALREADY_EXISTS, ERROR_SUCCESS, GetLastError, HANDLE, HMODULE, HWND,
+        LPARAM, LRESULT, RECT, WPARAM,
+    };
+    use windows::Win32::Graphics::Gdi::{
+        EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO,
     };
     use windows::Win32::System::Console::{ATTACH_PARENT_PROCESS, AllocConsole, AttachConsole};
     use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
@@ -204,15 +228,16 @@ mod win32_impl {
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         CallWindowProcW, CreateWindowExW, DefWindowProcW, DispatchMessageW, FLASHW_TIMERNOFG,
-        FLASHW_TRAY, FLASHWINFO, FindWindowW, FlashWindowEx, GWL_EXSTYLE, GWLP_WNDPROC,
+        FLASHW_TRAY, FLASHWINFO, FindWindowW, FlashWindowEx, GWL_EXSTYLE, GWL_STYLE, GWLP_WNDPROC,
         GetForegroundWindow, GetMessageW, GetSystemMetrics, GetWindowLongPtrW, GetWindowRect,
-        LWA_ALPHA, MSG, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, RegisterClassExW,
-        SM_CXSCREEN, SM_CYSCREEN, SPI_GETCLIENTAREAANIMATION, SW_HIDE, SW_SHOWNORMAL,
-        SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetLayeredWindowAttributes, SetWindowLongPtrW,
-        SetWindowPos, SystemParametersInfoW, TranslateMessage, WM_DROPFILES, WM_HOTKEY,
-        WM_POWERBROADCAST, WNDCLASSEXW, WNDPROC, WS_EX_LAYERED, WS_OVERLAPPEDWINDOW,
+        IsIconic, IsZoomed, MSG, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, RegisterClassExW,
+        SM_CXSCREEN, SM_CYSCREEN, SPI_GETCLIENTAREAANIMATION, SW_HIDE, SW_MAXIMIZE, SW_SHOWNORMAL,
+        SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_ACTION,
+        SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+        SystemParametersInfoW, TranslateMessage, WM_DROPFILES, WM_HOTKEY, WM_POWERBROADCAST,
+        WNDCLASSEXW, WNDPROC, WS_CAPTION, WS_EX_LAYERED, WS_OVERLAPPEDWINDOW,
     };
-    use windows::core::{HSTRING, PCWSTR, PWSTR, s, w};
+    use windows::core::{BOOL, HSTRING, PCWSTR, PWSTR, s, w};
 
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     const FIREWALL_RULE_NAME: &str = "LanEco P2P";
@@ -222,6 +247,7 @@ mod win32_impl {
     static AUMID_SET: OnceLock<()> = OnceLock::new();
     static WIN_EVENT_TX: OnceLock<Sender<WinSystemEvent>> = OnceLock::new();
     static PREV_MAIN_WNDPROC: AtomicIsize = AtomicIsize::new(0);
+    static LAST_APPLIED_DWM: Mutex<Option<(isize, u8, bool, BackdropReport)>> = Mutex::new(None);
 
     pub struct SingleInstanceGuard {
         handle: HANDLE,
@@ -668,32 +694,21 @@ mod win32_impl {
     }
 
     #[repr(C)]
-    struct AccentPolicy {
-        accent_state: u32,
-        accent_flags: u32,
-        gradient_color: u32,
-        animation_id: u32,
-    }
-
-    #[repr(C)]
-    struct WindowCompositionAttribData {
-        attrib: u32,
-        pv_data: *mut std::ffi::c_void,
-        cb_data: usize,
+    struct HighContrastW {
+        cb_size: u32,
+        dw_flags: u32,
+        lpsz_default_scheme: *mut u16,
     }
 
     type DwmIsCompositionEnabledFn = unsafe extern "system" fn(*mut i32) -> i32;
     type DwmExtendFrameFn = unsafe extern "system" fn(HWND, *const DwmMargins) -> i32;
     type DwmSetAttrFn = unsafe extern "system" fn(HWND, u32, *const std::ffi::c_void, u32) -> i32;
-    type SetWinCompAttrFn =
-        unsafe extern "system" fn(HWND, *mut WindowCompositionAttribData) -> i32;
 
     #[derive(Clone, Copy)]
     struct DwmBackdropApi {
         is_composition_enabled: Option<DwmIsCompositionEnabledFn>,
         extend_frame: Option<DwmExtendFrameFn>,
         set_attr: Option<DwmSetAttrFn>,
-        set_comp_attr: Option<SetWinCompAttrFn>,
     }
 
     fn load_dwm_backdrop_api() -> &'static DwmBackdropApi {
@@ -703,7 +718,6 @@ mod win32_impl {
                 is_composition_enabled: None,
                 extend_frame: None,
                 set_attr: None,
-                set_comp_attr: None,
             };
             if let Ok(dwm) = LoadLibraryW(w!("dwmapi.dll")) {
                 if let Some(p) = GetProcAddress(dwm, s!("DwmIsCompositionEnabled")) {
@@ -725,36 +739,105 @@ mod win32_impl {
                     >(p));
                 }
             }
-            if let Ok(u32_mod) = LoadLibraryW(w!("user32.dll"))
-                && let Some(p) = GetProcAddress(u32_mod, s!("SetWindowCompositionAttribute"))
-            {
-                api.set_comp_attr = Some(std::mem::transmute::<
-                    unsafe extern "system" fn() -> isize,
-                    SetWinCompAttrFn,
-                >(p));
-            }
             api
         })
     }
 
+    pub fn is_windows_transparency_enabled() -> bool {
+        let subkey = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize");
+        let mut hkey = HKEY::default();
+        let status =
+            unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, subkey, Some(0), KEY_READ, &mut hkey) };
+        if status != ERROR_SUCCESS {
+            return true;
+        }
+        let mut value_type = REG_VALUE_TYPE::default();
+        let mut data: u32 = 1;
+        let mut data_len = size_of::<u32>() as u32;
+        let query_res = unsafe {
+            RegQueryValueExW(
+                hkey,
+                w!("EnableTransparency"),
+                None,
+                Some(&mut value_type),
+                Some((&mut data as *mut u32).cast::<u8>()),
+                Some(&mut data_len),
+            )
+        };
+        let _ = unsafe { RegCloseKey(hkey) };
+        if query_res == ERROR_SUCCESS && value_type == REG_DWORD && data_len == 4 {
+            data != 0
+        } else {
+            true
+        }
+    }
+
+    pub fn is_windows_high_contrast() -> bool {
+        const SPI_GETHIGHCONTRAST: u32 = 0x0042;
+        const HCF_HIGHCONTRASTON: u32 = 0x0001;
+        let mut hc = HighContrastW {
+            cb_size: size_of::<HighContrastW>() as u32,
+            dw_flags: 0,
+            lpsz_default_scheme: std::ptr::null_mut(),
+        };
+        let ok = unsafe {
+            SystemParametersInfoW(
+                SYSTEM_PARAMETERS_INFO_ACTION(SPI_GETHIGHCONTRAST),
+                hc.cb_size,
+                Some((&raw mut hc).cast()),
+                SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+            )
+        };
+        ok.is_ok() && (hc.dw_flags & HCF_HIGHCONTRASTON) != 0
+    }
+
+    fn material_label(material: u8) -> &'static str {
+        match material {
+            1 => "Mica",
+            2 => "Acrylic",
+            3 => "Mica Alt",
+            _ => "Sólido",
+        }
+    }
+
     pub fn set_window_appearance_by_title(
         window_title: &str,
-        opacity_pct: u8,
+        requested_material: u8,
         is_dark: bool,
-        backdrop_style: u8,
-        blur_pct: u8,
-    ) {
+        force: bool,
+    ) -> BackdropReport {
+        let req = requested_material.min(3);
+        let transparency_enabled = is_windows_transparency_enabled();
+        let high_contrast = is_windows_high_contrast();
+
         let title_w = HSTRING::from(window_title);
         let Ok(hwnd) = (unsafe { FindWindowW(PCWSTR::null(), &title_w) }) else {
-            return;
+            let eff = if req == 0 || !transparency_enabled || high_contrast {
+                0
+            } else {
+                req
+            };
+            return BackdropReport {
+                requested_material: req,
+                effective_material: eff,
+                dwm_supported: eff != 0,
+                transparency_enabled,
+                high_contrast,
+                message: format!("Material {} pendiente de ventana", material_label(eff)),
+            };
         };
         if hwnd.0.is_null() {
-            return;
+            return BackdropReport {
+                requested_material: req,
+                effective_material: 0,
+                dwm_supported: false,
+                transparency_enabled,
+                high_contrast,
+                message: "Ventana principal aún no inicializada".to_string(),
+            };
         }
-        let clamped = opacity_pct.clamp(30, 100);
-        let blur_clamped = blur_pct.clamp(0, 100);
-        let api = load_dwm_backdrop_api();
 
+        let api = load_dwm_backdrop_api();
         let dwm_enabled = unsafe {
             if let Some(f) = api.is_composition_enabled {
                 let mut enabled: i32 = 0;
@@ -764,20 +847,45 @@ mod win32_impl {
             }
         };
 
-        if dwm_enabled {
-            unsafe {
-                let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-                let layered_flag = WS_EX_LAYERED.0 as isize;
+        let target_effective = if req == 0 || !dwm_enabled || high_contrast || !transparency_enabled
+        {
+            0
+        } else {
+            req
+        };
 
+        let hwnd_key = hwnd.0 as isize;
+        if !force
+            && let Ok(guard) = LAST_APPLIED_DWM.lock()
+            && let Some((cached_hwnd, cached_eff, cached_dark, ref cached_report)) = *guard
+            && cached_hwnd == hwnd_key
+            && cached_eff == target_effective
+            && cached_dark == is_dark
+            && cached_report.requested_material == req
+        {
+            return cached_report.clone();
+        }
+
+        let mut actual_effective = target_effective;
+        let mut dwm_backdrop_supported = dwm_enabled;
+
+        unsafe {
+            // Nunca usar WS_EX_LAYERED en la ventana principal: evita parpadeos en resize y texto translúcido
+            let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            let layered_flag = WS_EX_LAYERED.0 as isize;
+            if (ex_style & layered_flag) != 0 {
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex_style & !layered_flag);
+            }
+
+            if dwm_enabled {
                 const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
+                const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
                 const DWMWA_SYSTEMBACKDROP_TYPE: u32 = 38;
-                const DWMSBT_AUTO: u32 = 0;
+                const DWMWCP_ROUND: u32 = 2;
+                const DWMSBT_NONE: u32 = 1;
                 const DWMSBT_MAINWINDOW: u32 = 2;
                 const DWMSBT_TRANSIENTWINDOW: u32 = 3;
-                const WCA_ACCENT_POLICY: u32 = 19;
-                const ACCENT_DISABLED: u32 = 0;
-                const ACCENT_ENABLE_BLURBEHIND: u32 = 3;
-                const ACCENT_ENABLE_ACRYLICBLURBEHIND: u32 = 4;
+                const DWMSBT_TABBEDWINDOW: u32 = 4;
 
                 if let Some(set_attr) = api.set_attr {
                     let dark_flag: u32 = u32::from(is_dark);
@@ -787,9 +895,16 @@ mod win32_impl {
                         (&raw const dark_flag).cast(),
                         size_of::<u32>() as u32,
                     );
+                    let corner_pref = DWMWCP_ROUND;
+                    let _ = set_attr(
+                        hwnd,
+                        DWMWA_WINDOW_CORNER_PREFERENCE,
+                        (&raw const corner_pref).cast(),
+                        size_of::<u32>() as u32,
+                    );
                 }
 
-                if clamped >= 100 || blur_clamped == 0 {
+                if target_effective == 0 {
                     if let Some(extend) = api.extend_frame {
                         let margins = DwmMargins {
                             cx_left_width: 0,
@@ -800,125 +915,189 @@ mod win32_impl {
                         let _ = extend(hwnd, &margins);
                     }
                     if let Some(set_attr) = api.set_attr {
-                        let backdrop = DWMSBT_AUTO;
-                        let _ = set_attr(
-                            hwnd,
-                            DWMWA_SYSTEMBACKDROP_TYPE,
-                            (&raw const backdrop).cast(),
-                            size_of::<u32>() as u32,
-                        );
-                    }
-                    if let Some(set_comp) = api.set_comp_attr {
-                        let mut policy = AccentPolicy {
-                            accent_state: ACCENT_DISABLED,
-                            accent_flags: 0,
-                            gradient_color: 0,
-                            animation_id: 0,
-                        };
-                        let mut data = WindowCompositionAttribData {
-                            attrib: WCA_ACCENT_POLICY,
-                            pv_data: (&raw mut policy).cast(),
-                            cb_data: size_of::<AccentPolicy>(),
-                        };
-                        let _ = set_comp(hwnd, &mut data);
-                    }
-                    if clamped >= 100 {
-                        if (ex_style & layered_flag) != 0 {
-                            let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA);
-                            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex_style & !layered_flag);
-                        }
-                    } else {
-                        if (ex_style & layered_flag) == 0 {
-                            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex_style | layered_flag);
-                        }
-                        let alpha = ((u16::from(clamped) * 255) / 100) as u8;
-                        let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), alpha, LWA_ALPHA);
-                    }
-                } else {
-                    if (ex_style & layered_flag) != 0 {
-                        let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA);
-                        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex_style & !layered_flag);
-                    }
-                    if let Some(extend) = api.extend_frame {
-                        let margins = DwmMargins {
-                            cx_left_width: -1,
-                            cx_right_width: -1,
-                            cy_top_height: -1,
-                            cy_bottom_height: -1,
-                        };
-                        let _ = extend(hwnd, &margins);
-                    }
-                    let mut win11_ok = false;
-                    if backdrop_style != 2
-                        && let Some(set_attr) = api.set_attr
-                    {
-                        let backdrop = if backdrop_style == 1 {
-                            DWMSBT_MAINWINDOW
-                        } else {
-                            DWMSBT_TRANSIENTWINDOW
-                        };
-                        win11_ok = set_attr(
+                        let backdrop = DWMSBT_NONE;
+                        dwm_backdrop_supported = set_attr(
                             hwnd,
                             DWMWA_SYSTEMBACKDROP_TYPE,
                             (&raw const backdrop).cast(),
                             size_of::<u32>() as u32,
                         ) >= 0;
-                    } else if let Some(set_attr) = api.set_attr {
-                        let backdrop = DWMSBT_AUTO;
-                        let _ = set_attr(
+                    }
+                } else {
+                    let mut backdrop_applied = false;
+                    if let Some(set_attr) = api.set_attr {
+                        let backdrop = match target_effective {
+                            1 => DWMSBT_MAINWINDOW,
+                            2 => DWMSBT_TRANSIENTWINDOW,
+                            3 => DWMSBT_TABBEDWINDOW,
+                            _ => DWMSBT_NONE,
+                        };
+                        backdrop_applied = set_attr(
                             hwnd,
                             DWMWA_SYSTEMBACKDROP_TYPE,
                             (&raw const backdrop).cast(),
                             size_of::<u32>() as u32,
-                        );
+                        ) >= 0;
                     }
-                    if (!win11_ok || backdrop_style == 2)
-                        && let Some(set_comp) = api.set_comp_attr
-                    {
-                        let alpha_raw = (100u16.saturating_sub(u16::from(clamped))) * 80 / 70 + 18;
-                        let tint_alpha = u32::from(alpha_raw.min(160) as u8);
-                        let tint = if is_dark {
-                            (tint_alpha << 24) | 0x201816
-                        } else {
-                            (tint_alpha << 24) | 0xFAF6F4
-                        };
-                        let accent_state = if backdrop_style == 2 {
-                            ACCENT_ENABLE_BLURBEHIND
-                        } else {
-                            ACCENT_ENABLE_ACRYLICBLURBEHIND
-                        };
-                        let mut policy = AccentPolicy {
-                            accent_state,
-                            accent_flags: 0x02,
-                            gradient_color: tint,
-                            animation_id: 0,
-                        };
-                        let mut data = WindowCompositionAttribData {
-                            attrib: WCA_ACCENT_POLICY,
-                            pv_data: (&raw mut policy).cast(),
-                            cb_data: size_of::<AccentPolicy>(),
-                        };
-                        let _ = set_comp(hwnd, &mut data);
+
+                    if backdrop_applied {
+                        if let Some(extend) = api.extend_frame {
+                            let margins = DwmMargins {
+                                cx_left_width: -1,
+                                cx_right_width: -1,
+                                cy_top_height: -1,
+                                cy_bottom_height: -1,
+                            };
+                            let _ = extend(hwnd, &margins);
+                        }
+                        dwm_backdrop_supported = true;
+                    } else {
+                        // Degradar con elegancia a Sólido en Windows 10 o builds sin DWMWA_SYSTEMBACKDROP_TYPE
+                        actual_effective = 0;
+                        dwm_backdrop_supported = false;
+                        if let Some(extend) = api.extend_frame {
+                            let margins = DwmMargins {
+                                cx_left_width: 0,
+                                cx_right_width: 0,
+                                cy_top_height: 0,
+                                cy_bottom_height: 0,
+                            };
+                            let _ = extend(hwnd, &margins);
+                        }
                     }
                 }
             }
-            return;
         }
 
-        unsafe {
-            let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-            let layered_flag = WS_EX_LAYERED.0 as isize;
-            if clamped >= 100 {
-                if (ex_style & layered_flag) != 0 {
-                    let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA);
-                    SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex_style & !layered_flag);
-                }
+        let message = if req == 0 {
+            "Sólido activo (sin transparencia de ventana)".to_string()
+        } else if high_contrast {
+            "Alto contraste de Windows activo: degradado a Sólido para legibilidad".to_string()
+        } else if !transparency_enabled {
+            "Efectos de transparencia desactivados en Windows: usando Sólido".to_string()
+        } else if !dwm_enabled || !dwm_backdrop_supported {
+            "Tu versión de Windows no soporta DWM Mica/Acrylic: degradado a Sólido".to_string()
+        } else {
+            format!(
+                "{} activo mediante Windows 11 DWM",
+                material_label(actual_effective)
+            )
+        };
+
+        let report = BackdropReport {
+            requested_material: req,
+            effective_material: actual_effective,
+            dwm_supported: dwm_backdrop_supported,
+            transparency_enabled,
+            high_contrast,
+            message,
+        };
+
+        if let Ok(mut guard) = LAST_APPLIED_DWM.lock() {
+            *guard = Some((hwnd_key, actual_effective, is_dark, report.clone()));
+        }
+
+        report
+    }
+
+    unsafe extern "system" fn enum_monitor_cb(
+        hmon: HMONITOR,
+        _hdc: HDC,
+        _rect: *mut RECT,
+        lparam: LPARAM,
+    ) -> BOOL {
+        let out = unsafe { &mut *(lparam.0 as *mut Vec<MonitorRect>) };
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if unsafe { GetMonitorInfoW(hmon, &mut info) }.as_bool() {
+            let rc = info.rcWork;
+            let mon = MonitorRect {
+                left: rc.left,
+                top: rc.top,
+                right: rc.right,
+                bottom: rc.bottom,
+            };
+            if (info.dwFlags & 1) != 0 {
+                out.insert(0, mon);
             } else {
-                if (ex_style & layered_flag) == 0 {
-                    SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex_style | layered_flag);
-                }
-                let alpha = ((u16::from(clamped) * 255) / 100) as u8;
-                let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), alpha, LWA_ALPHA);
+                out.push(mon);
+            }
+        }
+        BOOL(1)
+    }
+
+    pub fn enumerate_monitor_work_areas() -> Vec<MonitorRect> {
+        let mut monitors: Vec<MonitorRect> = Vec::new();
+        let ptr = (&raw mut monitors) as isize;
+        let _ = unsafe { EnumDisplayMonitors(None, None, Some(enum_monitor_cb), LPARAM(ptr)) };
+        monitors
+    }
+
+    pub fn get_window_placement_by_title(window_title: &str) -> Option<WindowPlacementSnapshot> {
+        let title_w = HSTRING::from(window_title);
+        let hwnd = unsafe { FindWindowW(PCWSTR::null(), &title_w) }.ok()?;
+        if hwnd.0.is_null() {
+            return None;
+        }
+        unsafe {
+            if IsIconic(hwnd).as_bool() {
+                return None;
+            }
+            let style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+            let has_caption = (style & (WS_CAPTION.0 as isize)) != 0;
+            if !has_caption {
+                return None;
+            }
+            let maximized = IsZoomed(hwnd).as_bool();
+            let mut rect = RECT::default();
+            if GetWindowRect(hwnd, &mut rect).is_err() {
+                return None;
+            }
+            let w = u32::try_from((rect.right - rect.left).max(0)).unwrap_or(0);
+            let h = u32::try_from((rect.bottom - rect.top).max(0)).unwrap_or(0);
+            if w < 200 || h < 200 {
+                return None;
+            }
+            Some(WindowPlacementSnapshot {
+                x: rect.left,
+                y: rect.top,
+                width: w,
+                height: h,
+                maximized,
+                is_normal_rect: !maximized,
+            })
+        }
+    }
+
+    pub fn apply_window_geometry_by_title(
+        window_title: &str,
+        x: i32,
+        y: i32,
+        width: u32,
+        height: u32,
+        maximized: bool,
+    ) {
+        let title_w = HSTRING::from(window_title);
+        let Ok(hwnd) = (unsafe { FindWindowW(PCWSTR::null(), &title_w) }) else {
+            return;
+        };
+        if hwnd.0.is_null() {
+            return;
+        }
+        unsafe {
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                x,
+                y,
+                i32::try_from(width).unwrap_or(1180),
+                i32::try_from(height).unwrap_or(760),
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+            if maximized {
+                let _ = ShowWindow(hwnd, SW_MAXIMIZE);
             }
         }
     }
@@ -1588,7 +1767,8 @@ mod win32_impl {
 
 #[cfg(not(windows))]
 mod win32_impl {
-    use super::WinSystemEvent;
+    use super::{BackdropReport, WinSystemEvent, WindowPlacementSnapshot};
+    use crate::core::config::MonitorRect;
     use anyhow::Result;
     use std::sync::mpsc::Sender;
 
@@ -1616,6 +1796,12 @@ mod win32_impl {
     pub fn is_windows_reduced_motion() -> bool {
         false
     }
+    pub fn is_windows_transparency_enabled() -> bool {
+        false
+    }
+    pub fn is_windows_high_contrast() -> bool {
+        false
+    }
     pub fn set_windows_startup(_e: bool, _p: &str, _m: bool) -> Result<()> {
         Ok(())
     }
@@ -1641,10 +1827,32 @@ mod win32_impl {
     pub fn enable_drag_drop_by_title(_title: &str) {}
     pub fn set_window_appearance_by_title(
         _title: &str,
-        _opacity_pct: u8,
+        _requested_material: u8,
         _is_dark: bool,
-        _backdrop_style: u8,
-        _blur_pct: u8,
+        _force: bool,
+    ) -> BackdropReport {
+        BackdropReport {
+            requested_material: 0,
+            effective_material: 0,
+            dwm_supported: false,
+            transparency_enabled: false,
+            high_contrast: false,
+            message: "Efectos DWM solo disponibles en Windows 11".to_string(),
+        }
+    }
+    pub fn enumerate_monitor_work_areas() -> Vec<MonitorRect> {
+        Vec::new()
+    }
+    pub fn get_window_placement_by_title(_title: &str) -> Option<WindowPlacementSnapshot> {
+        None
+    }
+    pub fn apply_window_geometry_by_title(
+        _title: &str,
+        _x: i32,
+        _y: i32,
+        _width: u32,
+        _height: u32,
+        _maximized: bool,
     ) {
     }
     pub fn start_system_event_listener(_hotkey_spec: String, _tx: Sender<WinSystemEvent>) {}
@@ -1683,13 +1891,14 @@ mod win32_impl {
 }
 
 pub use win32_impl::{
-    LiveMicCapture, acquire_profile_mutex, attach_or_alloc_console, cancel_voice_recording,
-    dpapi_protect, dpapi_unprotect, enable_drag_drop_by_title, flash_taskbar_by_title,
+    LiveMicCapture, acquire_profile_mutex, apply_window_geometry_by_title, attach_or_alloc_console,
+    cancel_voice_recording, dpapi_protect, dpapi_unprotect, enable_drag_drop_by_title,
+    enumerate_monitor_work_areas, flash_taskbar_by_title, get_window_placement_by_title,
     idle_seconds, is_firewall_rule_present, is_fullscreen_app_active, is_ptt_hotkey_pressed,
-    is_windows_dark_mode, is_windows_reduced_motion, local_hour_24, open_external_url,
-    open_local_file, open_native_emoji_picker, register_windows_toast_identity,
-    request_firewall_rule_uac, restrict_profile_dir_acl, reveal_in_explorer,
-    set_window_appearance_by_title, set_windows_startup, shake_window_by_title,
-    show_toast_notification, start_system_event_listener, start_voice_recording,
-    stop_and_save_voice_recording,
+    is_windows_dark_mode, is_windows_high_contrast, is_windows_reduced_motion,
+    is_windows_transparency_enabled, local_hour_24, open_external_url, open_local_file,
+    open_native_emoji_picker, register_windows_toast_identity, request_firewall_rule_uac,
+    restrict_profile_dir_acl, reveal_in_explorer, set_window_appearance_by_title,
+    set_windows_startup, shake_window_by_title, show_toast_notification,
+    start_system_event_listener, start_voice_recording, stop_and_save_voice_recording,
 };
