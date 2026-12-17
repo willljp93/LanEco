@@ -313,7 +313,10 @@ impl From<AppearanceConfigRaw> for AppearanceConfig {
 
         Self {
             theme: raw.theme.unwrap_or(def.theme),
-            chat_font_size: raw.chat_font_size.unwrap_or(def.chat_font_size).clamp(10, 26),
+            chat_font_size: raw
+                .chat_font_size
+                .unwrap_or(def.chat_font_size)
+                .clamp(10, 26),
             show_timestamps: raw.show_timestamps.unwrap_or(def.show_timestamps),
             short_timestamps: raw.short_timestamps.unwrap_or(def.short_timestamps),
             message_layout: raw.message_layout.unwrap_or(def.message_layout),

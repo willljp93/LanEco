@@ -4856,29 +4856,31 @@ fn run() -> Result<()> {
     {
         let title_op = window_title.clone();
         let ui_weak_op = main_window.as_weak();
-        main_window.on_preview_window_appearance(move |mat, surface_tint, floating_op, theme_idx| {
-            let clamped_mat = mat.clamp(0, 3) as u8;
-            let clamped_tint = surface_tint.clamp(10.0, 90.0).round() as u8;
-            let clamped_float = floating_op.clamp(50.0, 100.0).round() as u8;
-            let is_dark = match theme_idx {
-                1 => false,
-                2 => true,
-                _ => is_windows_dark_mode(),
-            };
-            let report = set_window_appearance_by_title(&title_op, clamped_mat, is_dark, false);
-            if let Some(ui) = ui_weak_op.upgrade() {
-                ui.invoke_apply_material_settings(
-                    i32::from(clamped_mat),
-                    i32::from(report.effective_material),
-                    f32::from(clamped_tint) / 100.0,
-                    f32::from(clamped_float) / 100.0,
-                );
-                ui.invoke_set_backdrop_status(
-                    i32::from(report.effective_material),
-                    report.message.into(),
-                );
-            }
-        });
+        main_window.on_preview_window_appearance(
+            move |mat, surface_tint, floating_op, theme_idx| {
+                let clamped_mat = mat.clamp(0, 3) as u8;
+                let clamped_tint = surface_tint.clamp(10.0, 90.0).round() as u8;
+                let clamped_float = floating_op.clamp(50.0, 100.0).round() as u8;
+                let is_dark = match theme_idx {
+                    1 => false,
+                    2 => true,
+                    _ => is_windows_dark_mode(),
+                };
+                let report = set_window_appearance_by_title(&title_op, clamped_mat, is_dark, false);
+                if let Some(ui) = ui_weak_op.upgrade() {
+                    ui.invoke_apply_material_settings(
+                        i32::from(clamped_mat),
+                        i32::from(report.effective_material),
+                        f32::from(clamped_tint) / 100.0,
+                        f32::from(clamped_float) / 100.0,
+                    );
+                    ui.invoke_set_backdrop_status(
+                        i32::from(report.effective_material),
+                        report.message.into(),
+                    );
+                }
+            },
+        );
     }
 
     {
