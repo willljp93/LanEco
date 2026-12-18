@@ -429,7 +429,10 @@ mod tests {
         assert!(filter_slash_commands("/msg Ana hola").is_empty());
         assert!(filter_slash_commands("hola").is_empty());
 
-        assert_eq!(completion_text_for_usage("/msg <contacto> <texto>"), "/msg ");
+        assert_eq!(
+            completion_text_for_usage("/msg <contacto> <texto>"),
+            "/msg "
+        );
         assert_eq!(completion_text_for_usage("/nudge"), "/nudge");
 
         let help = format_help_summary();

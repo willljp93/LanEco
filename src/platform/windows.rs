@@ -348,7 +348,10 @@ mod win32_impl {
         let status =
             unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, subkey, Some(0), KEY_SET_VALUE, &mut hkey) };
         if status != ERROR_SUCCESS {
-            return Err(anyhow!("Error al registrar inicio en Windows: {:?}", status));
+            return Err(anyhow!(
+                "Error al registrar inicio en Windows: {:?}",
+                status
+            ));
         }
 
         let res = if enabled {

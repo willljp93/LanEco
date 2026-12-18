@@ -45,7 +45,10 @@ fn main() -> Result<(), Box<dyn Error>> {
     if Path::new(".git/HEAD").exists() {
         println!("cargo:rerun-if-changed=.git/HEAD");
     }
-    println!("cargo:rustc-env=LANECO_BUILD_LABEL={}", resolve_build_label());
+    println!(
+        "cargo:rustc-env=LANECO_BUILD_LABEL={}",
+        resolve_build_label()
+    );
 
     println!("cargo:rerun-if-changed=ui");
     println!("cargo:rerun-if-changed=app.manifest");

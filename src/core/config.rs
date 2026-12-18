@@ -766,7 +766,10 @@ blur_intensity = 0
             format_build_label("0.1.0", None, Some("753f64d")),
             "LanEco v0.1.0 · local (753f64d)"
         );
-        assert_eq!(format_build_label("0.1.0", None, None), "LanEco v0.1.0 · local (dev)");
+        assert_eq!(
+            format_build_label("0.1.0", None, None),
+            "LanEco v0.1.0 · local (dev)"
+        );
     }
 
     #[test]

@@ -7324,7 +7324,11 @@ fn run() -> Result<()> {
                 })
                 .unwrap_or((true, 250, "Usuario".to_string()));
             if !enabled {
-                show_ui_toast(&ui, &ts_dz, "El Buzón compartido está desactivado en Ajustes.");
+                show_ui_toast(
+                    &ui,
+                    &ts_dz,
+                    "El Buzón compartido está desactivado en Ajustes.",
+                );
                 return;
             }
             let Some(files) = rfd::FileDialog::new().pick_files() else {
@@ -7438,7 +7442,11 @@ fn run() -> Result<()> {
                 return;
             };
             let iid = item_id.to_string();
-            show_ui_toast(&ui, &ts_dz, "Solicitando descarga desde el Buzón compartido...");
+            show_ui_toast(
+                &ui,
+                &ts_dz,
+                "Solicitando descarga desde el Buzón compartido...",
+            );
             let hc = h.clone();
             rt_h.spawn(async move {
                 let _ = hc
@@ -7471,7 +7479,11 @@ fn run() -> Result<()> {
                 })
                 .unwrap_or((false, false));
             if !clip_on {
-                show_ui_toast(&ui, &ts_clip, "Activa 'Portapapeles compartido' en Ajustes.");
+                show_ui_toast(
+                    &ui,
+                    &ts_clip,
+                    "Activa 'Portapapeles compartido' en Ajustes.",
+                );
                 return;
             }
             if !has_trusted {
@@ -7491,7 +7503,11 @@ fn run() -> Result<()> {
             ui.set_shared_clipboard_sender("Tú".into());
             ui.set_details_tab(2);
             ui.set_show_details_panel(true);
-            show_ui_toast(&ui, &ts_clip, "Portapapeles enviado a tus contactos de confianza.");
+            show_ui_toast(
+                &ui,
+                &ts_clip,
+                "Portapapeles enviado a tus contactos de confianza.",
+            );
             let hc = h.clone();
             rt_h.spawn(async move {
                 let _ = hc
@@ -9344,9 +9360,18 @@ mod ui_regression_tests {
             ("ui/app.slint", include_str!("../ui/app.slint")),
             ("ui/ChatView.slint", include_str!("../ui/ChatView.slint")),
             ("ui/Sidebar.slint", include_str!("../ui/Sidebar.slint")),
-            ("ui/UserListItem.slint", include_str!("../ui/UserListItem.slint")),
-            ("ui/TransferPanel.slint", include_str!("../ui/TransferPanel.slint")),
-            ("ui/MessageBubble.slint", include_str!("../ui/MessageBubble.slint")),
+            (
+                "ui/UserListItem.slint",
+                include_str!("../ui/UserListItem.slint"),
+            ),
+            (
+                "ui/TransferPanel.slint",
+                include_str!("../ui/TransferPanel.slint"),
+            ),
+            (
+                "ui/MessageBubble.slint",
+                include_str!("../ui/MessageBubble.slint"),
+            ),
         ];
         let forbidden = [
             "SQLite",
