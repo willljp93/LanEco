@@ -36,6 +36,14 @@ export component Sidebar inherits Rectangle {
     in property <bool> overlay-mode: false;
     property <string> last-committed-status: "";
 
+    pure function is-channel-muted(name: string) -> bool {
+        (root.muted-channels.length > 0 && root.muted-channels[0] == name) ||
+        (root.muted-channels.length > 1 && root.muted-channels[1] == name) ||
+        (root.muted-channels.length > 2 && root.muted-channels[2] == name) ||
+        (root.muted-channels.length > 3 && root.muted-channels[3] == name) ||
+        (root.muted-channels.length > 4 && root.muted-channels[4] == name)
+    }
+
     init => {
         root.last-committed-status = root.status-message;
     }
@@ -338,14 +346,6 @@ export component Sidebar inherits Rectangle {
                 channels-scroll := ScrollView {
                     min-width: 0px;
                     height: Math.min(144px, channels-col.preferred-height);
-
-    pure function is-channel-muted(name: string) -> bool {
-        root.muted-channels.length > 0 && root.muted-channels[0] == name ||
-        root.muted-channels.length > 1 && root.muted-channels[1] == name ||
-        root.muted-channels.length > 2 && root.muted-channels[2] == name ||
-        root.muted-channels.length > 3 && root.muted-channels[3] == name ||
-        root.muted-channels.length > 4 && root.muted-channels[4] == name
-    }
 
                     channels-col := VerticalLayout {
                         width: channels-scroll.visible-width;
