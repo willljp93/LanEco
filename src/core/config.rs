@@ -523,23 +523,11 @@ impl From<AppearanceConfigRaw> for AppearanceConfig {
         };
 
         let floating_opacity = if let Some(f) = raw.floating_opacity {
-            if f < 50 {
-                90
-            } else {
-                f.clamp(50, 100)
-            }
+            if f < 50 { 90 } else { f.clamp(50, 100) }
         } else if let Some(a) = raw.acrylic_opacity {
-            if a < 50 {
-                90
-            } else {
-                a.clamp(50, 100)
-            }
+            if a < 50 { 90 } else { a.clamp(50, 100) }
         } else if let Some(n) = raw.notification_opacity {
-            if n < 50 {
-                90
-            } else {
-                n.clamp(50, 100)
-            }
+            if n < 50 { 90 } else { n.clamp(50, 100) }
         } else {
             def.floating_opacity
         };
