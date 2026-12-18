@@ -623,25 +623,6 @@ impl AppConfig {
     }
 }
 
-pub fn format_build_label(
-    version: &str,
-    build_number: Option<&str>,
-    git_sha: Option<&str>,
-) -> String {
-    let clean_ver = version.trim();
-    let clean_build = build_number.map(str::trim).filter(|s| !s.is_empty());
-    let clean_sha = git_sha
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|s| s.chars().take(7).collect::<String>());
-    match (clean_build, clean_sha) {
-        (Some(num), Some(sha)) => format!("LanEco v{clean_ver} · build {num} ({sha})"),
-        (Some(num), None) => format!("LanEco v{clean_ver} · build {num}"),
-        (None, Some(sha)) => format!("LanEco v{clean_ver} · local ({sha})"),
-        (None, None) => format!("LanEco v{clean_ver} · local (dev)"),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -754,22 +735,6 @@ blur_intensity = 0
         );
         assert!(!uncollapse_left.left_overlay);
         assert!(uncollapse_left.right_overlay);
-    }
-
-    #[test]
-    fn build_label_formats_ci_and_local_variants() {
-        assert_eq!(
-            format_build_label("0.1.0", Some("108"), Some("753f64d999")),
-            "LanEco v0.1.0 · build 108 (753f64d)"
-        );
-        assert_eq!(
-            format_build_label("0.1.0", None, Some("753f64d")),
-            "LanEco v0.1.0 · local (753f64d)"
-        );
-        assert_eq!(
-            format_build_label("0.1.0", None, None),
-            "LanEco v0.1.0 · local (dev)"
-        );
     }
 
     #[test]
