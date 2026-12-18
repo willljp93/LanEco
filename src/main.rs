@@ -7904,20 +7904,22 @@ fn run() -> Result<()> {
                             text,
                             ..
                         } => {
-                            play_sound_for_event(&cfg.notifications, SoundEvent::PublicMessage);
-                            if cfg.notifications.enable_toast && !vis_events.load(Ordering::SeqCst)
-                            {
-                                let title = if cfg.notifications.toast_show_channel {
-                                    format!("{from_nick} en {channel}")
-                                } else {
-                                    from_nick.clone()
-                                };
-                                let body = if cfg.notifications.toast_show_preview {
-                                    text.as_str()
-                                } else {
-                                    "Nuevo mensaje recibido"
-                                };
-                                show_toast_notification(&title, body);
+                            if !cfg.notifications.is_channel_muted(channel) {
+                                play_sound_for_event(&cfg.notifications, SoundEvent::PublicMessage);
+                                if cfg.notifications.enable_toast && !vis_events.load(Ordering::SeqCst)
+                                {
+                                    let title = if cfg.notifications.toast_show_channel {
+                                        format!("{from_nick} en {channel}")
+                                    } else {
+                                        from_nick.clone()
+                                    };
+                                    let body = if cfg.notifications.toast_show_preview {
+                                        text.as_str()
+                                    } else {
+                                        "Nuevo mensaje recibido"
+                                    };
+                                    show_toast_notification(&title, body);
+                                }
                             }
                         }
                         NetEvent::PrivateMessage {

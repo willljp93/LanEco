@@ -200,6 +200,12 @@ export struct SettingsData {
     dropzone-max-mb: string,
 }
 
+export struct SlashCommandItem {
+    name: string,
+    usage: string,
+    desc: string,
+}
+
 export global TooltipBar {
     in-out property <string> active-text: "";
     in-out property <length> anchor-x: 0px;
@@ -518,6 +524,8 @@ export component IconButton inherits Rectangle {
 
     width: Theme.ctrl-md;
     height: Theme.ctrl-md;
+    accessible-role: button;
+    accessible-label: root.tooltip != "" ? root.tooltip : root.icon-name;
     border-radius: Theme.radius-md;
     background: !root.enabled ? transparent :
         root.primary ? Theme.accent :
@@ -637,6 +645,9 @@ export component SettingCheckBox inherits Rectangle {
 
     min-height: 26px;
     min-width: 0px;
+    accessible-role: checkbox;
+    accessible-label: root.text;
+    accessible-checked: root.checked;
     border-radius: Theme.radius-sm;
     background: !root.enabled ? transparent :
         chk-touch.pressed ? Theme.surface-pressed :
@@ -721,8 +732,14 @@ export component SteppedPercentSlider inherits Rectangle {
     in property <bool> enabled: true;
     callback value-changed(float);
 
-    height: 30px;
-    min-width: 120px;
+    accessible-role: slider;
+    accessible-value: "" + Math.round(root.clamped-val);
+    accessible-value-minimum: root.minimum;
+    accessible-value-maximum: root.maximum;
+    accessible-value-step: root.step;
+
+    height: 42px;
+    min-width: 140px;
     border-radius: Theme.radius-sm;
     background: slider-focus.has-focus && root.enabled ? Theme.bg-hover : transparent;
     border-width: slider-focus.has-focus && root.enabled ? 1px : 0px;
@@ -732,7 +749,7 @@ export component SteppedPercentSlider inherits Rectangle {
     property <float> span: Math.max(1.0, root.maximum - root.minimum);
     property <float> clamped-val: Math.max(root.minimum, Math.min(root.maximum, root.value));
     property <float> ratio: (root.clamped-val - root.minimum) / root.span;
-    property <length> track-pad: 10px;
+    property <length> track-pad: 12px;
     property <length> usable-w: Math.max(1px, root.width - root.track-pad * 2);
 
     function commit-snapped(candidate: float) {
@@ -772,7 +789,7 @@ export component SteppedPercentSlider inherits Rectangle {
     // Pista base
     Rectangle {
         x: root.track-pad;
-        y: (parent.height - self.height) / 2;
+        y: 13px;
         width: root.usable-w;
         height: 5px;
         border-radius: 2.5px;
@@ -784,7 +801,7 @@ export component SteppedPercentSlider inherits Rectangle {
     // Relleno activo hasta el tramo seleccionado
     Rectangle {
         x: root.track-pad;
-        y: (parent.height - self.height) / 2;
+        y: 13px;
         width: Math.max(0px, root.usable-w * root.ratio);
         height: 5px;
         border-radius: 2.5px;
@@ -795,7 +812,7 @@ export component SteppedPercentSlider inherits Rectangle {
     for tick in [0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100]: Rectangle {
         visible: tick >= root.minimum && tick <= root.maximum;
         x: root.track-pad + root.usable-w * ((tick - root.minimum) / root.span) - self.width / 2;
-        y: (parent.height - self.height) / 2;
+        y: 10px;
         width: 2px;
         height: (tick == root.minimum || tick == 50 || tick == root.maximum) ? 11px : 7px;
         border-radius: 1px;
@@ -806,7 +823,7 @@ export component SteppedPercentSlider inherits Rectangle {
     // Indicador circular (Thumb)
     Rectangle {
         x: root.track-pad + root.usable-w * root.ratio - self.width / 2;
-        y: (parent.height - self.height) / 2;
+        y: 15.5px - self.height / 2;
         width: slider-touch.pressed ? 18px : (slider-touch.has-hover ? 17px : 15px);
         height: self.width;
         border-radius: self.width / 2;
@@ -826,6 +843,25 @@ export component SteppedPercentSlider inherits Rectangle {
             border-radius: 2.5px;
             background: Theme.accent-ink;
         }
+    }
+
+    // Etiquetas de rango mínimo y máximo en los extremos
+    Text {
+        x: root.track-pad;
+        y: parent.height - self.height - 1px;
+        text: Math.round(root.minimum) + "%";
+        color: Theme.text-muted;
+        font-size: Theme.type-micro;
+        font-weight: 600;
+    }
+
+    Text {
+        x: root.track-pad + root.usable-w - self.width;
+        y: parent.height - self.height - 1px;
+        text: Math.round(root.maximum) + "%";
+        color: Theme.text-muted;
+        font-size: Theme.type-micro;
+        font-weight: 600;
     }
 
     slider-touch := TouchArea {

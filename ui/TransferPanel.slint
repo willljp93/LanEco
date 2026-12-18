@@ -259,7 +259,7 @@ export component TransferPanel inherits Rectangle {
                             horizontal-alignment: center;
                         }
                         Text {
-                            text: "Haz clic en cualquier contacto de la red para ver su IP, PeerId, estado de confianza TOFU y acciones rápidas.";
+                            text: "Selecciona un contacto para ver su dirección de red, verificación y acciones rápidas.";
                             color: Theme.text-secondary;
                             font-size: Theme.type-secondary;
                             wrap: word-wrap;
@@ -361,7 +361,7 @@ export component TransferPanel inherits Rectangle {
                                         padding: Theme.space-2 + 2px;
                                         spacing: 6px;
                                         Text {
-                                            text: "Peer ID (Huella)";
+                                            text: "ID del equipo";
                                             color: Theme.text-muted;
                                             font-size: Theme.type-caption;
                                             font-weight: 600;
@@ -374,7 +374,7 @@ export component TransferPanel inherits Rectangle {
                                         }
                                         Rectangle { height: 1px; background: Theme.divider; }
                                         Text {
-                                            text: "Dirección Red / QUIC";
+                                            text: "Dirección de red";
                                             color: Theme.text-muted;
                                             font-size: Theme.type-caption;
                                             font-weight: 600;
@@ -387,14 +387,14 @@ export component TransferPanel inherits Rectangle {
                                         }
                                         Rectangle { height: 1px; background: Theme.divider; }
                                         Text {
-                                            text: "Confianza";
+                                            text: "Estado de confianza";
                                             color: Theme.text-muted;
                                             font-size: Theme.type-caption;
                                             font-weight: 600;
                                         }
                                         Text {
-                                            text: peer.trust;
-                                            color: peer.trust == "Verificado (TOFU)" ? Theme.success-fg : Theme.text-primary;
+                                            text: peer.trust == "Verificado (TOFU)" ? "De confianza" : peer.trust;
+                                            color: (peer.trust == "Verificado (TOFU)" || peer.trust == "De confianza") ? Theme.success-fg : Theme.text-primary;
                                             font-size: Theme.type-secondary;
                                             font-weight: 600;
                                         }
@@ -413,7 +413,7 @@ export component TransferPanel inherits Rectangle {
                                         spacing: 6px;
                                         Button {
                                             horizontal-stretch: 1;
-                                            text: "Fijar TOFU";
+                                            text: "Marcar de confianza";
                                             clicked => { root.pin-peer-clicked(peer.peer-id); }
                                         }
                                         Button {
@@ -450,7 +450,7 @@ export component TransferPanel inherits Rectangle {
                                 }
                             }
                             Text {
-                                text: "Tu nodo local (" + root.nickname + ")";
+                                text: "Tu equipo (" + root.nickname + ")";
                                 color: Theme.text-primary;
                                 font-size: Theme.type-secondary;
                                 font-weight: 700;
@@ -463,19 +463,19 @@ export component TransferPanel inherits Rectangle {
                                 height: 26px;
                                 icon-size: 14px;
                                 icon-name: "copy";
-                                tooltip: "Copiar tu PeerId criptográfico";
+                                tooltip: "Copiar tu identificador";
                                 clicked => { root.copy-peer-id-clicked(); }
                             }
                         }
 
                         Text {
-                            text: "Perfil: " + root.active-profile + " · Puerto QUIC: " + root.quic-port;
+                            text: "Perfil: " + root.active-profile + " · Puerto: " + root.quic-port;
                             color: Theme.text-secondary;
                             font-size: Theme.type-secondary;
                             wrap: word-wrap;
                         }
                         Text {
-                            text: "PeerId: " + root.local-peer-short;
+                            text: "ID: " + root.local-peer-short;
                             color: Theme.text-muted;
                             font-size: Theme.type-caption;
                             wrap: word-wrap;
@@ -854,7 +854,7 @@ export component TransferPanel inherits Rectangle {
                                 FluentIcon { width: 15px; height: 15px; icon-name: "clipboard"; icon-color: Theme.channel-accent; }
                             }
                             Text {
-                                text: "Portapapeles LAN (TOFU)";
+                                text: "Portapapeles compartido";
                                 color: Theme.text-primary;
                                 font-size: Theme.type-body;
                                 font-weight: 700;
@@ -865,8 +865,8 @@ export component TransferPanel inherits Rectangle {
 
                         Text {
                             text: root.enable-shared-clipboard
-                                ? "Comparte texto del portapapeles únicamente con pares verificados."
-                                : "Portapapeles compartido desactivado en Configuración.";
+                                ? "Comparte texto del portapapeles únicamente con contactos de confianza."
+                                : "Activa esta función en Ajustes para compartir el portapapeles.";
                             color: Theme.text-secondary;
                             font-size: Theme.type-caption;
                             wrap: word-wrap;
@@ -934,7 +934,7 @@ export component TransferPanel inherits Rectangle {
                         padding: Theme.space-4;
                         spacing: Theme.space-2;
                         Text {
-                            text: "Buzón LAN vacío";
+                            text: "Buzón compartido vacío";
                             color: Theme.text-primary;
                             font-size: Theme.type-body;
                             font-weight: 700;

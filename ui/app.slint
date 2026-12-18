@@ -108,6 +108,8 @@ export component MainWindow inherits Window {
     in-out property <bool> show-details-panel: true;
     in-out property <int> details-tab: 0;
     in-out property <bool> overlay-sidebars: false;
+    in-out property <bool> show-clear-confirm: false;
+    in-out property <bool> show-discard-confirm: false;
 
     callback send-input(string);
     callback typing-edited(string);
@@ -407,8 +409,8 @@ export component MainWindow inherits Window {
     background: transparent;
     preferred-width: 1180px;
     preferred-height: 760px;
-    min-width: 520px;
-    min-height: 440px;
+    min-width: 360px;
+    min-height: 480px;
 
     key-scope := FocusScope {
         width: 100%;
@@ -550,7 +552,7 @@ export component MainWindow inherits Window {
                     root.close-chat-tab-clicked(id, kind);
                 }
                 clear-chat-clicked => {
-                    root.clear-chat-clicked();
+                    root.show-clear-confirm = true;
                 }
                 open-private-chat(pid, pnick) => {
                     root.open-private-clicked(pid, pnick);
@@ -2169,10 +2171,14 @@ export component MainWindow inherits Window {
                                 Button {
                                     text: root.settings-dirty ? "Descartar" : "Cerrar";
                                     clicked => {
-                                        TooltipBar.clear();
-                                        root.open-settings-requested();
-                                        root.settings-dirty = false;
-                                        root.show-settings = false;
+                                        if (root.settings-dirty) {
+                                            root.show-discard-confirm = true;
+                                        } else {
+                                            TooltipBar.clear();
+                                            root.open-settings-requested();
+                                            root.settings-dirty = false;
+                                            root.show-settings = false;
+                                        }
                                     }
                                 }
                             }
@@ -2181,22 +2187,25 @@ export component MainWindow inherits Window {
                                 Button {
                                     text: "Guardar cambios";
                                     primary: true;
+                                    enabled: root.settings-dirty;
                                     clicked => {
-                                        TooltipBar.clear();
-                                        root.save-settings(root.settings);
-                                        root.apply-theme-mode(root.settings.theme-index);
-                                        root.apply-appearance(
-                                            root.settings.accent-index,
-                                            root.settings.layout-index,
-                                            root.settings.show-avatars-in-chat,
-                                            root.settings.message-density,
-                                            root.settings.bubble-radius,
-                                            root.settings.chat-bg-preset,
-                                            Theme.chat-bg-custom-color,
-                                        );
-                                        root.set-overlay-sidebars(root.settings.overlay-sidebars);
-                                        root.settings-dirty = false;
-                                        root.show-settings = false;
+                                        if (root.settings-dirty) {
+                                            TooltipBar.clear();
+                                            root.save-settings(root.settings);
+                                            root.apply-theme-mode(root.settings.theme-index);
+                                            root.apply-appearance(
+                                                root.settings.accent-index,
+                                                root.settings.layout-index,
+                                                root.settings.show-avatars-in-chat,
+                                                root.settings.message-density,
+                                                root.settings.bubble-radius,
+                                                root.settings.chat-bg-preset,
+                                                Theme.chat-bg-custom-color,
+                                            );
+                                            root.set-overlay-sidebars(root.settings.overlay-sidebars);
+                                            root.settings-dirty = false;
+                                            root.show-settings = false;
+                                        }
                                     }
                                 }
                             }
@@ -3598,6 +3607,86 @@ export component MainWindow inherits Window {
                 font-weight: 600;
                 overflow: elide;
                 vertical-alignment: center;
+            }
+        }
+    }
+
+    // Modal de confirmación para vaciar historial
+    if root.show-clear-confirm: Rectangle {
+        width: 100%;
+        height: 100%;
+        background: Theme.modal-scrim;
+        TouchArea { clicked => { root.show-clear-confirm = false; } }
+        Rectangle {
+            width: Math.min(400px, root.width - 32px);
+            height: 180px;
+            x: (root.width - self.width) / 2;
+            y: (root.height - self.height) / 2;
+            border-radius: Theme.radius-lg;
+            background: Theme.glass-base;
+            backdrop-blur: Theme.blur-md;
+            border-width: 1px;
+            border-color: Theme.glass-border;
+            TouchArea {}
+            VerticalLayout {
+                padding: Theme.space-4;
+                spacing: Theme.space-3;
+                Text { text: "Vaciar historial"; color: Theme.text-primary; font-size: 16px; font-weight: 700; }
+                Text { text: "¿Estás seguro de que deseas vaciar el historial visible de este chat? Esta acción no se puede deshacer."; color: Theme.text-secondary; font-size: Theme.type-body; wrap: word-wrap; }
+                HorizontalLayout {
+                    spacing: Theme.space-2;
+                    Rectangle { horizontal-stretch: 1; }
+                    Button { text: "Cancelar"; clicked => { root.show-clear-confirm = false; } }
+                    Button {
+                        text: "Vaciar historial";
+                        primary: true;
+                        clicked => {
+                            root.clear-chat-clicked();
+                            root.show-clear-confirm = false;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Modal de confirmación para descartar cambios en Ajustes
+    if root.show-discard-confirm: Rectangle {
+        width: 100%;
+        height: 100%;
+        background: Theme.modal-scrim;
+        TouchArea { clicked => { root.show-discard-confirm = false; } }
+        Rectangle {
+            width: Math.min(420px, root.width - 32px);
+            height: 190px;
+            x: (root.width - self.width) / 2;
+            y: (root.height - self.height) / 2;
+            border-radius: Theme.radius-lg;
+            background: Theme.glass-base;
+            backdrop-blur: Theme.blur-md;
+            border-width: 1px;
+            border-color: Theme.glass-border;
+            TouchArea {}
+            VerticalLayout {
+                padding: Theme.space-4;
+                spacing: Theme.space-3;
+                Text { text: "Descartar cambios no guardados"; color: Theme.text-primary; font-size: 16px; font-weight: 700; }
+                Text { text: "Tienes cambios sin guardar en Ajustes. ¿Deseas descartarlos y revertir las modificaciones?"; color: Theme.text-secondary; font-size: Theme.type-body; wrap: word-wrap; }
+                HorizontalLayout {
+                    spacing: Theme.space-2;
+                    Rectangle { horizontal-stretch: 1; }
+                    Button { text: "Seguir editando"; clicked => { root.show-discard-confirm = false; } }
+                    Button {
+                        text: "Descartar cambios";
+                        primary: true;
+                        clicked => {
+                            root.open-settings-requested();
+                            root.settings-dirty = false;
+                            root.show-discard-confirm = false;
+                            root.show-settings = false;
+                        }
+                    }
+                }
             }
         }
     }

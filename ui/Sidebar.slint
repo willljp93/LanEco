@@ -14,11 +14,13 @@ export component Sidebar inherits Rectangle {
     in property <string> private-target-nick: "";
     in property <[PeerItem]> peers: [];
     in property <string> selected-peer-id: "";
+    in property <[string]> muted-channels: [];
 
     callback status-changed(int, string);
     callback status-saved(int, string);
     callback select-avatar-clicked();
     callback channel-selected(string);
+    callback channel-context-requested(string);
     callback leave-channel-clicked(string);
     callback open-join-channel();
     callback exit-private-clicked();
@@ -116,7 +118,7 @@ export component Sidebar inherits Rectangle {
                     height: 30px;
                     icon-size: 15px;
                     icon-name: "search";
-                    tooltip: "Búsqueda global en historial (Ctrl+K)";
+                    tooltip: "Buscar en todas las conversaciones (Ctrl+K)";
                     clicked => { root.open-global-search-clicked(); }
                 }
                 IconButton {
@@ -124,7 +126,7 @@ export component Sidebar inherits Rectangle {
                     height: 30px;
                     icon-size: 16px;
                     icon-name: "settings";
-                    tooltip: "Abrir configuración de LanEco";
+                    tooltip: "Abrir Ajustes de LanEco";
                     clicked => { root.open-settings-clicked(); }
                 }
                 if root.overlay-mode: IconButton {
@@ -337,6 +339,15 @@ export component Sidebar inherits Rectangle {
                     min-width: 0px;
                     height: Math.min(144px, channels-col.preferred-height);
 
+    pure function is-channel-muted(name: string) -> bool {
+        for m in root.muted-channels: {
+            if (m == name) {
+                return true;
+            }
+        }
+        return false;
+    }
+
                     channels-col := VerticalLayout {
                         width: channels-scroll.visible-width;
                         spacing: 2px;
@@ -359,6 +370,11 @@ export component Sidebar inherits Rectangle {
                             ch-touch := TouchArea {
                                 mouse-cursor: pointer;
                                 clicked => { root.channel-selected(ch); }
+                                pointer-event(event) => {
+                                    if (event.kind == PointerEventKind.up && event.button == PointerEventButton.right) {
+                                        root.channel-context-requested(ch);
+                                    }
+                                }
                             }
 
                             HorizontalLayout {
@@ -399,6 +415,16 @@ export component Sidebar inherits Rectangle {
                                     min-width: 0px;
                                     horizontal-stretch: 1;
                                     vertical-alignment: center;
+                                }
+
+                                if root.is-channel-muted(ch): VerticalLayout {
+                                    alignment: center;
+                                    FluentIcon {
+                                        width: 13px;
+                                        height: 13px;
+                                        icon-name: "bell";
+                                        icon-color: Theme.text-muted;
+                                    }
                                 }
 
                                 if ch != "#Main": VerticalLayout {
@@ -488,14 +514,14 @@ export component Sidebar inherits Rectangle {
                     spacing: Theme.space-1;
                     SectionHeader {
                         horizontal-stretch: 1;
-                        title: "USUARIOS EN RED (" + root.peers.length + ")";
+                        title: "CONTACTOS EN LÍNEA (" + root.peers.length + ")";
                     }
                     IconButton {
                         width: 26px;
                         height: 26px;
                         icon-size: 14px;
                         icon-name: "refresh";
-                        tooltip: "Buscar nuevamente nodos en la red LAN";
+                        tooltip: "Actualizar contactos en la red";
                         clicked => { root.rediscover-clicked(); }
                     }
                 }
@@ -521,14 +547,14 @@ export component Sidebar inherits Rectangle {
                             }
                         }
                         Text {
-                            text: "Buscando nodos en LAN...";
+                            text: "Buscando contactos en tu red local...";
                             color: Theme.text-secondary;
                             font-size: Theme.type-secondary;
                             font-weight: 600;
                             horizontal-alignment: center;
                         }
                         Text {
-                            text: "mDNS / Multicast activo";
+                            text: "Detección automática activa";
                             color: Theme.text-muted;
                             font-size: Theme.type-caption;
                             horizontal-alignment: center;

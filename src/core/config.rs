@@ -148,6 +148,7 @@ pub struct NotificationsConfig {
     pub toast_app_name: String,
     pub toast_show_preview: bool,
     pub toast_show_channel: bool,
+    pub muted_channels: Vec<String>,
     pub sounds: SoundsConfig,
 }
 
@@ -162,7 +163,30 @@ impl Default for NotificationsConfig {
             toast_app_name: "LanEco".to_string(),
             toast_show_preview: true,
             toast_show_channel: true,
+            muted_channels: Vec::new(),
             sounds: SoundsConfig::default(),
+        }
+    }
+}
+
+impl NotificationsConfig {
+    pub fn is_channel_muted(&self, ch: &str) -> bool {
+        self.muted_channels
+            .iter()
+            .any(|c| c.eq_ignore_ascii_case(ch))
+    }
+
+    pub fn toggle_channel_mute(&mut self, ch: &str) -> bool {
+        if let Some(pos) = self
+            .muted_channels
+            .iter()
+            .position(|c| c.eq_ignore_ascii_case(ch))
+        {
+            self.muted_channels.remove(pos);
+            false
+        } else {
+            self.muted_channels.push(ch.to_string());
+            true
         }
     }
 }
@@ -250,8 +274,8 @@ impl Default for TransfersConfig {
     }
 }
 
-pub const MIN_WINDOW_WIDTH: u32 = 520;
-pub const MIN_WINDOW_HEIGHT: u32 = 440;
+pub const MIN_WINDOW_WIDTH: u32 = 360;
+pub const MIN_WINDOW_HEIGHT: u32 = 480;
 pub const DEFAULT_WINDOW_WIDTH: u32 = 1180;
 pub const DEFAULT_WINDOW_HEIGHT: u32 = 760;
 
@@ -499,11 +523,23 @@ impl From<AppearanceConfigRaw> for AppearanceConfig {
         };
 
         let floating_opacity = if let Some(f) = raw.floating_opacity {
-            f.clamp(50, 100)
+            if f < 50 {
+                90
+            } else {
+                f.clamp(50, 100)
+            }
         } else if let Some(a) = raw.acrylic_opacity {
-            a.clamp(50, 100)
+            if a < 50 {
+                90
+            } else {
+                a.clamp(50, 100)
+            }
         } else if let Some(n) = raw.notification_opacity {
-            n.clamp(50, 100)
+            if n < 50 {
+                90
+            } else {
+                n.clamp(50, 100)
+            }
         } else {
             def.floating_opacity
         };
@@ -657,14 +693,14 @@ blur_intensity = 0
             };
         }
         let left_overlay = if prev_left_overlay {
-            width_px < 840.0
-        } else {
             width_px < 780.0
+        } else {
+            width_px < 740.0
         };
         let right_overlay = if prev_right_overlay {
-            width_px < 1080.0
+            width_px < 900.0
         } else {
-            width_px < 1020.0
+            width_px < 880.0
         };
         SidebarBreakpoints {
             left_overlay,
@@ -679,31 +715,31 @@ blur_intensity = 0
         assert!(!wide.left_overlay);
         assert!(!wide.right_overlay);
 
-        // Ventana media (900 px): izquierda fija, derecha en overlay
-        let med = compute_responsive_sidebars(900.0, wide.left_overlay, wide.right_overlay, false);
+        // Ventana media (850 px): izquierda acoplada, derecha en overlay (< 880 px)
+        let med = compute_responsive_sidebars(850.0, wide.left_overlay, wide.right_overlay, false);
         assert!(!med.left_overlay);
         assert!(med.right_overlay);
 
-        // Histéresis derecha: a 1050 px sigue en overlay porque no supera 1080 px
+        // Histéresis derecha: a 890 px sigue en overlay porque no supera 900 px
         let hold_right =
-            compute_responsive_sidebars(1050.0, med.left_overlay, med.right_overlay, false);
+            compute_responsive_sidebars(890.0, med.left_overlay, med.right_overlay, false);
         assert!(!hold_right.left_overlay);
         assert!(hold_right.right_overlay);
 
-        // Ventana estrecha (700 px): ambas en overlay
+        // Ventana estrecha (700 px): ambas en overlay (< 740 px izquierda)
         let narrow = compute_responsive_sidebars(700.0, false, true, false);
         assert!(narrow.left_overlay);
         assert!(narrow.right_overlay);
 
-        // Histéresis izquierda: a 810 px sigue en overlay hasta llegar a >= 840 px
+        // Histéresis izquierda: a 760 px sigue en overlay hasta llegar a >= 780 px
         let hold_left =
-            compute_responsive_sidebars(810.0, narrow.left_overlay, narrow.right_overlay, false);
+            compute_responsive_sidebars(760.0, narrow.left_overlay, narrow.right_overlay, false);
         assert!(hold_left.left_overlay);
         assert!(hold_left.right_overlay);
 
-        // Al llegar a 840 px vuelve a acoplarse la izquierda
+        // Al llegar a 780 px vuelve a acoplarse la izquierda
         let uncollapse_left = compute_responsive_sidebars(
-            840.0,
+            780.0,
             hold_left.left_overlay,
             hold_left.right_overlay,
             false,
