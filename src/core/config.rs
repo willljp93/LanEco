@@ -176,6 +176,8 @@ impl NotificationsConfig {
             .any(|c| c.eq_ignore_ascii_case(ch))
     }
 
+    // Usado por la acción de silenciar/activar canal desde el menú contextual de la UI.
+    #[allow(dead_code)]
     pub fn toggle_channel_mute(&mut self, ch: &str) -> bool {
         if let Some(pos) = self
             .muted_channels
