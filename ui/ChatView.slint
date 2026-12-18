@@ -2409,7 +2409,7 @@ export component ChatView inherits Rectangle {
                                         }
                                         if (event.text == Key.Tab || (event.text == Key.Return && !event.modifiers.shift)) {
                                             if (root.selected-slash-index >= 0 && root.selected-slash-index < root.slash-suggestions.length) {
-                                                root.slash-suggestion-selected(root.slash-suggestions[root.selected-slash-index].syntax);
+                                                root.slash-suggestion-selected(root.slash-suggestions[root.selected-slash-index].usage);
                                                 root.show-slash-suggestions = false;
                                                 return EventResult.accept;
                                             }
