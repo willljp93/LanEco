@@ -62,7 +62,7 @@ struct TrayIds {
 
 fn format_tooltip(profile_name: &str, unread: usize) -> String {
     let base = if profile_name == "default" {
-        "LanEco P2P".to_string()
+        "LanEco".to_string()
     } else {
         format!("LanEco [{profile_name}]")
     };
@@ -111,7 +111,7 @@ impl TrayController {
         let status_sub = Submenu::new("Estado", true);
         let s_avail = MenuItem::new("Disponible", true, None);
         let s_away = MenuItem::new("Ausente", true, None);
-        let s_dnd = MenuItem::new("No molestar (DND)", true, None);
+        let s_dnd = MenuItem::new("No molestar", true, None);
         let s_inv = MenuItem::new("Invisible", true, None);
         status_sub.append_items(&[&s_avail, &s_away, &s_dnd, &s_inv])?;
 

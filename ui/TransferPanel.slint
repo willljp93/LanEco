@@ -87,6 +87,8 @@ export component TransferPanel inherits Rectangle {
                     Rectangle {
                         horizontal-stretch: 1;
                         min-width: 0px;
+                        accessible-role: tab;
+                        accessible-label: "Detalles";
                         border-radius: Theme.radius-sm;
                         background: root.active-tab == 0 ? Theme.surface-high : transparent;
                         border-width: root.active-tab == 0 ? 1px : 0px;
@@ -110,6 +112,8 @@ export component TransferPanel inherits Rectangle {
                     Rectangle {
                         horizontal-stretch: 1.15;
                         min-width: 0px;
+                        accessible-role: tab;
+                        accessible-label: "Envíos";
                         border-radius: Theme.radius-sm;
                         background: root.active-tab == 1 ? Theme.surface-high : transparent;
                         border-width: root.active-tab == 1 ? 1px : 0px;
@@ -158,6 +162,8 @@ export component TransferPanel inherits Rectangle {
                     Rectangle {
                         horizontal-stretch: 1.1;
                         min-width: 0px;
+                        accessible-role: tab;
+                        accessible-label: "Buzón";
                         border-radius: Theme.radius-sm;
                         background: root.active-tab == 2 ? Theme.surface-high : transparent;
                         border-width: root.active-tab == 2 ? 1px : 0px;
@@ -393,8 +399,8 @@ export component TransferPanel inherits Rectangle {
                                             font-weight: 600;
                                         }
                                         Text {
-                                            text: peer.trust == "Verificado (TOFU)" ? "De confianza" : peer.trust;
-                                            color: (peer.trust == "Verificado (TOFU)" || peer.trust == "De confianza") ? Theme.success-fg : Theme.text-primary;
+                                            text: peer.trust;
+                                            color: peer.trust == "De confianza" ? Theme.success-fg : Theme.text-primary;
                                             font-size: Theme.type-secondary;
                                             font-weight: 600;
                                         }
@@ -825,7 +831,7 @@ export component TransferPanel inherits Rectangle {
             }
         }
 
-        // Pestaña 2: Buzón compartido LAN (Dropzone) y Portapapeles TOFU
+        // Pestaña 2: Buzón compartido y Portapapeles compartido
         if root.active-tab == 2: dropzone-scroll := ScrollView {
             vertical-stretch: 1;
             min-height: 0px;
@@ -837,7 +843,7 @@ export component TransferPanel inherits Rectangle {
                 spacing: Theme.space-3;
                 alignment: start;
 
-                // Sección 1: Portapapeles compartido (TOFU)
+                // Sección 1: Portapapeles compartido
                 SurfaceCard {
                     card-bg: (root.overlay-mode || Theme.window-is-acrylic) && Theme.glass-enabled ? Theme.glass-surface : Theme.surface-med;
                     card-border: root.overlay-mode ? Theme.glass-border : Theme.border-subtle;

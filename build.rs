@@ -3,8 +3,50 @@ use std::error::Error;
 use std::f32::consts::PI;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
+
+fn resolve_build_label() -> String {
+    let version = env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.1.0".to_string());
+    let build_number = env::var("LANECO_BUILD_NUMBER").unwrap_or_default();
+    let build_number = build_number.trim();
+    let raw_sha = env::var("LANECO_GIT_SHA").unwrap_or_default();
+    let mut short_sha: String = raw_sha.trim().chars().take(7).collect();
+
+    if short_sha.is_empty()
+        && let Ok(out) = Command::new("git")
+            .args(["rev-parse", "--short=7", "HEAD"])
+            .output()
+        && out.status.success()
+    {
+        short_sha = String::from_utf8_lossy(&out.stdout)
+            .trim()
+            .chars()
+            .take(7)
+            .collect();
+    }
+
+    if !build_number.is_empty() {
+        if short_sha.is_empty() {
+            format!("LanEco v{version} · build {build_number}")
+        } else {
+            format!("LanEco v{version} · build {build_number} ({short_sha})")
+        }
+    } else if !short_sha.is_empty() {
+        format!("LanEco v{version} · local ({short_sha})")
+    } else {
+        format!("LanEco v{version} · local (dev)")
+    }
+}
 
 fn main() -> Result<(), Box<dyn Error>> {
+    println!("cargo:rerun-if-changed=Cargo.toml");
+    println!("cargo:rerun-if-env-changed=LANECO_BUILD_NUMBER");
+    println!("cargo:rerun-if-env-changed=LANECO_GIT_SHA");
+    if Path::new(".git/HEAD").exists() {
+        println!("cargo:rerun-if-changed=.git/HEAD");
+    }
+    println!("cargo:rustc-env=LANECO_BUILD_LABEL={}", resolve_build_label());
+
     println!("cargo:rerun-if-changed=ui");
     println!("cargo:rerun-if-changed=app.manifest");
     println!("cargo:rerun-if-changed=assets/icon.ico");
@@ -29,7 +71,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     if env::var("CARGO_CFG_TARGET_OS").unwrap_or_default() == "windows" {
         let mut res = winresource::WindowsResource::new();
         res.set_manifest_file("app.manifest");
-        res.set("FileDescription", "LanEco - Mensajeria P2P LAN/VLAN");
+        res.set("FileDescription", "LanEco - Mensajeria LAN/VLAN");
         res.set("ProductName", "LanEco");
         res.set("OriginalFilename", "laneco.exe");
 

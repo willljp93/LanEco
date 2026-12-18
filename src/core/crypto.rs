@@ -243,8 +243,8 @@ pub enum TofuDecision {
 impl TofuDecision {
     pub fn label(self) -> &'static str {
         match self {
-            Self::FirstUseUnpinned => "TOFU (Nuevo)",
-            Self::VerifiedPinned => "Verificado",
+            Self::FirstUseUnpinned => "Primer contacto",
+            Self::VerifiedPinned => "De confianza",
             Self::PinnedKeyMismatch => "ALERTA: Clave modificada",
             Self::Blocked => "Bloqueado",
         }

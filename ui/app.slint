@@ -22,8 +22,9 @@ import {
     SteppedPercentSlider,
     SettingsCard,
     TooltipBar,
+    SlashCommandItem,
 } from "./theme.slint";
-export { PeerItem, ChatMessageItem, ChatTabItem, TransferItem, SettingsData, DropzoneItem, SearchResultItem }
+export { PeerItem, ChatMessageItem, ChatTabItem, TransferItem, SettingsData, DropzoneItem, SearchResultItem, SlashCommandItem }
 import { Sidebar } from "./Sidebar.slint";
 import { ChatView } from "./ChatView.slint";
 import { TransferPanel } from "./TransferPanel.slint";
@@ -41,7 +42,7 @@ export component MainWindow inherits Window {
     in property <string> storage-info: "";
     in property <[string]> channels: ["#Main"];
     in-out property <string> active-channel: "#Main";
-    in property <string> channel-topic: "Canal general P2P";
+    in property <string> channel-topic: "Conversación general de la red";
     in-out property <string> private-target-id: "";
     in-out property <string> private-target-nick: "";
     in-out property <int> reply-to-id: 0;
@@ -101,15 +102,27 @@ export component MainWindow inherits Window {
     in-out property <bool> show-settings: false;
     in-out property <bool> settings-dirty: false;
     in-out property <int> settings-tab: 0;
-    in-out property <string> backdrop-status-text: "Mica activo";
+    in-out property <string> backdrop-status-text: "Efecto suave activo";
     in-out property <int> effective-material: 1;
     in-out property <bool> show-channel-join: false;
     in-out property <bool> show-mass-compose: false;
+    in-out property <bool> show-poll-composer: false;
     in-out property <bool> show-details-panel: true;
     in-out property <int> details-tab: 0;
     in-out property <bool> overlay-sidebars: false;
     in-out property <bool> show-clear-confirm: false;
     in-out property <bool> show-discard-confirm: false;
+    in-out property <bool> exit-settings-after-discard: false;
+    in property <[string]> muted-channels: [];
+    in property <string> app-build-label: "LanEco v0.1.0 · local (dev)";
+    in property <[SlashCommandItem]> slash-suggestions: [];
+    in-out property <bool> show-slash-suggestions: false;
+    in-out property <int> selected-slash-index: 0;
+    in-out property <bool> is-nudge-shaking: false;
+    in-out property <bool> show-header-overflow: false;
+    in-out property <string> context-channel: "";
+    in-out property <bool> show-channel-topic-modal: false;
+    in-out property <string> channel-topic-draft: "";
 
     callback send-input(string);
     callback typing-edited(string);
@@ -194,6 +207,22 @@ export component MainWindow inherits Window {
     callback preview-window-appearance(int, float, float, int);
     callback preview-chat-bg-custom(string);
     callback preview-test-toast();
+    callback slash-suggestion-selected(string);
+    callback toggle-channel-mute-clicked(string);
+    callback set-channel-topic-requested(string, string);
+
+    pure function is-channel-muted(name: string) -> bool {
+        (root.muted-channels.length > 0 && root.muted-channels[0] == name) ||
+        (root.muted-channels.length > 1 && root.muted-channels[1] == name) ||
+        (root.muted-channels.length > 2 && root.muted-channels[2] == name) ||
+        (root.muted-channels.length > 3 && root.muted-channels[3] == name) ||
+        (root.muted-channels.length > 4 && root.muted-channels[4] == name) ||
+        (root.muted-channels.length > 5 && root.muted-channels[5] == name) ||
+        (root.muted-channels.length > 6 && root.muted-channels[6] == name) ||
+        (root.muted-channels.length > 7 && root.muted-channels[7] == name) ||
+        (root.muted-channels.length > 8 && root.muted-channels[8] == name) ||
+        (root.muted-channels.length > 9 && root.muted-channels[9] == name)
+    }
 
     property <int> scroll-seq: 0;
     property <int> jump-seq: 0;
@@ -214,8 +243,8 @@ export component MainWindow inherits Window {
             root.os-color-scheme = Palette.color-scheme;
             Theme.system-is-dark = Palette.color-scheme == ColorScheme.dark;
         }
-        root.narrow-left = root.width < 780px;
-        root.narrow-right = root.width < 1020px;
+        root.narrow-left = root.width <= 760px;
+        root.narrow-right = root.width <= 880px;
         root.show-details-panel = root.effective-show-details;
     }
 
@@ -292,7 +321,7 @@ export component MainWindow inherits Window {
         root.show-details-panel = root.effective-show-details;
     }
 
-    property <string> draft-text: "";
+    in-out property <string> draft-text: "";
     in-out property <string> selected-peer-id: "";
     property <string> selected-peer-nick: "";
     property <string> context-peer-id: "";
@@ -333,7 +362,11 @@ export component MainWindow inherits Window {
 
     changed show-settings => {
         TooltipBar.clear();
+        root.show-header-overflow = false;
+        root.context-channel = "";
+        root.show-channel-topic-modal = false;
         if (self.show-settings) {
+            self.settings-tab = 0;
             self.left-overlay-open = false;
             self.right-overlay-open = false;
             self.show-details-panel = self.effective-show-details;
@@ -370,21 +403,21 @@ export component MainWindow inherits Window {
 
     changed width => {
         if (self.narrow-left) {
-            if (self.width >= 840px) {
+            if (self.width >= 784px) {
                 self.narrow-left = false;
                 self.left-overlay-open = false;
             }
-        } else if (self.width < 780px) {
+        } else if (self.width <= 760px) {
             self.narrow-left = true;
             self.left-overlay-open = false;
         }
 
         if (self.narrow-right) {
-            if (self.width >= 1080px) {
+            if (self.width >= 904px) {
                 self.narrow-right = false;
                 self.right-overlay-open = false;
             }
-        } else if (self.width < 1020px) {
+        } else if (self.width <= 880px) {
             self.narrow-right = true;
             self.right-overlay-open = false;
         }
@@ -436,33 +469,107 @@ export component MainWindow inherits Window {
                 return EventResult.accept;
             }
             if (ev.text == Key.Escape) {
-                root.show-global-search = false;
-                root.show-msg-context = false;
-                root.show-forward-modal = false;
-                root.context-peer-id = "";
-                root.context-transfer-id = -1;
+                if (root.show-discard-confirm) {
+                    root.show-discard-confirm = false;
+                    root.exit-settings-after-discard = false;
+                    return EventResult.accept;
+                }
+                if (root.show-clear-confirm) {
+                    root.show-clear-confirm = false;
+                    return EventResult.accept;
+                }
+                if (root.show-channel-topic-modal) {
+                    root.show-channel-topic-modal = false;
+                    return EventResult.accept;
+                }
+                if (root.show-header-overflow) {
+                    root.show-header-overflow = false;
+                    return EventResult.accept;
+                }
+                if (root.context-channel != "") {
+                    root.context-channel = "";
+                    return EventResult.accept;
+                }
+                if (root.show-global-search) {
+                    root.show-global-search = false;
+                    return EventResult.accept;
+                }
+                if (root.show-forward-modal) {
+                    root.show-forward-modal = false;
+                    root.forward-is-batch = false;
+                    return EventResult.accept;
+                }
+                if (root.show-msg-context) {
+                    root.show-msg-context = false;
+                    return EventResult.accept;
+                }
+                if (root.context-peer-id != "") {
+                    root.context-peer-id = "";
+                    root.context-peer-nick = "";
+                    return EventResult.accept;
+                }
+                if (root.context-transfer-id >= 0) {
+                    root.context-transfer-id = -1;
+                    return EventResult.accept;
+                }
+                if (root.show-settings) {
+                    if (root.settings-dirty) {
+                        root.exit-settings-after-discard = true;
+                        root.show-discard-confirm = true;
+                    } else {
+                        TooltipBar.clear();
+                        root.open-settings-requested();
+                        root.settings-dirty = false;
+                        root.show-settings = false;
+                    }
+                    return EventResult.accept;
+                }
                 if (root.left-overlay-open || root.right-overlay-open) {
                     root.left-overlay-open = false;
                     root.right-overlay-open = false;
                     root.show-details-panel = root.effective-show-details;
                     return EventResult.accept;
                 }
+                if (root.show-slash-suggestions) {
+                    root.show-slash-suggestions = false;
+                    return EventResult.accept;
+                }
+                if (root.show-poll-composer) {
+                    root.show-poll-composer = false;
+                    return EventResult.accept;
+                }
+                if (root.show-in-chat-search) {
+                    root.show-in-chat-search = false;
+                    if (root.in-chat-search-query != "") {
+                        root.in-chat-search-query = "";
+                        root.in-chat-search-changed("");
+                    }
+                    return EventResult.accept;
+                }
+                if (root.show-mass-compose) {
+                    root.show-mass-compose = false;
+                    return EventResult.accept;
+                }
+                if (root.show-channel-join) {
+                    root.show-channel-join = false;
+                    return EventResult.accept;
+                }
                 if (root.selection-mode || root.selected-count > 0) {
                     root.clear-selection();
+                    return EventResult.accept;
                 }
                 return EventResult.accept;
             }
             return EventResult.reject;
         }
-    }
 
-    // Contenedor raíz con fondo adaptado al material DWM activo
+    // Contenedor raíz con fondo adaptado al material de ventana activo
     Rectangle {
         width: 100%;
         height: 100%;
         background: Theme.window-bg;
 
-    // Vista Principal (3 columnas Fluent con acoplamiento fluido y overlay con histéresis)
+    // Vista Principal (3 columnas con acoplamiento fluido y superposición con histéresis)
     if !root.show-settings: Rectangle {
         width: 100%;
         height: 100%;
@@ -475,6 +582,7 @@ export component MainWindow inherits Window {
             // Reservador izquierdo solo cuando la barra izquierda está acoplada
             Rectangle {
                 width: (!root.left-is-overlay && root.left-docked-open) ? root.active-sidebar-width : 0px;
+                animate width { duration: Theme.dur-med; easing: ease-out; }
             }
 
             ChatView {
@@ -529,8 +637,13 @@ export component MainWindow inherits Window {
                 voice-call-ptt-held <=> root.voice-call-ptt-held;
                 voice-peer-speaking: root.voice-peer-speaking;
                 ptt-hotkey-label: root.ptt-hotkey-label;
+                show-poll-composer <=> root.show-poll-composer;
                 selection-mode <=> root.selection-mode;
                 selected-count: root.selected-count;
+                slash-suggestions: root.slash-suggestions;
+                show-slash-suggestions <=> root.show-slash-suggestions;
+                selected-slash-index <=> root.selected-slash-index;
+                is-nudge-shaking: root.is-nudge-shaking;
 
                 send-input(txt) => { root.send-input(txt); }
                 typing-edited(txt) => { root.typing-edited(txt); }
@@ -668,11 +781,18 @@ export component MainWindow inherits Window {
                         root.left-docked-open = !root.left-docked-open;
                     }
                 }
+                slash-suggestion-selected(usage) => {
+                    root.slash-suggestion-selected(usage);
+                }
+                show-header-overflow-requested => {
+                    root.show-header-overflow = true;
+                }
             }
 
             // Reservador derecho solo cuando el panel derecho está acoplado
             Rectangle {
                 width: (!root.right-is-overlay && root.right-docked-open) ? root.active-details-width : 0px;
+                animate width { duration: Theme.dur-med; easing: ease-out; }
             }
         }
 
@@ -714,6 +834,8 @@ export component MainWindow inherits Window {
             private-target-nick: root.private-target-nick;
             peers: root.peers;
             selected-peer-id: root.selected-peer-id;
+            muted-channels: root.muted-channels;
+            app-build-label: root.app-build-label;
 
             status-changed(idx, msg) => { root.status-changed(idx, msg); }
             status-saved(idx, msg) => { root.status-saved(idx, msg); }
@@ -723,6 +845,9 @@ export component MainWindow inherits Window {
                 if (root.left-is-overlay) {
                     root.left-overlay-open = false;
                 }
+            }
+            channel-context-requested(ch) => {
+                root.context-channel = ch;
             }
             leave-channel-clicked(ch) => {
                 root.leave-channel-clicked(ch);
@@ -963,7 +1088,7 @@ export component MainWindow inherits Window {
                             }
                         }
                         Text {
-                            text: "Ver detalles / Huella";
+                            text: "Ver detalles y confianza";
                             color: Theme.text-primary;
                             font-size: 12px;
                             vertical-alignment: center;
@@ -1004,7 +1129,7 @@ export component MainWindow inherits Window {
                             }
                         }
                         Text {
-                            text: "Fijar huella TOFU";
+                            text: "Marcar de confianza";
                             color: Theme.text-primary;
                             font-size: 12px;
                             vertical-alignment: center;
@@ -1567,10 +1692,12 @@ export component MainWindow inherits Window {
                         FluentIcon { width: 16px; height: 16px; icon-name: "search"; icon-color: Theme.accent-ink; }
                     }
                     Text {
-                        text: "Búsqueda global en historial SQLite (Ctrl+K)";
+                        text: "Buscar en todas las conversaciones (Ctrl+K)";
                         color: Theme.text-primary;
                         font-size: 15px;
                         font-weight: 700;
+                        overflow: elide;
+                        min-width: 0px;
                         horizontal-stretch: 1;
                         vertical-alignment: center;
                     }
@@ -1887,13 +2014,424 @@ export component MainWindow inherits Window {
         }
     }
 
-    // Vista de Configuración estilo Windows 11 Fluent (NavigationView + SettingsCard)
+    // Menú contextual de canal en la barra lateral (clic derecho)
+    if !root.show-settings && root.context-channel != "": Rectangle {
+        width: 100%;
+        height: 100%;
+        background: Theme.menu-scrim;
+
+        TouchArea {
+            clicked => { root.context-channel = ""; }
+        }
+
+        Rectangle {
+            x: Math.max(8px, Math.min(root.width - 236px, root.effective-show-sidebar ? 240px : 16px));
+            y: Math.max(60px, Math.min(root.height - ch-ctx-col.preferred-height - 16px, 240px));
+            width: 228px;
+            height: ch-ctx-col.preferred-height;
+            clip: true;
+            border-radius: Theme.radius-lg;
+            background: Theme.glass-base;
+            backdrop-blur: Theme.blur-md;
+            border-width: 1px;
+            border-color: Theme.glass-border;
+            drop-shadow-color: Theme.glass-shadow;
+            drop-shadow-blur: 20px;
+            drop-shadow-offset-y: 6px;
+
+            ch-ctx-col := VerticalLayout {
+                width: 100%;
+                alignment: start;
+                padding: 8px;
+                spacing: 4px;
+
+                HorizontalLayout {
+                    height: 24px;
+                    padding-left: 8px;
+                    padding-right: 8px;
+                    Text {
+                        text: root.context-channel;
+                        color: Theme.text-muted;
+                        font-size: 11px;
+                        font-weight: 700;
+                        overflow: elide;
+                        vertical-alignment: center;
+                    }
+                }
+
+                Rectangle { height: 1px; background: Theme.divider; }
+
+                Rectangle {
+                    width: 100%;
+                    height: 32px;
+                    border-radius: Theme.radius-sm;
+                    background: ch-mute-t.has-hover ? Theme.bg-hover : transparent;
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        spacing: 8px;
+                        VerticalLayout {
+                            alignment: center;
+                            FluentIcon {
+                                width: 15px;
+                                height: 15px;
+                                icon-name: root.is-channel-muted(root.context-channel) ? "bell" : "bell-off";
+                                icon-color: Theme.accent-ink;
+                            }
+                        }
+                        Text {
+                            text: root.is-channel-muted(root.context-channel) ? "Activar notificaciones" : "Silenciar notificaciones";
+                            color: Theme.text-primary;
+                            font-size: 12px;
+                            vertical-alignment: center;
+                        }
+                    }
+                    ch-mute-t := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.toggle-channel-mute-clicked(root.context-channel);
+                            root.context-channel = "";
+                        }
+                    }
+                }
+
+                Rectangle {
+                    width: 100%;
+                    height: 32px;
+                    border-radius: Theme.radius-sm;
+                    background: ch-topic-t.has-hover ? Theme.bg-hover : transparent;
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        spacing: 8px;
+                        VerticalLayout {
+                            alignment: center;
+                            FluentIcon {
+                                width: 15px;
+                                height: 15px;
+                                icon-name: "edit";
+                                icon-color: Theme.text-primary;
+                            }
+                        }
+                        Text {
+                            text: "Cambiar tema del canal";
+                            color: Theme.text-primary;
+                            font-size: 12px;
+                            vertical-alignment: center;
+                        }
+                    }
+                    ch-topic-t := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.channel-topic-draft = root.context-channel == root.active-channel ? root.channel-topic : "";
+                            root.show-channel-topic-modal = true;
+                        }
+                    }
+                }
+
+                if root.context-channel != "#Main": Rectangle {
+                    width: 100%;
+                    height: 32px;
+                    border-radius: Theme.radius-sm;
+                    background: ch-leave-t.has-hover ? Theme.danger-bg : transparent;
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        spacing: 8px;
+                        VerticalLayout {
+                            alignment: center;
+                            FluentIcon {
+                                width: 15px;
+                                height: 15px;
+                                icon-name: "leave";
+                                icon-color: Theme.danger-fg;
+                            }
+                        }
+                        Text {
+                            text: "Salir de " + root.context-channel;
+                            color: Theme.danger-fg;
+                            font-size: 12px;
+                            vertical-alignment: center;
+                        }
+                    }
+                    ch-leave-t := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.leave-channel-clicked(root.context-channel);
+                            root.context-channel = "";
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Menú desplegable "..." de la cabecera compacta del chat
+    if !root.show-settings && root.show-header-overflow: Rectangle {
+        width: 100%;
+        height: 100%;
+        background: Theme.menu-scrim;
+
+        TouchArea {
+            clicked => { root.show-header-overflow = false; }
+        }
+
+        Rectangle {
+            x: Math.max(12px, root.width - 252px);
+            y: 56px;
+            width: 236px;
+            height: ovf-col.preferred-height;
+            clip: true;
+            border-radius: Theme.radius-lg;
+            background: Theme.glass-base;
+            backdrop-blur: Theme.blur-md;
+            border-width: 1px;
+            border-color: Theme.glass-border;
+            drop-shadow-color: Theme.glass-shadow;
+            drop-shadow-blur: 20px;
+            drop-shadow-offset-y: 6px;
+
+            ovf-col := VerticalLayout {
+                width: 100%;
+                alignment: start;
+                padding: 8px;
+                spacing: 4px;
+
+                Rectangle {
+                    width: 100%;
+                    height: 32px;
+                    border-radius: Theme.radius-sm;
+                    background: ov-poll.has-hover ? Theme.bg-hover : transparent;
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        spacing: 8px;
+                        VerticalLayout { alignment: center; FluentIcon { width: 15px; height: 15px; icon-name: "poll"; icon-color: Theme.accent-ink; } }
+                        Text { text: "Nueva encuesta"; color: Theme.text-primary; font-size: 12px; vertical-alignment: center; }
+                    }
+                    ov-poll := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.show-header-overflow = false;
+                            root.show-poll-composer = true;
+                        }
+                    }
+                }
+
+                Rectangle {
+                    width: 100%;
+                    height: 32px;
+                    border-radius: Theme.radius-sm;
+                    background: ov-nudge.has-hover ? Theme.bg-hover : transparent;
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        spacing: 8px;
+                        VerticalLayout { alignment: center; FluentIcon { width: 15px; height: 15px; icon-name: "bell"; icon-color: Theme.text-primary; } }
+                        Text { text: "Enviar zumbido de atención"; color: Theme.text-primary; font-size: 12px; vertical-alignment: center; }
+                    }
+                    ov-nudge := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.show-header-overflow = false;
+                            root.nudge-clicked();
+                        }
+                    }
+                }
+
+                Rectangle {
+                    width: 100%;
+                    height: 32px;
+                    border-radius: Theme.radius-sm;
+                    background: ov-mass.has-hover ? Theme.bg-hover : transparent;
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        spacing: 8px;
+                        VerticalLayout { alignment: center; FluentIcon { width: 15px; height: 15px; icon-name: "megaphone"; icon-color: Theme.text-primary; } }
+                        Text { text: "Enviar aviso masivo"; color: Theme.text-primary; font-size: 12px; vertical-alignment: center; }
+                    }
+                    ov-mass := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.show-header-overflow = false;
+                            root.show-mass-compose = true;
+                        }
+                    }
+                }
+
+                Rectangle {
+                    width: 100%;
+                    height: 32px;
+                    border-radius: Theme.radius-sm;
+                    background: ov-join.has-hover ? Theme.bg-hover : transparent;
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        spacing: 8px;
+                        VerticalLayout { alignment: center; FluentIcon { width: 15px; height: 15px; icon-name: "plus"; icon-color: Theme.channel-accent; } }
+                        Text { text: "Unirse o crear canal"; color: Theme.text-primary; font-size: 12px; vertical-alignment: center; }
+                    }
+                    ov-join := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.show-header-overflow = false;
+                            root.show-channel-join = true;
+                        }
+                    }
+                }
+
+                Rectangle {
+                    width: 100%;
+                    height: 32px;
+                    border-radius: Theme.radius-sm;
+                    background: ov-gsearch.has-hover ? Theme.bg-hover : transparent;
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        spacing: 8px;
+                        VerticalLayout { alignment: center; FluentIcon { width: 15px; height: 15px; icon-name: "search"; icon-color: Theme.text-primary; } }
+                        Text { text: "Buscar en todo (Ctrl+K)"; color: Theme.text-primary; font-size: 12px; vertical-alignment: center; }
+                    }
+                    ov-gsearch := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.show-header-overflow = false;
+                            root.show-global-search = true;
+                            root.global-search-changed(root.global-search-query);
+                        }
+                    }
+                }
+
+                if root.private-target-id == "" && root.active-channel != "#Main": Rectangle {
+                    width: 100%;
+                    height: 32px;
+                    border-radius: Theme.radius-sm;
+                    background: ov-leave.has-hover ? Theme.danger-bg : transparent;
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        spacing: 8px;
+                        VerticalLayout { alignment: center; FluentIcon { width: 15px; height: 15px; icon-name: "leave"; icon-color: Theme.danger-fg; } }
+                        Text { text: "Salir de " + root.active-channel; color: Theme.danger-fg; font-size: 12px; vertical-alignment: center; }
+                    }
+                    ov-leave := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.show-header-overflow = false;
+                            root.leave-channel-clicked(root.active-channel);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Modal para cambiar tema/descripción de un canal
+    if !root.show-settings && root.show-channel-topic-modal: Rectangle {
+        width: 100%;
+        height: 100%;
+        background: Theme.modal-scrim;
+
+        TouchArea { clicked => { root.show-channel-topic-modal = false; } }
+
+        Rectangle {
+            width: Math.min(420px, root.width - 32px);
+            height: 174px;
+            x: (root.width - self.width) / 2;
+            y: (root.height - self.height) / 2;
+            border-radius: Theme.radius-lg;
+            background: Theme.glass-base;
+            backdrop-blur: Theme.blur-md;
+            border-width: 1px;
+            border-color: Theme.glass-border;
+            TouchArea {}
+            VerticalLayout {
+                padding: Theme.space-4;
+                spacing: Theme.space-3;
+                Text {
+                    text: "Tema de " + root.context-channel;
+                    color: Theme.text-primary;
+                    font-size: 16px;
+                    font-weight: 700;
+                }
+                LineEdit {
+                    placeholder-text: "Describe de qué trata este canal...";
+                    text <=> root.channel-topic-draft;
+                    accepted(val) => {
+                        root.set-channel-topic-requested(root.context-channel, val);
+                        root.show-channel-topic-modal = false;
+                        root.context-channel = "";
+                    }
+                }
+                HorizontalLayout {
+                    spacing: Theme.space-2;
+                    Rectangle { horizontal-stretch: 1; }
+                    Button {
+                        text: "Cancelar";
+                        clicked => {
+                            root.show-channel-topic-modal = false;
+                            root.context-channel = "";
+                        }
+                    }
+                    Button {
+                        text: "Guardar tema";
+                        primary: true;
+                        clicked => {
+                            root.set-channel-topic-requested(root.context-channel, root.channel-topic-draft);
+                            root.show-channel-topic-modal = false;
+                            root.context-channel = "";
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Vista de Configuración continua (índice lateral sincronizado + lista continua de 6 secciones)
     if root.show-settings: settings-view := Rectangle {
         property <bool> compact-nav: root.width < 760px;
         property <bool> compact-rows: root.width < 700px;
         property <bool> compact-header-btns: root.width < 680px;
         property <length> label-col-w: root.width < 940px ? 170px : 210px;
         property <bool> preview-bg-dark: root.settings.theme-index == 2 ? true : root.settings.theme-index == 1 ? false : Theme.is-dark;
+        property <length> programmatic-target-content-y: 1px;
+
+        function jump-to-section(idx: int) {
+            root.settings-tab = idx;
+            settings-view.programmatic-target-content-y = -(
+                idx <= 0 ? 0px :
+                Math.min(
+                    Math.max(0px, settings-scroll.content-height - settings-scroll.visible-height),
+                    Math.max(0px, settings-list.y + (
+                        idx == 1 ? sec-1.y :
+                        idx == 2 ? sec-2.y :
+                        idx == 3 ? sec-3.y :
+                        idx == 4 ? sec-4.y :
+                        sec-5.y
+                    ) - 12px),
+                )
+            );
+            settings-scroll.content-y = settings-view.programmatic-target-content-y;
+        }
+
+        function save-and-close-settings() {
+            TooltipBar.clear();
+            root.save-settings(root.settings);
+            root.apply-theme-mode(root.settings.theme-index);
+            root.apply-appearance(
+                root.settings.accent-index,
+                root.settings.layout-index,
+                root.settings.show-avatars-in-chat,
+                root.settings.message-density,
+                root.settings.bubble-radius,
+                root.settings.chat-bg-preset,
+                Theme.chat-bg-custom-color,
+            );
+            root.set-overlay-sidebars(root.settings.overlay-sidebars);
+            root.settings-dirty = false;
+            root.show-settings = false;
+        }
 
         background: transparent;
         width: 100%;
@@ -1924,11 +2462,11 @@ export component MainWindow inherits Window {
                     height: 100%;
                     key-pressed(ev) => {
                         if (ev.text == Key.DownArrow) {
-                            root.settings-tab = Math.min(5, root.settings-tab + 1);
+                            settings-view.jump-to-section(Math.min(5, root.settings-tab + 1));
                             return EventResult.accept;
                         }
                         if (ev.text == Key.UpArrow) {
-                            root.settings-tab = Math.max(0, root.settings-tab - 1);
+                            settings-view.jump-to-section(Math.max(0, root.settings-tab - 1));
                             return EventResult.accept;
                         }
                         return EventResult.reject;
@@ -1943,6 +2481,8 @@ export component MainWindow inherits Window {
                     // Volver al chat
                     Rectangle {
                         height: 38px;
+                        accessible-role: button;
+                        accessible-label: "Volver al chat";
                         border-radius: Theme.radius-md;
                         background: back-nav-t.pressed ? Theme.surface-pressed :
                             back-nav-t.has-hover ? Theme.bg-hover : transparent;
@@ -1954,9 +2494,14 @@ export component MainWindow inherits Window {
                             mouse-cursor: pointer;
                             clicked => {
                                 TooltipBar.clear();
-                                root.open-settings-requested();
-                                root.settings-dirty = false;
-                                root.show-settings = false;
+                                if (root.settings-dirty) {
+                                    root.exit-settings-after-discard = true;
+                                    root.show-discard-confirm = true;
+                                } else {
+                                    root.open-settings-requested();
+                                    root.settings-dirty = false;
+                                    root.show-settings = false;
+                                }
                             }
                             changed has-hover => {
                                 if (settings-view.compact-nav) {
@@ -2016,17 +2561,19 @@ export component MainWindow inherits Window {
 
                     Rectangle { height: 1px; background: Theme.divider; }
 
-                    // 6 secciones de Navegación Fluent
+                    // 6 secciones de índice lateral que siguen y controlan el scroll
                     for nav-item[nidx] in [
                         { label: "General", icon: "user" },
-                        { label: "Red P2P", icon: "wifi" },
-                        { label: "Notificaciones y Sonidos", icon: "bell" },
-                        { label: "Privacidad y Seguridad", icon: "shield" },
+                        { label: "Red y conexión", icon: "wifi" },
+                        { label: "Notificaciones y sonidos", icon: "bell" },
+                        { label: "Privacidad y seguridad", icon: "shield" },
                         { label: "Transferencias", icon: "transfer" },
                         { label: "Apariencia", icon: "palette" },
                     ]: Rectangle {
                         property <bool> active: root.settings-tab == nidx;
                         height: 38px;
+                        accessible-role: button;
+                        accessible-label: nav-item.label;
                         border-radius: Theme.radius-md;
                         background: self.active ? Theme.bg-selected :
                             nav-t.pressed ? Theme.surface-pressed :
@@ -2049,7 +2596,7 @@ export component MainWindow inherits Window {
                             clicked => {
                                 TooltipBar.clear();
                                 nav-focus.focus();
-                                root.settings-tab = nidx;
+                                settings-view.jump-to-section(nidx);
                             }
                             changed has-hover => {
                                 if (settings-view.compact-nav) {
@@ -2097,7 +2644,7 @@ export component MainWindow inherits Window {
                 horizontal-stretch: 1;
                 min-width: 0px;
 
-                // Cabecera sticky con título de sección y acciones
+                // Cabecera fija: "Ajustes" + subtítulo de la sección visible
                 Rectangle {
                     vertical-stretch: 0;
                     background: transparent;
@@ -2120,12 +2667,7 @@ export component MainWindow inherits Window {
                                 spacing: 2px;
 
                                 Text {
-                                    text: root.settings-tab == 0 ? "General" :
-                                        root.settings-tab == 1 ? "Red P2P" :
-                                        root.settings-tab == 2 ? "Notificaciones y Sonidos" :
-                                        root.settings-tab == 3 ? "Privacidad y Seguridad" :
-                                        root.settings-tab == 4 ? "Transferencias" :
-                                        "Apariencia";
+                                    text: "Ajustes";
                                     color: Theme.text-primary;
                                     font-size: settings-view.compact-header-btns ? 18px : 22px;
                                     font-weight: 700;
@@ -2133,12 +2675,12 @@ export component MainWindow inherits Window {
                                     min-width: 0px;
                                 }
                                 Text {
-                                    text: root.settings-tab == 0 ? "Identidad, perfil local y arranque del sistema" :
-                                        root.settings-tab == 1 ? "Puertos QUIC, descubrimiento LAN/VLAN e interfaz de red" :
-                                        root.settings-tab == 2 ? "Alertas nativas de Windows, modo No Molestar y audio" :
-                                        root.settings-tab == 3 ? "Historial SQLite, presencia y contactos verificados TOFU" :
-                                        root.settings-tab == 4 ? "Carpeta de descargas, políticas y buzón compartido" :
-                                        "Material de ventana DWM, tema Fluent y estilo del chat";
+                                    text: root.settings-tab == 0 ? "General · Identidad, perfil e inicio" :
+                                        root.settings-tab == 1 ? "Red y conexión · Búsqueda de equipos y red local" :
+                                        root.settings-tab == 2 ? "Notificaciones y sonidos · Alertas, avisos y audio" :
+                                        root.settings-tab == 3 ? "Privacidad y seguridad · Historial, presencia y confianza" :
+                                        root.settings-tab == 4 ? "Transferencias · Descargas y buzón compartido" :
+                                        "Apariencia · Tema, ventana y estilo del chat";
                                     color: Theme.text-secondary;
                                     font-size: Theme.type-secondary;
                                     overflow: elide;
@@ -2172,6 +2714,7 @@ export component MainWindow inherits Window {
                                     text: root.settings-dirty ? "Descartar" : "Cerrar";
                                     clicked => {
                                         if (root.settings-dirty) {
+                                            root.exit-settings-after-discard = false;
                                             root.show-discard-confirm = true;
                                         } else {
                                             TooltipBar.clear();
@@ -2190,21 +2733,7 @@ export component MainWindow inherits Window {
                                     enabled: root.settings-dirty;
                                     clicked => {
                                         if (root.settings-dirty) {
-                                            TooltipBar.clear();
-                                            root.save-settings(root.settings);
-                                            root.apply-theme-mode(root.settings.theme-index);
-                                            root.apply-appearance(
-                                                root.settings.accent-index,
-                                                root.settings.layout-index,
-                                                root.settings.show-avatars-in-chat,
-                                                root.settings.message-density,
-                                                root.settings.bubble-radius,
-                                                root.settings.chat-bg-preset,
-                                                Theme.chat-bg-custom-color,
-                                            );
-                                            root.set-overlay-sidebars(root.settings.overlay-sidebars);
-                                            root.settings-dirty = false;
-                                            root.show-settings = false;
+                                            settings-view.save-and-close-settings();
                                         }
                                     }
                                 }
@@ -2225,31 +2754,25 @@ export component MainWindow inherits Window {
                             Button {
                                 text: root.settings-dirty ? "Descartar" : "Cerrar";
                                 clicked => {
-                                    TooltipBar.clear();
-                                    root.open-settings-requested();
-                                    root.settings-dirty = false;
-                                    root.show-settings = false;
+                                    if (root.settings-dirty) {
+                                        root.exit-settings-after-discard = false;
+                                        root.show-discard-confirm = true;
+                                    } else {
+                                        TooltipBar.clear();
+                                        root.open-settings-requested();
+                                        root.settings-dirty = false;
+                                        root.show-settings = false;
+                                    }
                                 }
                             }
                             Button {
                                 text: "Guardar";
                                 primary: true;
+                                enabled: root.settings-dirty;
                                 clicked => {
-                                    TooltipBar.clear();
-                                    root.save-settings(root.settings);
-                                    root.apply-theme-mode(root.settings.theme-index);
-                                    root.apply-appearance(
-                                        root.settings.accent-index,
-                                        root.settings.layout-index,
-                                        root.settings.show-avatars-in-chat,
-                                        root.settings.message-density,
-                                        root.settings.bubble-radius,
-                                        root.settings.chat-bg-preset,
-                                        Theme.chat-bg-custom-color,
-                                    );
-                                    root.set-overlay-sidebars(root.settings.overlay-sidebars);
-                                    root.settings-dirty = false;
-                                    root.show-settings = false;
+                                    if (root.settings-dirty) {
+                                        settings-view.save-and-close-settings();
+                                    }
                                 }
                             }
                         }
@@ -2258,10 +2781,33 @@ export component MainWindow inherits Window {
 
                 Rectangle { height: 1px; background: Theme.divider; }
 
-                // Área scrollable con padding superior generoso y columna máx. 720 px
+                // Lista continua scrollable con todas las secciones apiladas
                 settings-scroll := ScrollView {
                     vertical-stretch: 1;
                     min-height: 0px;
+
+                    changed content-y => {
+                        if (settings-view.programmatic-target-content-y <= 0px && Math.abs(self.content-y - settings-view.programmatic-target-content-y) < 4px) {
+                            settings-view.programmatic-target-content-y = 1px;
+                        } else {
+                            settings-view.programmatic-target-content-y = 1px;
+                            if (self.content-height > self.visible-height && (-self.content-y >= (self.content-height - self.visible-height - 24px))) {
+                                root.settings-tab = 5;
+                            } else if (settings-list.y + sec-5.y <= -self.content-y + 84px) {
+                                root.settings-tab = 5;
+                            } else if (settings-list.y + sec-4.y <= -self.content-y + 84px) {
+                                root.settings-tab = 4;
+                            } else if (settings-list.y + sec-3.y <= -self.content-y + 84px) {
+                                root.settings-tab = 3;
+                            } else if (settings-list.y + sec-2.y <= -self.content-y + 84px) {
+                                root.settings-tab = 2;
+                            } else if (settings-list.y + sec-1.y <= -self.content-y + 84px) {
+                                root.settings-tab = 1;
+                            } else {
+                                root.settings-tab = 0;
+                            }
+                        }
+                    }
 
                     VerticalLayout {
                         width: Math.max(240px, settings-scroll.visible-width - 4px);
@@ -2271,25 +2817,27 @@ export component MainWindow inherits Window {
                         padding-top: Theme.space-4;
                         padding-bottom: Theme.space-6;
 
-                        VerticalLayout {
+                        settings-list := VerticalLayout {
                             width: Math.min(720px, parent.width - (settings-view.compact-rows ? Theme.space-4 * 2 : Theme.space-6 * 2));
-                            spacing: Theme.space-4;
+                            spacing: Theme.space-5;
                             alignment: start;
 
                             // SECCIÓN 0: GENERAL
-                            if root.settings-tab == 0: VerticalLayout {
+                            sec-0 := VerticalLayout {
                                 spacing: Theme.space-4;
                                 alignment: start;
+
+                                SectionHeader { title: "GENERAL"; }
 
                                 SettingsCard {
                                     icon-name: "user";
                                     title: "Identidad y perfil";
-                                    description: "Nombre visible, avatar local e idioma de la aplicación";
+                                    description: "Nombre visible, foto personal e idioma de la aplicación";
 
                                     HorizontalLayout {
                                         spacing: Theme.space-3;
                                         Text {
-                                            text: "Nickname";
+                                            text: "Nombre visible";
                                             color: Theme.text-primary;
                                             font-size: Theme.type-body;
                                             font-weight: 600;
@@ -2378,17 +2926,17 @@ export component MainWindow inherits Window {
                                 SettingsCard {
                                     icon-name: "sliders";
                                     title: "Inicio e integración con Windows";
-                                    description: "Comportamiento en bandeja, firewall y atajos globales";
+                                    description: "Comportamiento al encender el equipo, bandeja y atajos de teclado";
 
-                                    SettingCheckBox { text: "Iniciar con Windows (HKCU)"; checked <=> root.settings.launch-startup; toggled => { root.settings-dirty = true; } }
-                                    SettingCheckBox { text: "Iniciar minimizado en bandeja"; checked <=> root.settings.start-minimized; toggled => { root.settings-dirty = true; } }
-                                    SettingCheckBox { text: "Cerrar a la bandeja (no salir con X)"; checked <=> root.settings.close-to-tray; toggled => { root.settings-dirty = true; } }
-                                    SettingCheckBox { text: "Comprobar regla de Firewall al iniciar"; checked <=> root.settings.check-firewall; toggled => { root.settings-dirty = true; } }
+                                    SettingCheckBox { text: "Abrir automáticamente al iniciar Windows"; checked <=> root.settings.launch-startup; toggled => { root.settings-dirty = true; } }
+                                    SettingCheckBox { text: "Iniciar minimizado en el área de notificaciones"; checked <=> root.settings.start-minimized; toggled => { root.settings-dirty = true; } }
+                                    SettingCheckBox { text: "Mantener en segundo plano al cerrar la ventana"; checked <=> root.settings.close-to-tray; toggled => { root.settings-dirty = true; } }
+                                    SettingCheckBox { text: "Comprobar permiso en el Firewall al iniciar"; checked <=> root.settings.check-firewall; toggled => { root.settings-dirty = true; } }
                                     Rectangle { height: 1px; background: Theme.divider; }
                                     HorizontalLayout {
                                         spacing: Theme.space-3;
                                         Text {
-                                            text: "Atajo global (Hotkey)";
+                                            text: "Atajo para mostrar ventana";
                                             color: Theme.text-primary;
                                             font-size: Theme.type-body;
                                             font-weight: 600;
@@ -2401,7 +2949,7 @@ export component MainWindow inherits Window {
                                     HorizontalLayout {
                                         spacing: Theme.space-3;
                                         Text {
-                                            text: "Atajo Push-to-Talk (voz)";
+                                            text: "Tecla para hablar en llamadas";
                                             color: Theme.text-primary;
                                             font-size: Theme.type-body;
                                             font-weight: 600;
@@ -2421,13 +2969,13 @@ export component MainWindow inherits Window {
 
                                 SettingsCard {
                                     icon-name: "info";
-                                    title: "Identificador y diagnóstico";
-                                    description: "Almacenamiento: " + root.storage-info;
+                                    title: "Información del equipo y registro";
+                                    description: "Carpeta de datos: " + root.storage-info;
 
                                     HorizontalLayout {
                                         spacing: Theme.space-3;
                                         Text {
-                                            text: "PeerId: " + root.local-peer-full;
+                                            text: "ID de tu equipo: " + root.local-peer-full;
                                             color: Theme.text-muted;
                                             wrap: word-wrap;
                                             font-size: Theme.type-secondary;
@@ -2437,14 +2985,14 @@ export component MainWindow inherits Window {
                                         }
                                         VerticalLayout {
                                             alignment: center;
-                                            Button { text: "Copiar PeerId"; clicked => { root.copy-peer-id-clicked(); } }
+                                            Button { text: "Copiar ID"; clicked => { root.copy-peer-id-clicked(); } }
                                         }
                                     }
                                     Rectangle { height: 1px; background: Theme.divider; }
                                     HorizontalLayout {
                                         spacing: Theme.space-2;
                                         Text {
-                                            text: "Log: " + root.debug-log-path;
+                                            text: "Registro: " + root.debug-log-path;
                                             color: Theme.text-muted;
                                             wrap: word-wrap;
                                             font-size: Theme.type-secondary;
@@ -2454,7 +3002,7 @@ export component MainWindow inherits Window {
                                         }
                                         VerticalLayout {
                                             alignment: center;
-                                            Button { text: "Abrir log"; clicked => { root.open-debug-log-clicked(); } }
+                                            Button { text: "Ver registro"; clicked => { root.open-debug-log-clicked(); } }
                                         }
                                         VerticalLayout {
                                             alignment: center;
@@ -2464,20 +3012,24 @@ export component MainWindow inherits Window {
                                 }
                             }
 
-                            // SECCIÓN 1: RED P2P
-                            if root.settings-tab == 1: VerticalLayout {
+                            Rectangle { height: 1px; background: Theme.divider; }
+
+                            // SECCIÓN 1: RED Y CONEXIÓN
+                            sec-1 := VerticalLayout {
                                 spacing: Theme.space-4;
                                 alignment: start;
 
+                                SectionHeader { title: "RED Y CONEXIÓN"; }
+
                                 SettingsCard {
                                     icon-name: "wifi";
-                                    title: "Puertos y descubrimiento LAN";
-                                    description: "Protocolos de transporte QUIC y búsqueda automática de nodos";
+                                    title: "Conexión y búsqueda automática en la red";
+                                    description: "Puertos de red y formas de encontrar otros equipos";
 
                                     HorizontalLayout {
                                         spacing: Theme.space-3;
                                         Text {
-                                            text: "Puerto QUIC/UDP";
+                                            text: "Puerto de conexión directa";
                                             color: Theme.text-primary;
                                             font-size: Theme.type-body;
                                             font-weight: 600;
@@ -2490,7 +3042,7 @@ export component MainWindow inherits Window {
                                     HorizontalLayout {
                                         spacing: Theme.space-3;
                                         Text {
-                                            text: "Puerto descubrimiento UDP";
+                                            text: "Puerto de búsqueda local";
                                             color: Theme.text-primary;
                                             font-size: Theme.type-body;
                                             font-weight: 600;
@@ -2501,12 +3053,12 @@ export component MainWindow inherits Window {
                                         LineEdit { text <=> root.settings.discovery-port; min-width: 0px; horizontal-stretch: 1; edited => { root.settings-dirty = true; } }
                                     }
                                     Rectangle { height: 1px; background: Theme.divider; }
-                                    SettingCheckBox { text: "Habilitar mDNS (DNS-SD)"; checked <=> root.settings.enable-mdns; toggled => { root.settings-dirty = true; } }
-                                    SettingCheckBox { text: "Habilitar UDP Multicast"; checked <=> root.settings.enable-multicast; toggled => { root.settings-dirty = true; } }
+                                    SettingCheckBox { text: "Buscar equipos automáticamente en la red local"; checked <=> root.settings.enable-mdns; toggled => { root.settings-dirty = true; } }
+                                    SettingCheckBox { text: "Usar difusión por grupo de red"; checked <=> root.settings.enable-multicast; toggled => { root.settings-dirty = true; } }
                                     HorizontalLayout {
                                         spacing: Theme.space-3;
                                         Text {
-                                            text: "Grupo Multicast";
+                                            text: "Dirección del grupo de red";
                                             color: Theme.text-primary;
                                             font-size: Theme.type-body;
                                             font-weight: 600;
@@ -2516,18 +3068,18 @@ export component MainWindow inherits Window {
                                         }
                                         LineEdit { text <=> root.settings.multicast-group; min-width: 0px; horizontal-stretch: 1; edited => { root.settings-dirty = true; } }
                                     }
-                                    SettingCheckBox { text: "Broadcast fallback"; checked <=> root.settings.enable-broadcast; toggled => { root.settings-dirty = true; } }
+                                    SettingCheckBox { text: "Usar método alternativo de búsqueda local"; checked <=> root.settings.enable-broadcast; toggled => { root.settings-dirty = true; } }
                                 }
 
                                 SettingsCard {
                                     icon-name: "globe";
-                                    title: "Interfaz de red y pares";
-                                    description: "Adaptador preferido, pares estáticos VPN/VLAN y tiempos de espera";
+                                    title: "Tarjeta de red y contactos directos";
+                                    description: "Elige qué conexión usar o agrega direcciones manualmente";
 
                                     HorizontalLayout {
                                         spacing: Theme.space-3;
                                         Text {
-                                            text: "Interfaz preferida (NIC)";
+                                            text: "Adaptador de red preferido";
                                             color: Theme.text-primary;
                                             font-size: Theme.type-body;
                                             font-weight: 600;
@@ -2544,7 +3096,7 @@ export component MainWindow inherits Window {
                                         }
                                     }
                                     Text {
-                                        text: "NICs detectadas: " + root.available-nics-text;
+                                        text: "Conexiones disponibles: " + root.available-nics-text;
                                         color: Theme.text-muted;
                                         wrap: word-wrap;
                                         min-width: 0px;
@@ -2554,7 +3106,7 @@ export component MainWindow inherits Window {
                                     HorizontalLayout {
                                         spacing: Theme.space-3;
                                         Text {
-                                            text: "Pares estáticos (IP:Puerto)";
+                                            text: "Contactos directos (IP:Puerto)";
                                             color: Theme.text-primary;
                                             font-size: Theme.type-body;
                                             font-weight: 600;
@@ -2573,7 +3125,7 @@ export component MainWindow inherits Window {
                                     HorizontalLayout {
                                         spacing: Theme.space-3;
                                         Text {
-                                            text: "Timeout desconexión (seg)";
+                                            text: "Espera tras desconexión (seg)";
                                             color: Theme.text-primary;
                                             font-size: Theme.type-body;
                                             font-weight: 600;
@@ -2586,17 +3138,21 @@ export component MainWindow inherits Window {
                                 }
                             }
 
+                            Rectangle { height: 1px; background: Theme.divider; }
+
                             // SECCIÓN 2: NOTIFICACIONES Y SONIDOS
-                            if root.settings-tab == 2: VerticalLayout {
+                            sec-2 := VerticalLayout {
                                 spacing: Theme.space-4;
                                 alignment: start;
 
+                                SectionHeader { title: "NOTIFICACIONES Y SONIDOS"; }
+
                                 SettingsCard {
                                     icon-name: "bell";
-                                    title: "Alertas nativas y No Molestar";
+                                    title: "Alertas de Windows y No Molestar";
                                     description: "Integración con el Centro de notificaciones de Windows";
 
-                                    SettingCheckBox { text: "Notificaciones Toast de Windows 10/11 (identidad LanEco)"; checked <=> root.settings.enable-toast; toggled => { root.settings-dirty = true; } }
+                                    SettingCheckBox { text: "Mostrar notificaciones de escritorio de Windows"; checked <=> root.settings.enable-toast; toggled => { root.settings-dirty = true; } }
                                     HorizontalLayout {
                                         spacing: Theme.space-2;
                                         Text {
@@ -2624,14 +3180,14 @@ export component MainWindow inherits Window {
                                     SettingCheckBox { text: "Mostrar vista previa del mensaje en la alerta"; checked <=> root.settings.toast-show-preview; toggled => { root.settings-dirty = true; } }
                                     SettingCheckBox { text: "Mostrar nombre del canal (#canal) en la alerta"; checked <=> root.settings.toast-show-channel; toggled => { root.settings-dirty = true; } }
                                     Rectangle { height: 1px; background: Theme.divider; }
-                                    SettingCheckBox { text: "Respetar No Molestar (DND)"; checked <=> root.settings.respect-dnd; toggled => { root.settings-dirty = true; } }
-                                    SettingCheckBox { text: "DND automático en pantalla completa"; checked <=> root.settings.dnd-auto-fullscreen; toggled => { root.settings-dirty = true; } }
-                                    SettingCheckBox { text: "Permitir alertas urgentes de contactos verificados (TOFU)"; checked <=> root.settings.dnd-allow-trusted-urgent; toggled => { root.settings-dirty = true; } }
+                                    SettingCheckBox { text: "Silenciar avisos al activar No Molestar"; checked <=> root.settings.respect-dnd; toggled => { root.settings-dirty = true; } }
+                                    SettingCheckBox { text: "Activar No Molestar al usar pantalla completa"; checked <=> root.settings.dnd-auto-fullscreen; toggled => { root.settings-dirty = true; } }
+                                    SettingCheckBox { text: "Permitir avisos urgentes de contactos de confianza"; checked <=> root.settings.dnd-allow-trusted-urgent; toggled => { root.settings-dirty = true; } }
                                     SettingCheckBox { text: "Activar horario programado de No Molestar"; checked <=> root.settings.dnd-schedule-enabled; toggled => { root.settings-dirty = true; } }
                                     if root.settings.dnd-schedule-enabled: HorizontalLayout {
                                         spacing: Theme.space-3;
                                         Text {
-                                            text: "Horario DND (Inicio - Fin h)";
+                                            text: "Horario de No Molestar (Inicio - Fin h)";
                                             color: Theme.text-primary;
                                             font-size: Theme.type-body;
                                             font-weight: 600;
@@ -2643,12 +3199,12 @@ export component MainWindow inherits Window {
                                         LineEdit { text <=> root.settings.dnd-end-hour; placeholder-text: "8"; min-width: 0px; horizontal-stretch: 1; edited => { root.settings-dirty = true; } }
                                     }
                                     Rectangle { height: 1px; background: Theme.divider; }
-                                    SettingCheckBox { text: "Permitir popups de mensajes masivos"; checked <=> root.settings.allow-mass-popups; toggled => { root.settings-dirty = true; } }
+                                    SettingCheckBox { text: "Mostrar ventana emergente en avisos a todos"; checked <=> root.settings.allow-mass-popups; toggled => { root.settings-dirty = true; } }
                                     SettingCheckBox { text: "Silenciar todos los sonidos"; checked <=> root.settings.mute-all; toggled => { root.settings-dirty = true; } }
                                     HorizontalLayout {
                                         spacing: Theme.space-3;
                                         Text {
-                                            text: "Cooldown zumbido (seg)";
+                                            text: "Espera mínima entre zumbidos (seg)";
                                             color: Theme.text-primary;
                                             font-size: Theme.type-body;
                                             font-weight: 600;
@@ -2663,78 +3219,82 @@ export component MainWindow inherits Window {
                                 SettingsCard {
                                     icon-name: "audio";
                                     title: "Sonidos por evento";
-                                    description: "Selecciona archivos WAV personalizados o usa los sonidos embebidos";
+                                    description: "Elige archivos de audio propios o mantén los sonidos incluidos";
 
                                     HorizontalLayout {
                                         spacing: Theme.space-2;
-                                        SettingCheckBox { text: "Msg público"; width: 175px; checked <=> root.settings.snd-public-enabled; toggled => { root.settings-dirty = true; } }
-                                        LineEdit { text <=> root.settings.snd-public-wav; placeholder-text: "WAV por defecto"; min-width: 0px; horizontal-stretch: 1; edited => { root.settings-dirty = true; } }
-                                        Button { text: "WAV..."; clicked => { root.browse-sound-wav(0); root.settings-dirty = true; } }
+                                        SettingCheckBox { text: "Mensaje público"; width: 175px; checked <=> root.settings.snd-public-enabled; toggled => { root.settings-dirty = true; } }
+                                        LineEdit { text <=> root.settings.snd-public-wav; placeholder-text: "Sonido incluido"; min-width: 0px; horizontal-stretch: 1; edited => { root.settings-dirty = true; } }
+                                        Button { text: "Elegir..."; clicked => { root.browse-sound-wav(0); root.settings-dirty = true; } }
                                     }
                                     HorizontalLayout {
                                         spacing: Theme.space-2;
-                                        SettingCheckBox { text: "Msg privado"; width: 175px; checked <=> root.settings.snd-private-enabled; toggled => { root.settings-dirty = true; } }
-                                        LineEdit { text <=> root.settings.snd-private-wav; placeholder-text: "WAV por defecto"; min-width: 0px; horizontal-stretch: 1; edited => { root.settings-dirty = true; } }
-                                        Button { text: "WAV..."; clicked => { root.browse-sound-wav(1); root.settings-dirty = true; } }
+                                        SettingCheckBox { text: "Mensaje privado"; width: 175px; checked <=> root.settings.snd-private-enabled; toggled => { root.settings-dirty = true; } }
+                                        LineEdit { text <=> root.settings.snd-private-wav; placeholder-text: "Sonido incluido"; min-width: 0px; horizontal-stretch: 1; edited => { root.settings-dirty = true; } }
+                                        Button { text: "Elegir..."; clicked => { root.browse-sound-wav(1); root.settings-dirty = true; } }
                                     }
                                     HorizontalLayout {
                                         spacing: Theme.space-2;
                                         SettingCheckBox { text: "Archivo recibido"; width: 175px; checked <=> root.settings.snd-file-enabled; toggled => { root.settings-dirty = true; } }
-                                        LineEdit { text <=> root.settings.snd-file-wav; placeholder-text: "WAV por defecto"; min-width: 0px; horizontal-stretch: 1; edited => { root.settings-dirty = true; } }
-                                        Button { text: "WAV..."; clicked => { root.browse-sound-wav(2); root.settings-dirty = true; } }
+                                        LineEdit { text <=> root.settings.snd-file-wav; placeholder-text: "Sonido incluido"; min-width: 0px; horizontal-stretch: 1; edited => { root.settings-dirty = true; } }
+                                        Button { text: "Elegir..."; clicked => { root.browse-sound-wav(2); root.settings-dirty = true; } }
                                     }
                                     HorizontalLayout {
                                         spacing: Theme.space-2;
-                                        SettingCheckBox { text: "Conexión / desc."; width: 175px; checked <=> root.settings.snd-presence-enabled; toggled => { root.settings-dirty = true; } }
-                                        LineEdit { text <=> root.settings.snd-presence-wav; placeholder-text: "WAV por defecto"; min-width: 0px; horizontal-stretch: 1; edited => { root.settings-dirty = true; } }
-                                        Button { text: "WAV..."; clicked => { root.browse-sound-wav(3); root.settings-dirty = true; } }
+                                        SettingCheckBox { text: "Conexión / salida"; width: 175px; checked <=> root.settings.snd-presence-enabled; toggled => { root.settings-dirty = true; } }
+                                        LineEdit { text <=> root.settings.snd-presence-wav; placeholder-text: "Sonido incluido"; min-width: 0px; horizontal-stretch: 1; edited => { root.settings-dirty = true; } }
+                                        Button { text: "Elegir..."; clicked => { root.browse-sound-wav(3); root.settings-dirty = true; } }
                                     }
                                     HorizontalLayout {
                                         spacing: Theme.space-2;
                                         SettingCheckBox { text: "Zumbido"; width: 175px; checked <=> root.settings.snd-nudge-enabled; toggled => { root.settings-dirty = true; } }
-                                        LineEdit { text <=> root.settings.snd-nudge-wav; placeholder-text: "WAV por defecto"; min-width: 0px; horizontal-stretch: 1; edited => { root.settings-dirty = true; } }
-                                        Button { text: "WAV..."; clicked => { root.browse-sound-wav(4); root.settings-dirty = true; } }
+                                        LineEdit { text <=> root.settings.snd-nudge-wav; placeholder-text: "Sonido incluido"; min-width: 0px; horizontal-stretch: 1; edited => { root.settings-dirty = true; } }
+                                        Button { text: "Elegir..."; clicked => { root.browse-sound-wav(4); root.settings-dirty = true; } }
                                     }
                                     HorizontalLayout {
                                         spacing: Theme.space-2;
-                                        SettingCheckBox { text: "Aviso masivo"; width: 175px; checked <=> root.settings.snd-mass-enabled; toggled => { root.settings-dirty = true; } }
-                                        LineEdit { text <=> root.settings.snd-mass-wav; placeholder-text: "WAV por defecto"; min-width: 0px; horizontal-stretch: 1; edited => { root.settings-dirty = true; } }
-                                        Button { text: "WAV..."; clicked => { root.browse-sound-wav(5); root.settings-dirty = true; } }
+                                        SettingCheckBox { text: "Aviso a todos"; width: 175px; checked <=> root.settings.snd-mass-enabled; toggled => { root.settings-dirty = true; } }
+                                        LineEdit { text <=> root.settings.snd-mass-wav; placeholder-text: "Sonido incluido"; min-width: 0px; horizontal-stretch: 1; edited => { root.settings-dirty = true; } }
+                                        Button { text: "Elegir..."; clicked => { root.browse-sound-wav(5); root.settings-dirty = true; } }
                                     }
                                     HorizontalLayout {
                                         spacing: Theme.space-2;
                                         SettingCheckBox { text: "Llamada entrante"; width: 175px; checked <=> root.settings.snd-call-enabled; toggled => { root.settings-dirty = true; } }
-                                        LineEdit { text <=> root.settings.snd-call-wav; placeholder-text: "Timbre por defecto"; min-width: 0px; horizontal-stretch: 1; edited => { root.settings-dirty = true; } }
-                                        Button { text: "WAV..."; clicked => { root.browse-sound-wav(6); root.settings-dirty = true; } }
+                                        LineEdit { text <=> root.settings.snd-call-wav; placeholder-text: "Timbre incluido"; min-width: 0px; horizontal-stretch: 1; edited => { root.settings-dirty = true; } }
+                                        Button { text: "Elegir..."; clicked => { root.browse-sound-wav(6); root.settings-dirty = true; } }
                                     }
                                     HorizontalLayout {
                                         spacing: Theme.space-2;
-                                        SettingCheckBox { text: "Acciones de interfaz"; width: 175px; checked <=> root.settings.snd-ui-enabled; toggled => { root.settings-dirty = true; } }
-                                        LineEdit { text <=> root.settings.snd-ui-wav; placeholder-text: "Clic sutil por defecto"; min-width: 0px; horizontal-stretch: 1; edited => { root.settings-dirty = true; } }
-                                        Button { text: "WAV..."; clicked => { root.browse-sound-wav(7); root.settings-dirty = true; } }
+                                        SettingCheckBox { text: "Efectos de botones"; width: 175px; checked <=> root.settings.snd-ui-enabled; toggled => { root.settings-dirty = true; } }
+                                        LineEdit { text <=> root.settings.snd-ui-wav; placeholder-text: "Clic incluido"; min-width: 0px; horizontal-stretch: 1; edited => { root.settings-dirty = true; } }
+                                        Button { text: "Elegir..."; clicked => { root.browse-sound-wav(7); root.settings-dirty = true; } }
                                     }
                                 }
                             }
 
+                            Rectangle { height: 1px; background: Theme.divider; }
+
                             // SECCIÓN 3: PRIVACIDAD Y SEGURIDAD
-                            if root.settings-tab == 3: VerticalLayout {
+                            sec-3 := VerticalLayout {
                                 spacing: Theme.space-4;
                                 alignment: start;
+
+                                SectionHeader { title: "PRIVACIDAD Y SEGURIDAD"; }
 
                                 SettingsCard {
                                     icon-name: "lock";
                                     title: "Historial y presencia";
-                                    description: "Persistencia local en SQLite, estado ausente e indicadores";
+                                    description: "Historial guardado en este equipo, estado ausente e indicadores";
 
-                                    SettingCheckBox { text: "Guardar historial local (SQLite)"; checked <=> root.settings.save-history; toggled => { root.settings-dirty = true; } }
-                                    SettingCheckBox { text: "Modo efímero / incógnito (sin persistencia)"; checked <=> root.settings.ephemeral-mode; toggled => { root.settings-dirty = true; } }
-                                    SettingCheckBox { text: "Enviar indicador 'está escribiendo...'"; checked <=> root.settings.send-typing; toggled => { root.settings-dirty = true; } }
+                                    SettingCheckBox { text: "Guardar historial de conversaciones en este equipo"; checked <=> root.settings.save-history; toggled => { root.settings-dirty = true; } }
+                                    SettingCheckBox { text: "Modo efímero / incógnito (sin guardar historial)"; checked <=> root.settings.ephemeral-mode; toggled => { root.settings-dirty = true; } }
+                                    SettingCheckBox { text: "Mostrar indicador 'está escribiendo...'"; checked <=> root.settings.send-typing; toggled => { root.settings-dirty = true; } }
                                     SettingCheckBox { text: "Al eliminar mensajes, dejar aviso \"Mensaje eliminado\" en su lugar"; checked <=> root.settings.show-deleted-placeholder; toggled => { root.settings-dirty = true; } }
                                     Rectangle { height: 1px; background: Theme.divider; }
                                     HorizontalLayout {
                                         spacing: Theme.space-3;
                                         Text {
-                                            text: "Auto-Away (minutos, 0=off)";
+                                            text: "Marcar ausente tras inactividad (min, 0 = no)";
                                             color: Theme.text-primary;
                                             font-size: Theme.type-body;
                                             font-weight: 600;
@@ -2748,13 +3308,13 @@ export component MainWindow inherits Window {
 
                                 SettingsCard {
                                     icon-name: "shield";
-                                    title: "Confianza criptográfica (TOFU) y bloqueos";
-                                    description: "Contactos verificados por clave pública Ed25519 y pares bloqueados";
+                                    title: "Contactos de confianza y usuarios bloqueados";
+                                    description: "Administra qué contactos verificaste y a quiénes bloqueaste";
 
                                     HorizontalLayout {
                                         spacing: Theme.space-3;
                                         Text {
-                                            text: "Verificados: " + root.trusted-peers-summary;
+                                            text: "De confianza: " + root.trusted-peers-summary;
                                             color: Theme.text-primary;
                                             font-size: Theme.type-body;
                                             wrap: word-wrap;
@@ -2764,7 +3324,7 @@ export component MainWindow inherits Window {
                                         }
                                         VerticalLayout {
                                             alignment: center;
-                                            Button { text: "Limpiar verificados"; clicked => { root.clear-trusted-clicked(); } }
+                                            Button { text: "Quitar confianza"; clicked => { root.clear-trusted-clicked(); } }
                                         }
                                     }
                                     Rectangle { height: 1px; background: Theme.divider; }
@@ -2787,10 +3347,14 @@ export component MainWindow inherits Window {
                                 }
                             }
 
+                            Rectangle { height: 1px; background: Theme.divider; }
+
                             // SECCIÓN 4: TRANSFERENCIAS
-                            if root.settings-tab == 4: VerticalLayout {
+                            sec-4 := VerticalLayout {
                                 spacing: Theme.space-4;
                                 alignment: start;
+
+                                SectionHeader { title: "TRANSFERENCIAS"; }
 
                                 SettingsCard {
                                     icon-name: "transfer";
@@ -2825,7 +3389,7 @@ export component MainWindow inherits Window {
                                         ComboBox {
                                             min-width: 0px;
                                             horizontal-stretch: 1;
-                                            model: ["Preguntar siempre", "Auto-aceptar contactos verificados", "Auto-aceptar menores al límite MB"];
+                                            model: ["Preguntar siempre", "Auto-aceptar contactos de confianza", "Auto-aceptar menores al límite MB"];
                                             current-index <=> root.settings.accept-policy-index;
                                             selected => { root.settings-dirty = true; }
                                         }
@@ -2888,8 +3452,8 @@ export component MainWindow inherits Window {
                                     title: "Buzón y portapapeles compartido";
                                     description: "Funciones colaborativas en red local bajo demanda";
 
-                                    SettingCheckBox { text: "Habilitar Buzón compartido LAN (Dropzone bajo demanda)"; checked <=> root.settings.enable-shared-dropzone; toggled => { root.settings-dirty = true; } }
-                                    SettingCheckBox { text: "Habilitar Portapapeles compartido con pares verificados (TOFU)"; checked <=> root.settings.enable-shared-clipboard; toggled => { root.settings-dirty = true; } }
+                                    SettingCheckBox { text: "Activar Buzón compartido en red local"; checked <=> root.settings.enable-shared-dropzone; toggled => { root.settings-dirty = true; } }
+                                    SettingCheckBox { text: "Permitir compartir portapapeles con contactos de confianza"; checked <=> root.settings.enable-shared-clipboard; toggled => { root.settings-dirty = true; } }
                                     Rectangle { height: 1px; background: Theme.divider; }
                                     HorizontalLayout {
                                         spacing: Theme.space-3;
@@ -2907,10 +3471,14 @@ export component MainWindow inherits Window {
                                 }
                             }
 
-                            // SECCIÓN 5: APARIENCIA Y MATERIAL DE WINDOWS 11
-                            if root.settings-tab == 5: VerticalLayout {
+                            Rectangle { height: 1px; background: Theme.divider; }
+
+                            // SECCIÓN 5: APARIENCIA Y ESTILO DE VENTANA
+                            sec-5 := VerticalLayout {
                                 spacing: Theme.space-4;
                                 alignment: start;
+
+                                SectionHeader { title: "APARIENCIA"; }
 
                                 // Vista previa compacta en vivo integrada en Apariencia
                                 SurfaceCard {
@@ -2995,7 +3563,7 @@ export component MainWindow inherits Window {
                                                         border-color: Theme.border-subtle;
                                                         Text {
                                                             x: 10px;
-                                                            text: "Hola, material Fluent estable";
+                                                            text: "Hola, diseño limpio y legible";
                                                             color: Theme.text-primary;
                                                             font-size: Theme.type-secondary;
                                                             vertical-alignment: center;
@@ -3053,8 +3621,8 @@ export component MainWindow inherits Window {
 
                                 SettingsCard {
                                     icon-name: "sparkles";
-                                    title: "Tema y material de ventana (Windows 11 DWM)";
-                                    description: "El desenfoque nativo se aplica vía DWM sin parpadeo al redimensionar";
+                                    title: "Tema y estilo de ventana";
+                                    description: "Elige cómo se ve el fondo de la ventana según tu sistema";
 
                                     HorizontalLayout {
                                         spacing: Theme.space-3;
@@ -3098,12 +3666,13 @@ export component MainWindow inherits Window {
                                             spacing: 6px;
                                             for mat-opt in [
                                                 { id: 0, name: "Sólido" },
-                                                { id: 1, name: "Mica" },
-                                                { id: 2, name: "Acrylic" },
-                                                { id: 3, name: "Mica Alt" },
+                                                { id: 1, name: "Translúcido suave" },
+                                                { id: 2, name: "Cristal esmerilado" },
+                                                { id: 3, name: "Translúcido intenso" },
                                             ]: Rectangle {
                                                 horizontal-stretch: 1;
-                                                height: 32px;
+                                                min-width: 0px;
+                                                height: 34px;
                                                 border-radius: Theme.radius-sm;
                                                 background: root.settings.window-material == mat-opt.id ? Theme.bg-selected : Theme.surface-low;
                                                 border-width: 1px;
@@ -3113,8 +3682,9 @@ export component MainWindow inherits Window {
                                                 Text {
                                                     text: mat-opt.name;
                                                     color: root.settings.window-material == mat-opt.id ? Theme.accent-ink : Theme.text-primary;
-                                                    font-size: Theme.type-secondary;
+                                                    font-size: Theme.type-caption;
                                                     font-weight: 600;
+                                                    overflow: elide;
                                                     horizontal-alignment: center;
                                                     vertical-alignment: center;
                                                 }
@@ -3134,7 +3704,7 @@ export component MainWindow inherits Window {
                                             }
                                         }
                                         Text {
-                                            text: "Estado DWM: " + root.backdrop-status-text;
+                                            text: "Estado visual: " + root.backdrop-status-text;
                                             color: Theme.text-muted;
                                             font-size: Theme.type-caption;
                                             wrap: word-wrap;
@@ -3163,12 +3733,18 @@ export component MainWindow inherits Window {
                                         SteppedPercentSlider {
                                             minimum: 10;
                                             maximum: 90;
-                                            step: 10;
+                                            step: 5;
                                             enabled: root.effective-material > 0;
                                             value <=> root.settings.surface-tint;
                                             value-changed(val) => {
                                                 Theme.surface-tint = val / 100.0;
                                                 root.settings-dirty = true;
+                                                root.preview-window-appearance(
+                                                    root.settings.window-material,
+                                                    val,
+                                                    root.settings.floating-opacity,
+                                                    root.settings.theme-index,
+                                                );
                                             }
                                         }
                                     }
@@ -3196,15 +3772,21 @@ export component MainWindow inherits Window {
                                                 horizontal-stretch: 1;
                                                 minimum: 50;
                                                 maximum: 100;
-                                                step: 10;
+                                                step: 5;
                                                 value <=> root.settings.floating-opacity;
                                                 value-changed(val) => {
                                                     Theme.floating-opacity = val / 100.0;
                                                     root.settings-dirty = true;
+                                                    root.preview-window-appearance(
+                                                        root.settings.window-material,
+                                                        root.settings.surface-tint,
+                                                        val,
+                                                        root.settings.theme-index,
+                                                    );
                                                 }
                                             }
                                             Button {
-                                                text: "Probar aviso";
+                                                text: "Probar alerta";
                                                 clicked => { root.preview-test-toast(); }
                                             }
                                         }
@@ -3381,7 +3963,7 @@ export component MainWindow inherits Window {
                                         alignment: start;
                                         for bg-opt in [
                                             { id: 0, name: "Automático", preview: settings-view.preview-bg-dark ? @linear-gradient(135deg, #18191D 0%, #262A34 100%) : @linear-gradient(135deg, #F3F4F6 0%, #DBEAFE 100%) },
-                                            { id: 1, name: "Mica", preview: settings-view.preview-bg-dark ? @linear-gradient(135deg, #18191D 0%, #18191D 100%) : @linear-gradient(135deg, #ECEFF4 0%, #ECEFF4 100%) },
+                                            { id: 1, name: "Gris suave", preview: settings-view.preview-bg-dark ? @linear-gradient(135deg, #18191D 0%, #18191D 100%) : @linear-gradient(135deg, #ECEFF4 0%, #ECEFF4 100%) },
                                             { id: 2, name: settings-view.preview-bg-dark ? "Pizarra" : "Niebla", preview: settings-view.preview-bg-dark ? @linear-gradient(135deg, #0F1117 0%, #0F1117 100%) : @linear-gradient(135deg, #CBD5E1 0%, #CBD5E1 100%) },
                                             { id: 3, name: settings-view.preview-bg-dark ? "Azul" : "Cielo", preview: settings-view.preview-bg-dark ? @linear-gradient(135deg, #0F172A 0%, #0F172A 100%) : @linear-gradient(135deg, #BFDBFE 0%, #BFDBFE 100%) },
                                             { id: 4, name: settings-view.preview-bg-dark ? "Bosque" : "Marfil", preview: settings-view.preview-bg-dark ? @linear-gradient(135deg, #0D1F1A 0%, #0D1F1A 100%) : @linear-gradient(135deg, #E7DEC8 0%, #E7DEC8 100%) },
@@ -3488,7 +4070,7 @@ export component MainWindow inherits Window {
                                             st-c-lbl := Text {
                                                 x: 24px;
                                                 y: (parent.height - self.height) / 2;
-                                                text: "Color Hex";
+                                                text: "Color propio";
                                                 color: Theme.text-primary;
                                                 font-size: Theme.type-caption;
                                                 font-weight: 600;
@@ -3518,6 +4100,8 @@ export component MainWindow inherits Window {
                                     }
                                 }
                             }
+
+                            Rectangle { height: 140px; }
                         }
                     }
                 }
@@ -3675,7 +4259,13 @@ export component MainWindow inherits Window {
                 HorizontalLayout {
                     spacing: Theme.space-2;
                     Rectangle { horizontal-stretch: 1; }
-                    Button { text: "Seguir editando"; clicked => { root.show-discard-confirm = false; } }
+                    Button {
+                        text: "Seguir editando";
+                        clicked => {
+                            root.show-discard-confirm = false;
+                            root.exit-settings-after-discard = false;
+                        }
+                    }
                     Button {
                         text: "Descartar cambios";
                         primary: true;
@@ -3683,12 +4273,16 @@ export component MainWindow inherits Window {
                             root.open-settings-requested();
                             root.settings-dirty = false;
                             root.show-discard-confirm = false;
-                            root.show-settings = false;
+                            if (root.exit-settings-after-discard) {
+                                root.show-settings = false;
+                                root.exit-settings-after-discard = false;
+                            }
                         }
                     }
                 }
             }
         }
+    }
     }
     }
 }

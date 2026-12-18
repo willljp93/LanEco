@@ -15,6 +15,7 @@ export component Sidebar inherits Rectangle {
     in property <[PeerItem]> peers: [];
     in property <string> selected-peer-id: "";
     in property <[string]> muted-channels: [];
+    in property <string> app-build-label: "LanEco v0.1.0 · local (dev)";
 
     callback status-changed(int, string);
     callback status-saved(int, string);
@@ -41,7 +42,12 @@ export component Sidebar inherits Rectangle {
         (root.muted-channels.length > 1 && root.muted-channels[1] == name) ||
         (root.muted-channels.length > 2 && root.muted-channels[2] == name) ||
         (root.muted-channels.length > 3 && root.muted-channels[3] == name) ||
-        (root.muted-channels.length > 4 && root.muted-channels[4] == name)
+        (root.muted-channels.length > 4 && root.muted-channels[4] == name) ||
+        (root.muted-channels.length > 5 && root.muted-channels[5] == name) ||
+        (root.muted-channels.length > 6 && root.muted-channels[6] == name) ||
+        (root.muted-channels.length > 7 && root.muted-channels[7] == name) ||
+        (root.muted-channels.length > 8 && root.muted-channels[8] == name) ||
+        (root.muted-channels.length > 9 && root.muted-channels[9] == name)
     }
 
     init => {
@@ -356,6 +362,8 @@ export component Sidebar inherits Rectangle {
                             height: 36px;
                             min-width: 0px;
                             clip: true;
+                            accessible-role: button;
+                            accessible-label: root.is-channel-muted(ch) ? (ch + ", silenciado") : ch;
                             border-radius: Theme.radius-md;
                             background: (ch == root.active-channel && root.private-target-id == "")
                                 ? (ch == "#Main" ? Theme.bg-selected : Theme.channel-tint)
@@ -421,7 +429,7 @@ export component Sidebar inherits Rectangle {
                                     FluentIcon {
                                         width: 13px;
                                         height: 13px;
-                                        icon-name: "bell";
+                                        icon-name: "bell-off";
                                         icon-color: Theme.text-muted;
                                     }
                                 }
@@ -588,6 +596,46 @@ export component Sidebar inherits Rectangle {
                             context-requested(pid, pnick) => {
                                 root.peer-context-requested(pid, pnick);
                             }
+                        }
+                    }
+                }
+            }
+
+            Rectangle {
+                vertical-stretch: 0;
+                height: 1px;
+                background: root.overlay-mode ? Theme.glass-border : Theme.divider;
+            }
+
+            build-footer := Rectangle {
+                vertical-stretch: 0;
+                height: 18px;
+                min-width: 0px;
+
+                Text {
+                    width: 100%;
+                    height: 100%;
+                    text: root.app-build-label;
+                    color: Theme.text-muted;
+                    font-size: Theme.type-micro;
+                    font-weight: 500;
+                    overflow: elide;
+                    horizontal-alignment: left;
+                    vertical-alignment: center;
+                }
+
+                TouchArea {
+                    changed has-hover => {
+                        if (self.has-hover) {
+                            TooltipBar.show(
+                                root.app-build-label,
+                                build-footer.absolute-position.x,
+                                build-footer.absolute-position.y,
+                                build-footer.width,
+                                build-footer.height,
+                            );
+                        } else {
+                            TooltipBar.hide(root.app-build-label);
                         }
                     }
                 }

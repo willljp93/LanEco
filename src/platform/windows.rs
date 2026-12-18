@@ -181,7 +181,7 @@ pub struct WindowPlacementSnapshot {
 #[cfg(windows)]
 mod win32_impl {
     use super::{BackdropReport, WinSystemEvent, WindowPlacementSnapshot};
-    use crate::core::config::MonitorRect;
+    use crate::core::config::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, MonitorRect};
     use anyhow::{Context, Result, anyhow};
     use std::mem::size_of;
     use std::os::windows::process::CommandExt;
@@ -220,12 +220,13 @@ mod win32_impl {
         CallWindowProcW, CreateWindowExW, DefWindowProcW, DispatchMessageW, FLASHW_TIMERNOFG,
         FLASHW_TRAY, FLASHWINFO, FindWindowW, FlashWindowEx, GWL_EXSTYLE, GWL_STYLE, GWLP_WNDPROC,
         GetForegroundWindow, GetMessageW, GetSystemMetrics, GetWindowLongPtrW, GetWindowRect,
-        IsIconic, IsZoomed, MSG, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, RegisterClassExW,
-        SM_CXSCREEN, SM_CYSCREEN, SPI_GETCLIENTAREAANIMATION, SW_HIDE, SW_MAXIMIZE, SW_SHOWNORMAL,
-        SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_ACTION,
-        SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-        SystemParametersInfoW, TranslateMessage, WM_DROPFILES, WM_HOTKEY, WM_POWERBROADCAST,
-        WNDCLASSEXW, WNDPROC, WS_CAPTION, WS_EX_LAYERED, WS_OVERLAPPEDWINDOW,
+        IsIconic, IsZoomed, MINMAXINFO, MSG, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND,
+        RegisterClassExW, SM_CXSCREEN, SM_CYSCREEN, SPI_GETCLIENTAREAANIMATION, SW_HIDE,
+        SW_MAXIMIZE, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
+        SYSTEM_PARAMETERS_INFO_ACTION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetWindowLongPtrW,
+        SetWindowPos, ShowWindow, SystemParametersInfoW, TranslateMessage, WM_DROPFILES,
+        WM_GETMINMAXINFO, WM_HOTKEY, WM_POWERBROADCAST, WNDCLASSEXW, WNDPROC, WS_CAPTION,
+        WS_EX_LAYERED, WS_OVERLAPPEDWINDOW,
     };
     use windows::core::{BOOL, HSTRING, PCWSTR, PWSTR, s, w};
 
@@ -347,7 +348,7 @@ mod win32_impl {
         let status =
             unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, subkey, Some(0), KEY_SET_VALUE, &mut hkey) };
         if status != ERROR_SUCCESS {
-            return Err(anyhow!("No se pudo abrir clave Run de HKCU: {:?}", status));
+            return Err(anyhow!("Error al registrar inicio en Windows: {:?}", status));
         }
 
         let res = if enabled {
@@ -617,6 +618,27 @@ mod win32_impl {
         Ok(())
     }
 
+    type GetDpiForWindowFn = unsafe extern "system" fn(HWND) -> u32;
+
+    fn get_window_dpi(hwnd: HWND) -> u32 {
+        static FN_CACHE: OnceLock<Option<GetDpiForWindowFn>> = OnceLock::new();
+        let dpi_fn = FN_CACHE.get_or_init(|| unsafe {
+            let user32 = GetModuleHandleW(w!("user32.dll")).ok()?;
+            let proc_addr = GetProcAddress(user32, s!("GetDpiForWindow"))?;
+            Some(std::mem::transmute::<
+                unsafe extern "system" fn() -> isize,
+                GetDpiForWindowFn,
+            >(proc_addr))
+        });
+        if let Some(f) = dpi_fn {
+            let dpi = unsafe { f(hwnd) };
+            if dpi > 0 {
+                return dpi;
+            }
+        }
+        96
+    }
+
     unsafe extern "system" fn drag_drop_wnd_proc(
         hwnd: HWND,
         msg: u32,
@@ -648,12 +670,25 @@ mod win32_impl {
         }
 
         let prev_raw = PREV_MAIN_WNDPROC.load(Ordering::SeqCst);
-        if prev_raw != 0 {
+        let res = if prev_raw != 0 {
             let prev: WNDPROC = unsafe { std::mem::transmute::<isize, WNDPROC>(prev_raw) };
             unsafe { CallWindowProcW(prev, hwnd, msg, wparam, lparam) }
         } else {
             unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        };
+
+        if msg == WM_GETMINMAXINFO && lparam.0 != 0 {
+            let dpi = get_window_dpi(hwnd);
+            let min_w = ((u64::from(MIN_WINDOW_WIDTH) * u64::from(dpi)) / 96) as i32;
+            let min_h = ((u64::from(MIN_WINDOW_HEIGHT) * u64::from(dpi)) / 96) as i32;
+            // SAFETY: lparam en WM_GETMINMAXINFO apunta a una estructura MINMAXINFO válida de Win32.
+            let mmi = unsafe { &mut *(lparam.0 as *mut MINMAXINFO) };
+            mmi.ptMinTrackSize.x = mmi.ptMinTrackSize.x.max(min_w);
+            mmi.ptMinTrackSize.y = mmi.ptMinTrackSize.y.max(min_h);
+            return LRESULT(0);
         }
+
+        res
     }
 
     pub fn enable_drag_drop_by_title(window_title: &str) {
@@ -783,9 +818,9 @@ mod win32_impl {
 
     fn material_label(material: u8) -> &'static str {
         match material {
-            1 => "Mica",
-            2 => "Acrylic",
-            3 => "Mica Alt",
+            1 => "Translúcido suave",
+            2 => "Cristal esmerilado",
+            3 => "Translúcido intenso",
             _ => "Sólido",
         }
     }
@@ -954,18 +989,15 @@ mod win32_impl {
         }
 
         let message = if req == 0 {
-            "Sólido activo (sin transparencia de ventana)".to_string()
+            "Fondo sólido activo".to_string()
         } else if high_contrast {
-            "Alto contraste de Windows activo: degradado a Sólido para legibilidad".to_string()
+            "Alto contraste activo: usando fondo sólido para mayor claridad".to_string()
         } else if !transparency_enabled {
-            "Efectos de transparencia desactivados en Windows: usando Sólido".to_string()
+            "Transparencia desactivada en Windows: usando fondo sólido".to_string()
         } else if !dwm_enabled || !dwm_backdrop_supported {
-            "Tu versión de Windows no soporta DWM Mica/Acrylic: degradado a Sólido".to_string()
+            "Tu equipo usa fondo sólido (transparencia no disponible)".to_string()
         } else {
-            format!(
-                "{} activo mediante Windows 11 DWM",
-                material_label(actual_effective)
-            )
+            format!("{} activo", material_label(actual_effective))
         };
 
         let report = BackdropReport {
@@ -1809,7 +1841,7 @@ mod win32_impl {
         BackdropReport {
             requested_material: 0,
             effective_material: 0,
-            message: "Efectos DWM solo disponibles en Windows 11".to_string(),
+            message: "Efectos de ventana solo disponibles en Windows 11".to_string(),
         }
     }
     pub fn enumerate_monitor_work_areas() -> Vec<MonitorRect> {

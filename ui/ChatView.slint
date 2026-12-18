@@ -4,7 +4,7 @@ import { MessageBubble } from "./MessageBubble.slint";
 
 export component ChatView inherits Rectangle {
     in property <string> active-channel: "#Main";
-    in property <string> channel-topic: "Canal general P2P";
+    in property <string> channel-topic: "Conversación general de la red";
     in property <string> private-target-id: "";
     in property <string> private-target-nick: "";
     in property <string> selected-peer-id: "";
@@ -202,10 +202,11 @@ export component ChatView inherits Rectangle {
     min-width: 0px;
 
     main-col := VerticalLayout {
-        x: 0px;
+        x: Theme.reduced-motion ? 0px : (root.is-nudge-shaking ? 6px : 0px);
         y: 0px;
         width: 100%;
         height: 100%;
+        animate x { duration: 48ms; easing: ease-in-out; }
         // 1) Cabecera Fluent 2 responsiva: fila única en ancho normal, 2 líneas compactas en ventanas estrechas
         Rectangle {
             height: header-col.preferred-height;
@@ -332,7 +333,7 @@ export component ChatView inherits Rectangle {
                             if root.callable-peer-id != "" && root.voice-call-state == 0: IconButton {
                                 icon-name: "phone";
                                 icon-size: 16px;
-                                tooltip: "Iniciar llamada de voz P2P / Push-to-Talk";
+                                tooltip: "Iniciar llamada de voz";
                                 clicked => { root.start-voice-call-clicked(root.callable-peer-id); }
                             }
                             IconButton {
@@ -1589,7 +1590,7 @@ export component ChatView inherits Rectangle {
                             }
                         }
                         if root.width >= 460px: Button {
-                            text: "Global (Ctrl+K)";
+                            text: "Todo (Ctrl+K)";
                             clicked => { root.open-global-search-clicked(); }
                         }
                         VerticalLayout {
@@ -1979,7 +1980,7 @@ export component ChatView inherits Rectangle {
             }
         }
 
-        // 5.8) Aviso compacto de mensajes en cola offline
+        // 5.8) Aviso compacto de mensajes pendientes de envío
         if root.offline-queue-count > 0 && root.is-private-scope: HorizontalLayout {
             vertical-stretch: 0;
             padding-left: Theme.space-4;
@@ -2003,7 +2004,7 @@ export component ChatView inherits Rectangle {
                         FluentIcon { width: 13px; height: 13px; icon-name: "clock"; icon-color: Theme.warning-fg; }
                     }
                     Text {
-                        text: "Cola offline: " + root.offline-queue-count + " mensaje(s) se entregarán automáticamente cuando " + root.private-target-nick + " vuelva a conectarse.";
+                        text: "Pendiente de envío: " + root.offline-queue-count + " mensaje(s) se entregarán automáticamente cuando " + root.private-target-nick + " vuelva a conectarse.";
                         color: Theme.text-primary;
                         font-size: Theme.type-caption;
                         font-weight: 600;
@@ -2016,7 +2017,7 @@ export component ChatView inherits Rectangle {
             }
         }
 
-        // 6) Barra compacta de Llamada de Voz P2P / Push-to-Talk sobre el compositor
+        // 6) Barra compacta de Llamada de Voz sobre el compositor
         if root.voice-call-state > 0: HorizontalLayout {
             vertical-stretch: 0;
             padding-left: Theme.space-4;
@@ -2168,7 +2169,7 @@ export component ChatView inherits Rectangle {
                             padding-left: 8px;
                             padding-right: 8px;
                             Text {
-                                text: root.voice-call-ptt-mode ? ("PTT (" + root.ptt-hotkey-label + ")") : "Mic libre";
+                                text: root.voice-call-ptt-mode ? ("Pulsar para hablar (" + root.ptt-hotkey-label + ")") : "Micrófono libre";
                                 color: root.voice-call-ptt-mode ? Theme.accent-ink : Theme.text-primary;
                                 font-size: Theme.type-caption;
                                 font-weight: 700;
@@ -2611,6 +2612,8 @@ export component ChatView inherits Rectangle {
                     spacing: 2px;
                     for cmd[c-idx] in root.slash-suggestions: Rectangle {
                         height: 38px;
+                        accessible-role: button;
+                        accessible-label: cmd.name + ", " + cmd.desc;
                         border-radius: Theme.radius-sm;
                         background: c-idx == root.selected-slash-index
                             ? Theme.bg-selected
@@ -2629,21 +2632,30 @@ export component ChatView inherits Rectangle {
                                 color: Theme.accent-ink;
                                 font-size: Theme.type-body;
                                 font-weight: 700;
+                                vertical-alignment: center;
                             }
                             Text {
                                 text: cmd.desc;
                                 color: Theme.text-secondary;
                                 font-size: Theme.type-caption;
                                 overflow: elide;
+                                min-width: 0px;
                                 horizontal-stretch: 1;
+                                vertical-alignment: center;
                             }
                         }
 
                         cmd-t := TouchArea {
                             mouse-cursor: pointer;
+                            changed has-hover => {
+                                if (self.has-hover) {
+                                    root.selected-slash-index = c-idx;
+                                }
+                            }
                             clicked => {
                                 root.slash-suggestion-selected(cmd.usage);
                                 root.show-slash-suggestions = false;
+                                msg-input.focus();
                             }
                         }
                     }
@@ -2814,7 +2826,7 @@ export component ChatView inherits Rectangle {
                         }
                     }
                     Text {
-                        text: "Enviar audio / nota (.wav, .mp3)...";
+                        text: "Enviar archivo de audio o nota...";
                         color: Theme.text-primary;
                         font-size: Theme.type-secondary;
                         vertical-alignment: center;

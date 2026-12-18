@@ -8,7 +8,10 @@ mod platform;
 use anyhow::{Context, Result};
 use clap::Parser;
 use cli::CliArgs;
-use core::commands::{IrcCommand, ParsedInput, parse_chat_input};
+use core::commands::{
+    IrcCommand, ParsedInput, completion_text_for_usage, filter_slash_commands, format_help_summary,
+    parse_chat_input,
+};
 use core::config::{
     AppConfig, AppLanguage, FileConflictPolicy, MessageLayout, ThemeMode, TransferAcceptPolicy,
     TrustedPeerEntry, validate_window_geometry,
@@ -1244,6 +1247,16 @@ fn to_settings_data(
     }
 }
 
+fn sync_muted_channels_to_ui(ui: &MainWindow, cfg: &AppConfig) {
+    let list: Vec<slint::SharedString> = cfg
+        .notifications
+        .muted_channels
+        .iter()
+        .map(|ch| slint::SharedString::from(ch.as_str()))
+        .collect();
+    ui.set_muted_channels(ModelRc::new(VecModel::from(list)));
+}
+
 fn summarize_privacy(cfg: &AppConfig) -> (String, String) {
     let trusted = if cfg.privacy.trusted_peers.is_empty() {
         "Ninguno".to_string()
@@ -1872,6 +1885,8 @@ fn run() -> Result<()> {
     main_window.set_status_index(index_from_status(init_status));
     main_window.set_status_message(init_status_msg.clone().into());
     main_window.set_debug_log_path(debug_log_path.to_string_lossy().as_ref().into());
+    main_window.set_app_build_label(env!("LANECO_BUILD_LABEL").into());
+    sync_muted_channels_to_ui(&main_window, &config);
 
     let mut init_avatar_bytes: Option<Vec<u8>> = None;
     if let Some(ref av_path) = config.general.avatar_path
@@ -1901,7 +1916,7 @@ fn run() -> Result<()> {
     );
     main_window.set_nic_options(ModelRc::new(VecModel::from(nic_labels)));
     main_window.set_available_nics_text(if nics_summary.is_empty() {
-        "Solo loopback".into()
+        "Solo equipo local".into()
     } else {
         nics_summary.into()
     });
@@ -2823,10 +2838,10 @@ fn run() -> Result<()> {
         let full_id = identity.peer_id().to_string();
         main_window.on_copy_peer_id_clicked(move || {
             let msg = match copy_text_to_clipboard(&full_id) {
-                Ok(()) => "PeerId público copiado al portapapeles.".to_string(),
+                Ok(()) => "Identificador público copiado al portapapeles.".to_string(),
                 Err(err) => {
-                    warn!(error = %err, "Error copiando PeerId al portapapeles");
-                    format!("Error copiando PeerId: {err}")
+                    warn!(error = %err, "Error copiando identificador al portapapeles");
+                    format!("Error copiando identificador: {err}")
                 }
             };
             if let Some(ui) = ui_weak.upgrade() {
@@ -2892,6 +2907,34 @@ fn run() -> Result<()> {
         let ui_weak = main_window.as_weak();
         let dir_t = peer_directory.clone();
         main_window.on_typing_edited(move |val| {
+            let Some(ui) = ui_weak.upgrade() else {
+                return;
+            };
+            let matches = filter_slash_commands(&val);
+            if matches.is_empty() {
+                ui.set_show_slash_suggestions(false);
+                ui.set_slash_suggestions(ModelRc::new(VecModel::<SlashCommandItem>::default()));
+                ui.set_selected_slash_index(0);
+            } else {
+                let items: Vec<SlashCommandItem> = matches
+                    .iter()
+                    .map(|spec| SlashCommandItem {
+                        name: spec.name.into(),
+                        usage: spec.usage.into(),
+                        desc: spec.desc.into(),
+                    })
+                    .collect();
+                let count = items.len();
+                let prev_idx = ui.get_selected_slash_index();
+                if prev_idx < 0 || (prev_idx as usize) >= count {
+                    ui.set_selected_slash_index(0);
+                }
+                ui.set_slash_suggestions(ModelRc::new(VecModel::from(items)));
+                ui.set_show_slash_suggestions(true);
+            }
+            if val.starts_with('/') {
+                return;
+            }
             let enabled = cfg_t
                 .lock()
                 .map(|c| c.privacy.send_typing_indicator)
@@ -2909,9 +2952,6 @@ fn run() -> Result<()> {
                 }
                 *guard = Some(now);
             }
-            let Some(ui) = ui_weak.upgrade() else {
-                return;
-            };
             let priv_id = ui.get_private_target_id().to_string();
             let (target_peer, scope) = if !priv_id.is_empty() {
                 let tp = dir_t
@@ -2933,6 +2973,77 @@ fn run() -> Result<()> {
                         scope,
                         is_typing,
                     })
+                    .await;
+            });
+        });
+    }
+
+    {
+        let ui_weak = main_window.as_weak();
+        main_window.on_slash_suggestion_selected(move |usage| {
+            if let Some(ui) = ui_weak.upgrade() {
+                let completed = completion_text_for_usage(&usage);
+                ui.set_draft_text(completed.into());
+                ui.set_show_slash_suggestions(false);
+                ui.set_selected_slash_index(0);
+            }
+        });
+    }
+
+    {
+        let cfg_mute = shared_config.clone();
+        let cfg_path = paths.config_path.clone();
+        let ui_weak = main_window.as_weak();
+        let ts_mute = toast_seq.clone();
+        main_window.on_toggle_channel_mute_clicked(move |ch| {
+            let channel = ch.trim().to_string();
+            if channel.is_empty() {
+                return;
+            }
+            if let Ok(mut cfg) = cfg_mute.lock() {
+                let muted = cfg.notifications.toggle_channel_mute(&channel);
+                if let Err(err) = cfg.save(&cfg_path) {
+                    warn!(error = %err, "Error guardando silencio de canal");
+                }
+                if let Some(ui) = ui_weak.upgrade() {
+                    sync_muted_channels_to_ui(&ui, &cfg);
+                    let msg = if muted {
+                        format!("Notificaciones silenciadas en {channel}.")
+                    } else {
+                        format!("Notificaciones activadas en {channel}.")
+                    };
+                    show_ui_toast(&ui, &ts_mute, &msg);
+                }
+            }
+        });
+    }
+
+    {
+        let h_topic = p2p_handle.clone();
+        let rt_topic = rt.handle().clone();
+        let ui_weak = main_window.as_weak();
+        let ts_topic = toast_seq.clone();
+        main_window.on_set_channel_topic_requested(move |ch, raw_topic| {
+            let channel = ch.trim().to_string();
+            let topic = raw_topic.trim().to_string();
+            if channel.is_empty() {
+                return;
+            }
+            if let Some(ui) = ui_weak.upgrade() {
+                if ui.get_active_channel().as_str() == channel {
+                    ui.set_channel_topic(topic.clone().into());
+                }
+                let msg = if topic.is_empty() {
+                    format!("Tema restablecido en {channel}.")
+                } else {
+                    format!("Tema actualizado en {channel}.")
+                };
+                show_ui_toast(&ui, &ts_topic, &msg);
+            }
+            let hc = h_topic.clone();
+            rt_topic.spawn(async move {
+                let _ = hc
+                    .send_command(NetCommand::SetChannelTopic { channel, topic })
                     .await;
             });
         });
@@ -2986,7 +3097,7 @@ fn run() -> Result<()> {
                     &cur_play,
                 );
                 let enc_note = if pass_opt.is_some() {
-                    " (canal cifrado con ChaCha20-Poly1305)"
+                    " (grupo con contraseña)"
                 } else {
                     ""
                 };
@@ -4063,7 +4174,7 @@ fn run() -> Result<()> {
             register_windows_toast_identity(name);
             show_toast_notification(
                 &format!("{name} · Notificación de prueba"),
-                "Alerta personalizada activa (sin mostrar PowerShell).",
+                "Alerta de escritorio activa.",
             );
             if let Some(ui) = ui_weak.upgrade() {
                 show_ui_toast(&ui, &ts, &format!("Notificación enviada como «{name}»."));
@@ -4535,7 +4646,7 @@ fn run() -> Result<()> {
         let ui_weak = main_window.as_weak();
         main_window.on_browse_sound_wav(move |idx| {
             if let Some(file) = rfd::FileDialog::new()
-                .add_filter("Audio WAV", &["wav"])
+                .add_filter("Archivos de audio", &["wav"])
                 .pick_file()
                 && let Some(ui) = ui_weak.upgrade()
             {
@@ -4574,7 +4685,7 @@ fn run() -> Result<()> {
                 if let Some(ui) = ui_weak.upgrade() {
                     ui.set_nic_options(ModelRc::new(VecModel::from(labels)));
                     ui.set_available_nics_text(if summary.is_empty() {
-                        "Solo loopback".into()
+                        "Solo equipo local".into()
                     } else {
                         summary.into()
                     });
@@ -4801,7 +4912,7 @@ fn run() -> Result<()> {
                 if let Some(ui) = ui_weak.upgrade() {
                     ui.set_nic_options(ModelRc::new(VecModel::from(nic_labels)));
                     ui.set_available_nics_text(if nic_summary.is_empty() {
-                        "Solo loopback".into()
+                        "Solo equipo local".into()
                     } else {
                         nic_summary.into()
                     });
@@ -4979,9 +5090,9 @@ fn run() -> Result<()> {
             if let Some(ui) = ui_weak.upgrade() {
                 system_chat(
                     &ui,
-                    "TOFU",
+                    "Confianza",
                     format!(
-                        "Huella {} ({}) fijada como contacto de confianza.",
+                        "Contacto {} ({}) marcado como de confianza.",
                         entry.nickname, short_id
                     ),
                 );
@@ -5039,7 +5150,7 @@ fn run() -> Result<()> {
                     &ui,
                     "Seguridad",
                     format!(
-                        "Par {} ({short_id}) agregado a la lista de bloqueados.",
+                        "Contacto {} ({short_id}) añadido a la lista de bloqueados.",
                         entry.nickname
                     ),
                 );
@@ -5303,11 +5414,10 @@ fn run() -> Result<()> {
                             push_chat_item(&ui, item);
                             play_ui_action_sound(&cfg_chat);
                             refresh_offline_queue_count(&ui, &hist, "private", &private_id);
-                            show_ui_toast(
-                                &ui,
-                                &ts_send,
-                                &format!("{private_nick} está offline · mensaje guardado en cola."),
+                            let msg_text = format!(
+                                "{private_nick} está desconectado · mensaje en cola de envío."
                             );
+                            show_ui_toast(&ui, &ts_send, &msg_text);
                         }
                         return;
                     }
@@ -5480,7 +5590,7 @@ fn run() -> Result<()> {
                                     .await;
                             });
                         } else {
-                            system_chat(&ui, "Error", format!("Par '{target}' no encontrado."));
+                            system_chat(&ui, "Error", format!("Contacto '{target}' no encontrado."));
                         }
                     }
                     IrcCommand::Connect { addr } => {
@@ -5581,20 +5691,20 @@ fn run() -> Result<()> {
                         if let Some(peers_model) =
                             ui.get_peers().as_any().downcast_ref::<VecModel<PeerItem>>()
                         {
-                            let mut info_txt = format!("WHOIS: '{target}' no conectado.");
+                            let mut info_txt = format!("No conectado: '{target}'.");
                             for i in 0..peers_model.row_count() {
                                 if let Some(row) = peers_model.row_data(i)
                                     && (row.nickname.as_str().eq_ignore_ascii_case(&target)
                                         || row.peer_id.as_str() == target)
                                 {
                                     info_txt = format!(
-                                        "WHOIS {} -> PeerId: {} | Addr: {} | {}",
+                                        "{} · ID: {} | Dirección: {} | {}",
                                         row.nickname, row.peer_id, row.addr, row.trust
                                     );
                                     break;
                                 }
                             }
-                            system_chat(&ui, "WHOIS", info_txt);
+                            system_chat(&ui, "Contacto", info_txt);
                         }
                     }
                     IrcCommand::Nudge => {
@@ -5822,20 +5932,7 @@ fn run() -> Result<()> {
                         ui.invoke_share_clipboard_clicked();
                     }
                     IrcCommand::Help => {
-                        system_chat(
-                            &ui,
-                            "Ayuda",
-                            concat!(
-                                "Comandos disponibles:\n",
-                                "/me <acción> · /msg <par> <texto> · /join <#canal> [clave] · ",
-                                "/leave [#canal]\n",
-                                "/nick <nombre> · /topic <tema> · /mass <aviso> · /nudge · ",
-                                "/poll \"Pregunta\" \"Opción A\" \"Opción B\"\n",
-                                "/dnd [min] · /call · /search <texto> · /clip · ",
-                                "/whois <par> · /connect <IP:Puerto> · /clear",
-                            )
-                            .to_string(),
-                        );
+                        system_chat(&ui, "Ayuda", format_help_summary());
                     }
                 },
                 ParsedInput::InvalidCommand(err) => {
@@ -7227,7 +7324,7 @@ fn run() -> Result<()> {
                 })
                 .unwrap_or((true, 250, "Usuario".to_string()));
             if !enabled {
-                show_ui_toast(&ui, &ts_dz, "El Buzón LAN está desactivado en Ajustes.");
+                show_ui_toast(&ui, &ts_dz, "El Buzón compartido está desactivado en Ajustes.");
                 return;
             }
             let Some(files) = rfd::FileDialog::new().pick_files() else {
@@ -7243,7 +7340,7 @@ fn run() -> Result<()> {
                     show_ui_toast(
                         &ui,
                         &ts_dz,
-                        &format!("{fname} supera el límite de {max_mb} MB del Buzón."),
+                        &format!("{fname} supera el límite de {max_mb} MB del Buzón compartido."),
                     );
                     continue;
                 }
@@ -7341,7 +7438,7 @@ fn run() -> Result<()> {
                 return;
             };
             let iid = item_id.to_string();
-            show_ui_toast(&ui, &ts_dz, "Solicitando descarga desde el Buzón LAN...");
+            show_ui_toast(&ui, &ts_dz, "Solicitando descarga desde el Buzón compartido...");
             let hc = h.clone();
             rt_h.spawn(async move {
                 let _ = hc
@@ -7374,18 +7471,14 @@ fn run() -> Result<()> {
                 })
                 .unwrap_or((false, false));
             if !clip_on {
-                show_ui_toast(
-                    &ui,
-                    &ts_clip,
-                    "Activa 'Portapapeles compartido (TOFU)' en Ajustes.",
-                );
+                show_ui_toast(&ui, &ts_clip, "Activa 'Portapapeles compartido' en Ajustes.");
                 return;
             }
             if !has_trusted {
                 show_ui_toast(
                     &ui,
                     &ts_clip,
-                    "Fija primero un par como confiable (TOFU) para compartir portapapeles.",
+                    "Marca primero un contacto como de confianza para compartir el portapapeles.",
                 );
                 return;
             }
@@ -7398,11 +7491,7 @@ fn run() -> Result<()> {
             ui.set_shared_clipboard_sender("Tú".into());
             ui.set_details_tab(2);
             ui.set_show_details_panel(true);
-            show_ui_toast(
-                &ui,
-                &ts_clip,
-                "Portapapeles enviado a pares confiables (TOFU).",
-            );
+            show_ui_toast(&ui, &ts_clip, "Portapapeles enviado a tus contactos de confianza.");
             let hc = h.clone();
             rt_h.spawn(async move {
                 let _ = hc
@@ -7424,7 +7513,7 @@ fn run() -> Result<()> {
                 return;
             }
             if copy_text_to_clipboard(&txt).is_ok() {
-                show_ui_toast(&ui, &ts_clip, "Portapapeles LAN copiado al equipo.");
+                show_ui_toast(&ui, &ts_clip, "Portapapeles compartido copiado al equipo.");
             }
         });
     }
@@ -8059,11 +8148,7 @@ fn run() -> Result<()> {
                 }
                 match ev {
                     NetEvent::Listening { bind_addr } => {
-                        system_chat(
-                            &ui,
-                            "Sistema",
-                            format!("Escuchando QUIC/TLS 1.3 en {bind_addr}"),
-                        );
+                        system_chat(&ui, "Sistema", format!("Conectado en red local ({bind_addr})"));
                     }
                     NetEvent::PeerConnected(peer) => {
                         let short = peer.peer_id.short_hex();
@@ -8210,7 +8295,7 @@ fn run() -> Result<()> {
                         system_chat(
                             &ui,
                             "Sistema",
-                            format!("Par {} desconectado: {reason}", peer_id.short_hex()),
+                            format!("{} se desconectó: {reason}", peer_id.short_hex()),
                         );
                     }
                     NetEvent::ChannelMessage {
@@ -8444,13 +8529,20 @@ fn run() -> Result<()> {
                         }
                         system_chat(
                             &ui,
-                            "Topic",
-                            format!("{by_nick} cambió tema de {channel}: {topic}"),
+                            "Tema del grupo",
+                            format!("{by_nick} cambió el tema de {channel}: {topic}"),
                         );
                     }
                     NetEvent::NudgeReceived { from_nick } => {
                         let _ = ui.show();
                         ui.window().set_minimized(false);
+                        ui.set_is_nudge_shaking(true);
+                        let ui_shake_weak = ui.as_weak();
+                        slint::Timer::single_shot(Duration::from_millis(560), move || {
+                            if let Some(u) = ui_shake_weak.upgrade() {
+                                u.set_is_nudge_shaking(false);
+                            }
+                        });
                         system_chat(&ui, "ZUMBIDO", format!("¡{from_nick} envió un zumbido!"));
                     }
                     NetEvent::MassMessageReceived {
@@ -8571,9 +8663,9 @@ fn run() -> Result<()> {
                                 title: summary_name.clone().into(),
                                 progress_percent: 100,
                                 status_text: if outbound {
-                                    "Enviado (BLAKE3 OK)".into()
+                                    "Enviado (verificado)".into()
                                 } else {
-                                    "Completado (BLAKE3 OK)".into()
+                                    "Recibido (verificado)".into()
                                 },
                                 saved_path: saved_path_str.into(),
                                 is_folder,
@@ -9185,5 +9277,119 @@ fn main() {
         record_fatal_error(&err);
         eprintln!("Error fatal en LanEco: {err:#}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod ui_regression_tests {
+    fn extract_quoted_literals(src: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut cur = String::new();
+        let mut in_str = false;
+        let mut escaped = false;
+        for line in src.lines() {
+            let trimmed = line.trim_start();
+            if !in_str && trimmed.starts_with("//") {
+                continue;
+            }
+            for ch in line.chars() {
+                if !in_str {
+                    if ch == '"' {
+                        in_str = true;
+                        cur.clear();
+                    }
+                } else if escaped {
+                    cur.push(ch);
+                    escaped = false;
+                } else if ch == '\\' {
+                    escaped = true;
+                } else if ch == '"' {
+                    in_str = false;
+                    out.push(cur.clone());
+                } else {
+                    cur.push(ch);
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn settings_uses_continuous_scroll_list_without_tab_guards() {
+        let app_slint = include_str!("../ui/app.slint");
+        assert!(
+            !app_slint.contains("if root.settings-tab =="),
+            "Ajustes debe renderizar las 6 secciones de forma continua sin ocultar pestañas"
+        );
+        for marker in [
+            "sec-0 :=",
+            "sec-1 :=",
+            "sec-2 :=",
+            "sec-3 :=",
+            "sec-4 :=",
+            "sec-5 :=",
+            "settings-scroll := ScrollView",
+            "text: \"Ajustes\"",
+        ] {
+            assert!(
+                app_slint.contains(marker),
+                "Falta el marcador de Ajustes continuo: {marker}"
+            );
+        }
+    }
+
+    #[test]
+    fn ui_literals_contain_no_internal_technical_jargon() {
+        let ui_files = [
+            ("ui/app.slint", include_str!("../ui/app.slint")),
+            ("ui/ChatView.slint", include_str!("../ui/ChatView.slint")),
+            ("ui/Sidebar.slint", include_str!("../ui/Sidebar.slint")),
+            ("ui/UserListItem.slint", include_str!("../ui/UserListItem.slint")),
+            ("ui/TransferPanel.slint", include_str!("../ui/TransferPanel.slint")),
+            ("ui/MessageBubble.slint", include_str!("../ui/MessageBubble.slint")),
+        ];
+        let forbidden = [
+            "SQLite",
+            "TOFU",
+            "PeerId",
+            "Ed25519",
+            "mDNS",
+            "DNS-SD",
+            "Multicast",
+            "Broadcast",
+            "QUIC",
+            "TLS 1.3",
+            "ChaCha20",
+            "HKCU",
+            "Dropzone",
+            "DWM",
+            "WAV",
+            "Cooldown",
+            "Auto-Away",
+            "Nickname",
+            "Push-to-Talk",
+            "Hotkey",
+            "BLAKE3",
+            "WHOIS",
+            "Color Hex",
+            "Cola offline",
+        ];
+        for (name, src) in ui_files {
+            for lit in extract_quoted_literals(src) {
+                for term in forbidden {
+                    assert!(
+                        !lit.contains(term),
+                        "Jerga prohibida '{term}' encontrada en literal visible de {name}: {lit}"
+                    );
+                }
+            }
+        }
+        let help = crate::core::commands::format_help_summary();
+        for term in forbidden {
+            assert!(
+                !help.contains(term),
+                "Jerga prohibida '{term}' encontrada en /help: {help}"
+            );
+        }
     }
 }

@@ -105,7 +105,7 @@ export component UserListItem inherits Rectangle {
             }
         }
 
-        // Nombre, insignia TOFU y subestado
+        // Nombre, insignia de confianza y subestado
         VerticalLayout {
             horizontal-stretch: 1;
             min-width: 0px;
@@ -125,7 +125,7 @@ export component UserListItem inherits Rectangle {
                     min-width: 0px;
                     vertical-alignment: center;
                 }
-                if root.peer.trust == "Verificado (TOFU)" || root.peer.trust == "De confianza": VerticalLayout {
+                if root.peer.trust == "De confianza": VerticalLayout {
                     alignment: center;
                     FluentIcon {
                         width: 13px;
@@ -177,14 +177,14 @@ export component UserListItem inherits Rectangle {
                     changed has-hover => {
                         if (self.has-hover) {
                             TooltipBar.show(
-                                "Opciones del usuario: chat privado, detalles, TOFU o bloquear",
+                                "Opciones del contacto: chat privado, detalles, confianza o bloquear",
                                 menu-btn.absolute-position.x,
                                 menu-btn.absolute-position.y,
                                 menu-btn.width,
                                 menu-btn.height,
                             );
                         } else {
-                            TooltipBar.hide("Opciones del usuario: chat privado, detalles, TOFU o bloquear");
+                            TooltipBar.hide("Opciones del contacto: chat privado, detalles, confianza o bloquear");
                         }
                     }
                 }

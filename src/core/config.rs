@@ -176,8 +176,7 @@ impl NotificationsConfig {
             .any(|c| c.eq_ignore_ascii_case(ch))
     }
 
-    // Usado por la acción de silenciar/activar canal desde el menú contextual de la UI.
-    #[allow(dead_code)]
+    // Alterna el estado silenciado de un canal para persistir la lista de canales silenciados.
     pub fn toggle_channel_mute(&mut self, ch: &str) -> bool {
         if let Some(pos) = self
             .muted_channels
@@ -455,7 +454,7 @@ impl Default for AppearanceConfig {
             bubble_radius: 1,
             window_material: 1,
             surface_tint: 55,
-            floating_opacity: 88,
+            floating_opacity: 90,
             overlay_sidebars: false,
             chat_bg_preset: 0,
             chat_bg_custom: "#1E293B".to_string(),
@@ -624,6 +623,25 @@ impl AppConfig {
     }
 }
 
+pub fn format_build_label(
+    version: &str,
+    build_number: Option<&str>,
+    git_sha: Option<&str>,
+) -> String {
+    let clean_ver = version.trim();
+    let clean_build = build_number.map(str::trim).filter(|s| !s.is_empty());
+    let clean_sha = git_sha
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.chars().take(7).collect::<String>());
+    match (clean_build, clean_sha) {
+        (Some(num), Some(sha)) => format!("LanEco v{clean_ver} · build {num} ({sha})"),
+        (Some(num), None) => format!("LanEco v{clean_ver} · build {num}"),
+        (None, Some(sha)) => format!("LanEco v{clean_ver} · local ({sha})"),
+        (None, None) => format!("LanEco v{clean_ver} · local (dev)"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -683,14 +701,14 @@ blur_intensity = 0
             };
         }
         let left_overlay = if prev_left_overlay {
-            width_px < 780.0
+            width_px < 784.0
         } else {
-            width_px < 740.0
+            width_px <= 760.0
         };
         let right_overlay = if prev_right_overlay {
-            width_px < 900.0
+            width_px < 904.0
         } else {
-            width_px < 880.0
+            width_px <= 880.0
         };
         SidebarBreakpoints {
             left_overlay,
@@ -705,37 +723,60 @@ blur_intensity = 0
         assert!(!wide.left_overlay);
         assert!(!wide.right_overlay);
 
-        // Ventana media (850 px): izquierda acoplada, derecha en overlay (< 880 px)
+        // Ventana media (850 px): izquierda acoplada, derecha en overlay (<= 880 px)
         let med = compute_responsive_sidebars(850.0, wide.left_overlay, wide.right_overlay, false);
         assert!(!med.left_overlay);
         assert!(med.right_overlay);
 
-        // Histéresis derecha: a 890 px sigue en overlay porque no supera 900 px
+        // Histéresis derecha: a 890 px sigue en overlay porque no supera 904 px
         let hold_right =
             compute_responsive_sidebars(890.0, med.left_overlay, med.right_overlay, false);
         assert!(!hold_right.left_overlay);
         assert!(hold_right.right_overlay);
 
-        // Ventana estrecha (700 px): ambas en overlay (< 740 px izquierda)
-        let narrow = compute_responsive_sidebars(700.0, false, true, false);
+        // Ventana estrecha (740 px): ambas en overlay (<= 760 px izquierda)
+        let narrow = compute_responsive_sidebars(740.0, false, true, false);
         assert!(narrow.left_overlay);
         assert!(narrow.right_overlay);
 
-        // Histéresis izquierda: a 760 px sigue en overlay hasta llegar a >= 780 px
+        // Histéresis izquierda: a 770 px sigue en overlay hasta llegar a >= 784 px
         let hold_left =
-            compute_responsive_sidebars(760.0, narrow.left_overlay, narrow.right_overlay, false);
+            compute_responsive_sidebars(770.0, narrow.left_overlay, narrow.right_overlay, false);
         assert!(hold_left.left_overlay);
         assert!(hold_left.right_overlay);
 
-        // Al llegar a 780 px vuelve a acoplarse la izquierda
+        // Al llegar a 784 px vuelve a acoplarse la izquierda
         let uncollapse_left = compute_responsive_sidebars(
-            780.0,
+            784.0,
             hold_left.left_overlay,
             hold_left.right_overlay,
             false,
         );
         assert!(!uncollapse_left.left_overlay);
         assert!(uncollapse_left.right_overlay);
+    }
+
+    #[test]
+    fn build_label_formats_ci_and_local_variants() {
+        assert_eq!(
+            format_build_label("0.1.0", Some("108"), Some("753f64d999")),
+            "LanEco v0.1.0 · build 108 (753f64d)"
+        );
+        assert_eq!(
+            format_build_label("0.1.0", None, Some("753f64d")),
+            "LanEco v0.1.0 · local (753f64d)"
+        );
+        assert_eq!(format_build_label("0.1.0", None, None), "LanEco v0.1.0 · local (dev)");
+    }
+
+    #[test]
+    fn toggle_channel_mute_adds_and_removes_case_insensitively() {
+        let mut notif = NotificationsConfig::default();
+        assert!(!notif.is_channel_muted("#General"));
+        assert!(notif.toggle_channel_mute("#General"));
+        assert!(notif.is_channel_muted("#general"));
+        assert!(!notif.toggle_channel_mute("#general"));
+        assert!(!notif.is_channel_muted("#General"));
     }
 
     #[test]
