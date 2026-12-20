@@ -881,9 +881,10 @@ blur_intensity = 0
         assert_eq!(wa.accent_source, AccentSource::System);
         assert_eq!(wa.time_format, TimeFormat::System);
 
-        let tg: AppearanceConfig =
-            toml::from_str("message_layout = \"telegram\"\naccent_index = 3\ntime_format = \"h12\"")
-                .expect("Debe migrar telegram -> messenger");
+        let tg: AppearanceConfig = toml::from_str(
+            "message_layout = \"telegram\"\naccent_index = 3\ntime_format = \"h12\"",
+        )
+        .expect("Debe migrar telegram -> messenger");
         assert_eq!(tg.message_layout, MessageLayout::Messenger);
         assert_eq!(tg.accent_source, AccentSource::Preset);
         assert_eq!(tg.accent_index, 3);

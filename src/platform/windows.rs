@@ -2091,9 +2091,9 @@ pub use win32_impl::{
     is_windows_24h_time, is_windows_dark_mode, is_windows_reduced_motion, local_hour_24,
     local_utc_offset_secs, open_external_url, open_local_file, open_native_emoji_picker,
     register_windows_toast_identity, request_firewall_rule_uac, restrict_profile_dir_acl,
-    reveal_in_explorer, set_window_appearance_by_title, set_windows_startup,
-    shake_window_by_title, show_toast_notification, start_system_event_listener,
-    start_voice_recording, stop_and_save_voice_recording, windows_accent_color_rgb,
+    reveal_in_explorer, set_window_appearance_by_title, set_windows_startup, shake_window_by_title,
+    show_toast_notification, start_system_event_listener, start_voice_recording,
+    stop_and_save_voice_recording, windows_accent_color_rgb,
 };
 
 #[cfg(test)]

@@ -14,8 +14,8 @@ use core::commands::{
     parse_chat_input, text_mentions_nick,
 };
 use core::config::{
-    AccentSource, AppConfig, AppLanguage, FileConflictPolicy, MessageLayout, ThemeMode,
-    TimeFormat, TransferAcceptPolicy, TrustedPeerEntry, validate_window_geometry,
+    AccentSource, AppConfig, AppLanguage, FileConflictPolicy, MessageLayout, ThemeMode, TimeFormat,
+    TransferAcceptPolicy, TrustedPeerEntry, validate_window_geometry,
 };
 use core::crypto::{NodeIdentity, bytes_to_hex};
 use core::debug_log::{
@@ -134,7 +134,10 @@ fn time_format_from_code(code: u8) -> TimeFormat {
 }
 
 fn sync_clock_prefs(cfg: &AppConfig) {
-    TIME_FORMAT_MODE.store(time_format_to_code(cfg.appearance.time_format), Ordering::Relaxed);
+    TIME_FORMAT_MODE.store(
+        time_format_to_code(cfg.appearance.time_format),
+        Ordering::Relaxed,
+    );
     LOCAL_UTC_OFFSET_SECS.store(local_utc_offset_secs(), Ordering::Relaxed);
     SYS_IS_24H_TIME.store(is_windows_24h_time(), Ordering::Relaxed);
     FORCE_SHORT_TS.store(
@@ -9910,13 +9913,7 @@ fn run() -> Result<()> {
                                 }
                                 ChatScope::Private => ("private", short.as_str()),
                             };
-                            refresh_scope_reactions_in_ui(
-                                &ui,
-                                &hist_ui,
-                                st,
-                                sn,
-                                &local_short_ui,
-                            );
+                            refresh_scope_reactions_in_ui(&ui, &hist_ui, st, sn, &local_short_ui);
                         }
                     }
                     NetEvent::MessagePinned {
@@ -10019,8 +10016,7 @@ fn run() -> Result<()> {
                                 has_av,
                                 "",
                             );
-                            if let Ok(Some(poll_rec)) =
-                                hist_ui.load_poll(&poll_id, &local_short_ui)
+                            if let Ok(Some(poll_rec)) = hist_ui.load_poll(&poll_id, &local_short_ui)
                             {
                                 apply_poll_to_item(&mut item, &poll_rec);
                             }
@@ -10632,7 +10628,10 @@ mod ui_regression_tests {
         );
         let full = format_full_datetime_from_ms(ms, TimeFormat::H24, 0, true);
         assert_eq!(full, "02/01/2024 15:04");
-        assert_eq!(parse_full_ts_day_and_minutes(&full), Some(((2024, 1, 2), 904)));
+        assert_eq!(
+            parse_full_ts_day_and_minutes(&full),
+            Some(((2024, 1, 2), 904))
+        );
         let full_12 = format_full_datetime_from_ms(ms, TimeFormat::H12, 0, false);
         assert_eq!(full_12, "02/01/2024 3:04 p. m.");
         assert_eq!(
