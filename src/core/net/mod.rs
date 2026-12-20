@@ -67,6 +67,12 @@ pub enum NetEvent {
     PeerDisconnected {
         peer_id: PeerId,
         reason: String,
+        channels: Vec<String>,
+    },
+    ChannelMemberLeft {
+        peer_id: PeerId,
+        nickname: String,
+        channel: String,
     },
     ChannelMessage {
         msg_id: u64,
@@ -1808,15 +1814,36 @@ async fn run_peer_session(
                             }
                             WirePayload::ChannelMembershipUpdate { channel, joined } => {
                                 if !channel.is_empty() && channel.len() <= 64 {
-                                    let mut pch = state.peer_channels.write().await;
-                                    let set = pch.entry(peer_id).or_default();
-                                    set.insert("#Main".to_string());
-                                    if joined {
-                                        if set.len() < 64 {
-                                            set.insert(channel);
+                                    let left_now = {
+                                        let mut pch = state.peer_channels.write().await;
+                                        let set = pch.entry(peer_id).or_default();
+                                        set.insert("#Main".to_string());
+                                        if joined {
+                                            if set.len() < 64 {
+                                                set.insert(channel.clone());
+                                            }
+                                            false
+                                        } else if channel != "#Main" {
+                                            set.remove(&channel)
+                                        } else {
+                                            false
                                         }
-                                    } else if channel != "#Main" {
-                                        set.remove(&channel);
+                                    };
+                                    if left_now {
+                                        let nickname = state
+                                            .peers
+                                            .read()
+                                            .await
+                                            .get(&peer_id)
+                                            .map(|s| s.info.nickname.clone())
+                                            .unwrap_or_else(|| "Un contacto".to_string());
+                                        state
+                                            .emit(NetEvent::ChannelMemberLeft {
+                                                peer_id,
+                                                nickname,
+                                                channel,
+                                            })
+                                            .await;
                                     }
                                 }
                             }
@@ -2359,24 +2386,31 @@ async fn run_peer_session(
     };
 
     uni_task.abort();
-    let removed_current = {
+    let removed_channels = {
         let mut peers = state.peers.write().await;
         if let Some(current) = peers.get(&peer_id)
             && current.connection.stable_id() == conn.stable_id()
         {
             peers.remove(&peer_id);
-            state.peer_channels.write().await.remove(&peer_id);
-            true
+            let chs = state
+                .peer_channels
+                .write()
+                .await
+                .remove(&peer_id)
+                .map(|s| s.into_iter().collect())
+                .unwrap_or_default();
+            Some(chs)
         } else {
-            false
+            None
         }
     };
     conn.close(0u32.into(), b"bye");
-    if removed_current {
+    if let Some(channels) = removed_channels {
         state
             .emit(NetEvent::PeerDisconnected {
                 peer_id,
                 reason: disconnect_reason,
+                channels,
             })
             .await;
     }

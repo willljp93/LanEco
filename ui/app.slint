@@ -110,6 +110,8 @@ export component MainWindow inherits Window {
     in-out property <bool> show-details-panel: true;
     in-out property <int> details-tab: 0;
     in-out property <bool> overlay-sidebars: false;
+    in-out property <length> left-overlay-breakpoint: 650px;
+    property <length> right-overlay-breakpoint: root.left-overlay-breakpoint + 180px;
     in-out property <bool> show-clear-confirm: false;
     in-out property <bool> show-discard-confirm: false;
     in-out property <bool> exit-settings-after-discard: false;
@@ -247,9 +249,9 @@ export component MainWindow inherits Window {
             root.os-color-scheme = Palette.color-scheme;
             Theme.system-is-dark = Palette.color-scheme == ColorScheme.dark;
         }
-        root.narrow-left = root.width <= 900px;
-        root.narrow-right = root.width <= 1080px;
-        root.right-docked-open = root.width > 1080px;
+        root.narrow-left = root.width <= root.left-overlay-breakpoint;
+        root.narrow-right = root.width <= root.right-overlay-breakpoint;
+        root.right-docked-open = root.width > root.right-overlay-breakpoint;
         root.show-details-panel = root.effective-show-details;
     }
 
@@ -323,6 +325,16 @@ export component MainWindow inherits Window {
         root.overlay-sidebars = enabled;
         root.left-overlay-open = false;
         root.right-overlay-open = false;
+        root.show-details-panel = root.effective-show-details;
+    }
+
+    public function set-sidebar-overlay-width(width-px: int) {
+        root.left-overlay-breakpoint = width-px == 850 ? 850px : width-px == 450 ? 450px : 650px;
+        root.narrow-left = root.width <= root.left-overlay-breakpoint;
+        root.narrow-right = root.width <= root.right-overlay-breakpoint;
+        root.left-overlay-open = false;
+        root.right-overlay-open = false;
+        root.right-docked-open = root.width > root.right-overlay-breakpoint;
         root.show-details-panel = root.effective-show-details;
     }
 
@@ -408,21 +420,21 @@ export component MainWindow inherits Window {
 
     changed width => {
         if (self.narrow-left) {
-            if (self.width >= 924px) {
+            if (self.width >= self.left-overlay-breakpoint + 24px) {
                 self.narrow-left = false;
                 self.left-overlay-open = false;
             }
-        } else if (self.width <= 900px) {
+        } else if (self.width <= self.left-overlay-breakpoint) {
             self.narrow-left = true;
             self.left-overlay-open = false;
         }
 
         if (self.narrow-right) {
-            if (self.width >= 1104px) {
+            if (self.width >= self.right-overlay-breakpoint + 24px) {
                 self.narrow-right = false;
                 self.right-overlay-open = false;
             }
-        } else if (self.width <= 1080px) {
+        } else if (self.width <= self.right-overlay-breakpoint) {
             self.narrow-right = true;
             self.right-overlay-open = false;
         }
@@ -2467,6 +2479,10 @@ export component MainWindow inherits Window {
                 Theme.chat-bg-custom-color,
             );
             root.set-overlay-sidebars(root.settings.overlay-sidebars);
+            root.set-sidebar-overlay-width(
+                root.settings.sidebar-overlay-width-index == 0 ? 850 :
+                root.settings.sidebar-overlay-width-index == 2 ? 450 : 650
+            );
             root.settings-dirty = false;
             root.show-settings = false;
         }
@@ -3238,6 +3254,7 @@ export component MainWindow inherits Window {
                                     }
                                     Rectangle { height: 1px; background: Theme.divider; }
                                     SettingCheckBox { text: "Mostrar ventana emergente en avisos a todos"; checked <=> root.settings.allow-mass-popups; toggled => { root.settings-dirty = true; } }
+                                    SettingCheckBox { text: "Avisar cuando alguien sale de un canal o de #Main"; checked <=> root.settings.show-channel-leave-notices; toggled => { root.settings-dirty = true; } }
                                     SettingCheckBox { text: "Silenciar todos los sonidos"; checked <=> root.settings.mute-all; toggled => { root.settings-dirty = true; } }
                                     HorizontalLayout {
                                         spacing: Theme.space-3;
@@ -3837,6 +3854,35 @@ export component MainWindow inherits Window {
                                         toggled(on) => {
                                             root.settings-dirty = true;
                                             root.set-overlay-sidebars(on);
+                                        }
+                                    }
+                                    HorizontalLayout {
+                                        spacing: Theme.space-3;
+                                        Text {
+                                            text: "Flotar barras si la ventana mide menos de";
+                                            color: Theme.text-primary;
+                                            font-size: Theme.type-body;
+                                            font-weight: 600;
+                                            width: settings-view.compact-rows ? 156px : settings-view.label-col-w;
+                                            wrap: word-wrap;
+                                            vertical-alignment: center;
+                                        }
+                                        ComboBox {
+                                            min-width: 0px;
+                                            horizontal-stretch: 1;
+                                            model: [
+                                                "850 px (flotar antes)",
+                                                "650 px (intermedio)",
+                                                "450 px (solo muy estrecho)",
+                                            ];
+                                            current-index <=> root.settings.sidebar-overlay-width-index;
+                                            selected => {
+                                                root.settings-dirty = true;
+                                                root.set-sidebar-overlay-width(
+                                                    self.current-index == 0 ? 850 :
+                                                    self.current-index == 2 ? 450 : 650
+                                                );
+                                            }
                                         }
                                     }
                                 }

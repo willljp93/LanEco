@@ -132,3 +132,5 @@ LanEco/
 - [Política de seguridad (`SECURITY.md`)](./SECURITY.md)
 - [Código de conducta (`CODE_OF_CONDUCT.md`)](./CODE_OF_CONDUCT.md)
 - [Licencia MIT (`LICENSE`)](./LICENSE)
+
+© 2026 William Jiménez Puentes · Licencia MIT.

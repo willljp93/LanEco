@@ -14,7 +14,7 @@ use core::commands::{
 };
 use core::config::{
     AppConfig, AppLanguage, FileConflictPolicy, MessageLayout, ThemeMode, TransferAcceptPolicy,
-    TrustedPeerEntry, validate_window_geometry,
+    TrustedPeerEntry, normalize_sidebar_overlay_width, validate_window_geometry,
 };
 use core::crypto::{NodeIdentity, bytes_to_hex};
 use core::debug_log::{
@@ -167,7 +167,7 @@ fn format_day_label(ts_ms: u64, now_ms: u64) -> String {
 }
 
 struct PeerNoticeTracker {
-    last: HashMap<(String, bool), Instant>,
+    last: HashMap<(String, String, bool), Instant>,
     cooldown: Duration,
 }
 
@@ -180,7 +180,17 @@ impl PeerNoticeTracker {
     }
 
     fn should_emit_at(&mut self, peer_short: &str, is_connect: bool, now: Instant) -> bool {
-        let key = (peer_short.to_string(), is_connect);
+        self.should_emit_in_channel_at(peer_short, "#Main", is_connect, now)
+    }
+
+    fn should_emit_in_channel_at(
+        &mut self,
+        peer_short: &str,
+        channel: &str,
+        is_connect: bool,
+        now: Instant,
+    ) -> bool {
+        let key = (peer_short.to_string(), channel.to_string(), is_connect);
         if let Some(prev) = self.last.get(&key)
             && now.duration_since(*prev) < self.cooldown
         {
@@ -188,6 +198,67 @@ impl PeerNoticeTracker {
         }
         self.last.insert(key, now);
         true
+    }
+}
+
+fn sidebar_overlay_width_to_index(width: u16) -> i32 {
+    match normalize_sidebar_overlay_width(width) {
+        850 => 0,
+        450 => 2,
+        _ => 1,
+    }
+}
+
+fn sidebar_overlay_index_to_width(idx: i32) -> u16 {
+    match idx {
+        0 => 850,
+        2 => 450,
+        _ => 650,
+    }
+}
+
+fn post_channel_leave_notice(
+    ui: &MainWindow,
+    hist: &HistoryStore,
+    notice_tracker: &Arc<Mutex<PeerNoticeTracker>>,
+    peer_short: &str,
+    peer_nick: &str,
+    channel: &str,
+) {
+    let settings = ui.get_settings();
+    if !settings.show_channel_leave_notices {
+        return;
+    }
+    let show_notice = notice_tracker
+        .lock()
+        .map(|mut t| t.should_emit_in_channel_at(peer_short, channel, false, Instant::now()))
+        .unwrap_or(true);
+    if !show_notice {
+        return;
+    }
+    let text = format!("{peer_nick} salió del canal");
+    let viewing =
+        ui.get_private_target_id().is_empty() && ui.get_active_channel().as_str() == channel;
+    if viewing {
+        system_chat(ui, "Sistema", text.clone());
+    }
+    if settings.save_history && !settings.ephemeral_mode {
+        let _ = hist.insert_message(&StoredMessage {
+            id: 0,
+            scope_type: "channel".to_string(),
+            scope_name: channel.to_string(),
+            sender_peer_id: String::new(),
+            sender_peer_full: String::new(),
+            sender_nick: "Sistema".to_string(),
+            body: text,
+            is_system: true,
+            timestamp_unix_ms: now_unix_ms(),
+            wire_msg_id: 0,
+            is_edited: false,
+            is_deleted: false,
+            is_pinned: false,
+            delivery_status: DELIVERY_SENT,
+        });
     }
 }
 
@@ -1174,6 +1245,9 @@ fn apply_saved_appearance(ui: &MainWindow, cfg: &AppConfig, window_title: &str) 
         parse_hex_color(&cfg.appearance.chat_bg_custom, is_dark),
     );
     ui.invoke_set_overlay_sidebars(cfg.appearance.overlay_sidebars);
+    ui.invoke_set_sidebar_overlay_width(i32::from(normalize_sidebar_overlay_width(
+        cfg.appearance.sidebar_overlay_width,
+    )));
     let report = set_window_appearance_by_title(
         window_title,
         cfg.appearance.window_material,
@@ -1298,6 +1372,10 @@ fn to_settings_data(
         surface_tint: f32::from(cfg.appearance.surface_tint),
         floating_opacity: f32::from(cfg.appearance.floating_opacity),
         overlay_sidebars: cfg.appearance.overlay_sidebars,
+        sidebar_overlay_width_index: sidebar_overlay_width_to_index(
+            cfg.appearance.sidebar_overlay_width,
+        ),
+        show_channel_leave_notices: cfg.notifications.show_channel_leave_notices,
         chat_bg_preset: i32::from(cfg.appearance.chat_bg_preset),
         chat_bg_custom: cfg.appearance.chat_bg_custom.clone().into(),
         ptt_hotkey: cfg.general.ptt_hotkey.clone().into(),
@@ -2054,6 +2132,9 @@ fn run() -> Result<()> {
         f32::from(config.appearance.floating_opacity) / 100.0,
     );
     main_window.invoke_set_overlay_sidebars(config.appearance.overlay_sidebars);
+    main_window.invoke_set_sidebar_overlay_width(i32::from(normalize_sidebar_overlay_width(
+        config.appearance.sidebar_overlay_width,
+    )));
     main_window.set_ptt_hotkey_label(config.general.ptt_hotkey.clone().into());
     main_window.set_settings(to_settings_data(
         &config,
@@ -4902,6 +4983,7 @@ fn run() -> Result<()> {
                 cfg.notifications.enable_toast = s.enable_toast;
                 cfg.notifications.respect_windows_dnd = s.respect_dnd;
                 cfg.notifications.allow_mass_message_popups = s.allow_mass_popups;
+                cfg.notifications.show_channel_leave_notices = s.show_channel_leave_notices;
                 cfg.notifications.mute_all = s.mute_all;
                 if let Ok(cd) = s.nudge_cooldown_secs.trim().parse::<u64>() {
                     cfg.notifications.nudge_cooldown_secs = cd;
@@ -4995,6 +5077,8 @@ fn run() -> Result<()> {
                 cfg.appearance.floating_opacity =
                     s.floating_opacity.clamp(50.0, 100.0).round() as u8;
                 cfg.appearance.overlay_sidebars = s.overlay_sidebars;
+                cfg.appearance.sidebar_overlay_width =
+                    sidebar_overlay_index_to_width(s.sidebar_overlay_width_index);
                 cfg.appearance.chat_bg_preset = s.chat_bg_preset.clamp(0, 10) as u8;
                 let bg_hex_clean = s.chat_bg_custom.trim().trim_start_matches('#');
                 if bg_hex_clean.len() == 6 && bg_hex_clean.chars().all(|c| c.is_ascii_hexdigit()) {
@@ -8433,7 +8517,11 @@ fn run() -> Result<()> {
                             }
                         }
                     }
-                    NetEvent::PeerDisconnected { peer_id, reason } => {
+                    NetEvent::PeerDisconnected {
+                        peer_id,
+                        reason,
+                        channels,
+                    } => {
                         let short = peer_id.short_hex();
                         if let Some(model) =
                             ui.get_peers().as_any().downcast_ref::<VecModel<PeerItem>>()
@@ -8486,14 +8574,29 @@ fn run() -> Result<()> {
                             ui.set_voice_peer_speaking(false);
                         }
                         debug!(peer = %short, reason = %reason, "Contacto desconectado");
-                        let show_notice = notice_ui
-                            .lock()
-                            .map(|mut t| t.should_emit_at(&short, false, Instant::now()))
-                            .unwrap_or(true);
-                        if show_notice {
-                            let label = disconnected_nick.as_deref().unwrap_or("Un contacto");
-                            system_chat(&ui, "Sistema", format!("{label} se desconectó"));
+                        let label = disconnected_nick.as_deref().unwrap_or("Un contacto");
+                        let mut seen = std::collections::HashSet::new();
+                        seen.insert("#Main".to_string());
+                        for ch in channels {
+                            if !ch.is_empty() {
+                                seen.insert(ch);
+                            }
                         }
+                        for ch in seen {
+                            post_channel_leave_notice(
+                                &ui, &hist_ui, &notice_ui, &short, label, &ch,
+                            );
+                        }
+                    }
+                    NetEvent::ChannelMemberLeft {
+                        peer_id,
+                        nickname,
+                        channel,
+                    } => {
+                        let short = peer_id.short_hex();
+                        post_channel_leave_notice(
+                            &ui, &hist_ui, &notice_ui, &short, &nickname, &channel,
+                        );
                     }
                     NetEvent::ChannelMessage {
                         msg_id,
@@ -9523,7 +9626,10 @@ fn main() {
 
 #[cfg(test)]
 mod ui_regression_tests {
-    use super::{PEER_NOTICE_COOLDOWN_SECS, PeerNoticeTracker, format_day_label};
+    use super::{
+        PEER_NOTICE_COOLDOWN_SECS, PeerNoticeTracker, format_day_label,
+        sidebar_overlay_index_to_width, sidebar_overlay_width_to_index,
+    };
     use std::time::{Duration, Instant};
 
     fn extract_quoted_literals(src: &str) -> Vec<String> {
@@ -9664,6 +9770,37 @@ mod ui_regression_tests {
         assert!(!tracker.should_emit_at("abc123", true, t0 + Duration::from_secs(10)));
         assert!(tracker.should_emit_at("abc123", false, t0 + Duration::from_secs(15)));
         assert!(!tracker.should_emit_at("abc123", false, t0 + Duration::from_secs(30)));
+        assert!(tracker.should_emit_in_channel_at(
+            "abc123",
+            "#equipo",
+            false,
+            t0 + Duration::from_secs(35),
+        ));
+        assert!(!tracker.should_emit_in_channel_at(
+            "abc123",
+            "#equipo",
+            false,
+            t0 + Duration::from_secs(45),
+        ));
         assert!(tracker.should_emit_at("abc123", true, t0 + Duration::from_secs(61)));
+    }
+
+    #[test]
+    fn sidebar_overlay_index_mapping_roundtrips_and_defaults_to_650() {
+        assert_eq!(sidebar_overlay_width_to_index(850), 0);
+        assert_eq!(sidebar_overlay_width_to_index(650), 1);
+        assert_eq!(sidebar_overlay_width_to_index(450), 2);
+        assert_eq!(sidebar_overlay_width_to_index(999), 1);
+        assert_eq!(sidebar_overlay_index_to_width(0), 850);
+        assert_eq!(sidebar_overlay_index_to_width(1), 650);
+        assert_eq!(sidebar_overlay_index_to_width(2), 450);
+        assert_eq!(sidebar_overlay_index_to_width(9), 650);
+    }
+
+    #[test]
+    fn header_hides_duplicate_title_when_multiple_tabs_are_open() {
+        let chat_view = include_str!("../ui/ChatView.slint");
+        assert!(chat_view.contains("if root.chat-tabs.length <= 1: Text {"));
+        assert!(chat_view.contains("if root.chat-tabs.length > 1: Rectangle {"));
     }
 }

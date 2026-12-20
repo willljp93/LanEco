@@ -275,7 +275,7 @@ export component ChatView inherits Rectangle {
                         HorizontalLayout {
                             min-width: 0px;
                             spacing: Theme.space-2;
-                            Text {
+                            if root.chat-tabs.length <= 1: Text {
                                 text: root.is-private-scope
                                     ? root.private-target-nick
                                     : root.active-channel;
