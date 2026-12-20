@@ -123,6 +123,10 @@ export component MainWindow inherits Window {
     in-out property <string> context-channel: "";
     in-out property <bool> show-channel-topic-modal: false;
     in-out property <string> channel-topic-draft: "";
+    in-out property <bool> show-attach-menu: false;
+    in-out property <bool> show-emoji-picker: false;
+    in-out property <bool> show-leave-confirm: false;
+    in-out property <string> pending-leave-channel: "";
 
     callback send-input(string);
     callback typing-edited(string);
@@ -243,8 +247,9 @@ export component MainWindow inherits Window {
             root.os-color-scheme = Palette.color-scheme;
             Theme.system-is-dark = Palette.color-scheme == ColorScheme.dark;
         }
-        root.narrow-left = root.width <= 760px;
-        root.narrow-right = root.width <= 880px;
+        root.narrow-left = root.width <= 900px;
+        root.narrow-right = root.width <= 1080px;
+        root.right-docked-open = root.width > 1080px;
         root.show-details-panel = root.effective-show-details;
     }
 
@@ -350,7 +355,7 @@ export component MainWindow inherits Window {
     property <bool> narrow-left: false;
     property <bool> narrow-right: false;
     property <bool> left-docked-open: true;
-    property <bool> right-docked-open: true;
+    property <bool> right-docked-open: false;
     property <bool> left-overlay-open: false;
     property <bool> right-overlay-open: false;
     property <bool> left-is-overlay: root.overlay-sidebars || root.narrow-left;
@@ -403,21 +408,21 @@ export component MainWindow inherits Window {
 
     changed width => {
         if (self.narrow-left) {
-            if (self.width >= 784px) {
+            if (self.width >= 924px) {
                 self.narrow-left = false;
                 self.left-overlay-open = false;
             }
-        } else if (self.width <= 760px) {
+        } else if (self.width <= 900px) {
             self.narrow-left = true;
             self.left-overlay-open = false;
         }
 
         if (self.narrow-right) {
-            if (self.width >= 904px) {
+            if (self.width >= 1104px) {
                 self.narrow-right = false;
                 self.right-overlay-open = false;
             }
-        } else if (self.width <= 880px) {
+        } else if (self.width <= 1080px) {
             self.narrow-right = true;
             self.right-overlay-open = false;
         }
@@ -448,7 +453,7 @@ export component MainWindow inherits Window {
     key-scope := FocusScope {
         width: 100%;
         height: 100%;
-        key-pressed(ev) => {
+        capture-key-pressed(ev) => {
             if (ev.modifiers.control && (ev.text == "k" || ev.text == "K")) {
                 if (!root.show-settings) {
                     root.show-global-search = !root.show-global-search;
@@ -476,6 +481,11 @@ export component MainWindow inherits Window {
                 }
                 if (root.show-clear-confirm) {
                     root.show-clear-confirm = false;
+                    return EventResult.accept;
+                }
+                if (root.show-leave-confirm) {
+                    root.show-leave-confirm = false;
+                    root.pending-leave-channel = "";
                     return EventResult.accept;
                 }
                 if (root.show-channel-topic-modal) {
@@ -512,6 +522,18 @@ export component MainWindow inherits Window {
                     root.context-transfer-id = -1;
                     return EventResult.accept;
                 }
+                if (root.show-attach-menu) {
+                    root.show-attach-menu = false;
+                    return EventResult.accept;
+                }
+                if (root.show-emoji-picker) {
+                    root.show-emoji-picker = false;
+                    return EventResult.accept;
+                }
+                if (root.show-slash-suggestions) {
+                    root.show-slash-suggestions = false;
+                    return EventResult.accept;
+                }
                 if (root.show-settings) {
                     if (root.settings-dirty) {
                         root.exit-settings-after-discard = true;
@@ -530,8 +552,9 @@ export component MainWindow inherits Window {
                     root.show-details-panel = root.effective-show-details;
                     return EventResult.accept;
                 }
-                if (root.show-slash-suggestions) {
-                    root.show-slash-suggestions = false;
+                if (root.right-docked-open) {
+                    root.right-docked-open = false;
+                    root.show-details-panel = root.effective-show-details;
                     return EventResult.accept;
                 }
                 if (root.show-poll-composer) {
@@ -644,6 +667,8 @@ export component MainWindow inherits Window {
                 show-slash-suggestions <=> root.show-slash-suggestions;
                 selected-slash-index <=> root.selected-slash-index;
                 is-nudge-shaking: root.is-nudge-shaking;
+                show-attach-menu <=> root.show-attach-menu;
+                show-emoji-picker <=> root.show-emoji-picker;
 
                 send-input(txt) => { root.send-input(txt); }
                 typing-edited(txt) => { root.typing-edited(txt); }
@@ -653,7 +678,10 @@ export component MainWindow inherits Window {
                     root.join-channel-clicked(ch, pass);
                 }
                 leave-channel-clicked(ch) => {
-                    root.leave-channel-clicked(ch);
+                    if (ch != "#Main") {
+                        root.pending-leave-channel = ch;
+                        root.show-leave-confirm = true;
+                    }
                 }
                 exit-private-clicked => {
                     root.select-chat-tab-clicked(root.active-channel, root.active-channel == "#Main" ? "main" : "channel");
@@ -850,7 +878,10 @@ export component MainWindow inherits Window {
                 root.context-channel = ch;
             }
             leave-channel-clicked(ch) => {
-                root.leave-channel-clicked(ch);
+                if (ch != "#Main") {
+                    root.pending-leave-channel = ch;
+                    root.show-leave-confirm = true;
+                }
             }
             open-join-channel => {
                 root.show-channel-join = !root.show-channel-join;
@@ -1665,7 +1696,7 @@ export component MainWindow inherits Window {
 
         Rectangle {
             width: Math.min(540px, root.width - 32px);
-            height: Math.min(480px, root.height - 48px);
+            height: Math.min(390px, root.height - 48px);
             x: (root.width - self.width) / 2;
             y: (root.height - self.height) / 2;
             clip: true;
@@ -1711,9 +1742,10 @@ export component MainWindow inherits Window {
                     }
                 }
 
-                LineEdit {
+                global-search-input := LineEdit {
                     placeholder-text: "Buscar por texto, código, autor o canal...";
                     text <=> root.global-search-query;
+                    init => { self.focus(); }
                     edited(val) => { root.global-search-changed(val); }
                 }
 
@@ -2157,7 +2189,10 @@ export component MainWindow inherits Window {
                     ch-leave-t := TouchArea {
                         mouse-cursor: pointer;
                         clicked => {
-                            root.leave-channel-clicked(root.context-channel);
+                            if (root.context-channel != "#Main") {
+                                root.pending-leave-channel = root.context-channel;
+                                root.show-leave-confirm = true;
+                            }
                             root.context-channel = "";
                         }
                     }
@@ -2319,7 +2354,10 @@ export component MainWindow inherits Window {
                         mouse-cursor: pointer;
                         clicked => {
                             root.show-header-overflow = false;
-                            root.leave-channel-clicked(root.active-channel);
+                            if (root.active-channel != "#Main") {
+                                root.pending-leave-channel = root.active-channel;
+                                root.show-leave-confirm = true;
+                            }
                         }
                     }
                 }
@@ -3794,7 +3832,7 @@ export component MainWindow inherits Window {
 
                                     Rectangle { height: 1px; background: Theme.divider; }
                                     SettingCheckBox {
-                                        text: "Barras laterales siempre superpuestas (en ventana estrecha ya se superponen automáticamente)";
+                                        text: "Barras laterales siempre superpuestas";
                                         checked <=> root.settings.overlay-sidebars;
                                         toggled(on) => {
                                             root.settings-dirty = true;
@@ -3871,7 +3909,7 @@ export component MainWindow inherits Window {
                                             color: Theme.text-primary;
                                             font-size: Theme.type-body;
                                             font-weight: 600;
-                                            width: settings-view.compact-rows ? 120px : settings-view.label-col-w;
+                                            width: settings-view.compact-rows ? 156px : settings-view.label-col-w;
                                             vertical-alignment: center;
                                         }
                                         ComboBox {
@@ -3892,7 +3930,7 @@ export component MainWindow inherits Window {
                                             color: Theme.text-primary;
                                             font-size: Theme.type-body;
                                             font-weight: 600;
-                                            width: settings-view.compact-rows ? 120px : settings-view.label-col-w;
+                                            width: settings-view.compact-rows ? 156px : settings-view.label-col-w;
                                             vertical-alignment: center;
                                         }
                                         ComboBox {
@@ -3913,7 +3951,7 @@ export component MainWindow inherits Window {
                                             color: Theme.text-primary;
                                             font-size: Theme.type-body;
                                             font-weight: 600;
-                                            width: settings-view.compact-rows ? 120px : settings-view.label-col-w;
+                                            width: settings-view.compact-rows ? 156px : settings-view.label-col-w;
                                             vertical-alignment: center;
                                         }
                                         ComboBox {
@@ -3934,7 +3972,7 @@ export component MainWindow inherits Window {
                                             color: Theme.text-primary;
                                             font-size: Theme.type-body;
                                             font-weight: 600;
-                                            width: settings-view.compact-rows ? 120px : settings-view.label-col-w;
+                                            width: settings-view.compact-rows ? 156px : settings-view.label-col-w;
                                             vertical-alignment: center;
                                         }
                                         LineEdit { text <=> root.settings.font-size; min-width: 0px; horizontal-stretch: 1; edited => { root.settings-dirty = true; } }
@@ -4227,6 +4265,57 @@ export component MainWindow inherits Window {
                         clicked => {
                             root.clear-chat-clicked();
                             root.show-clear-confirm = false;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Modal de confirmación para salir de un canal
+    if root.show-leave-confirm: Rectangle {
+        width: 100%;
+        height: 100%;
+        background: Theme.modal-scrim;
+        TouchArea {
+            clicked => {
+                root.show-leave-confirm = false;
+                root.pending-leave-channel = "";
+            }
+        }
+        Rectangle {
+            width: Math.min(400px, root.width - 32px);
+            height: 180px;
+            x: (root.width - self.width) / 2;
+            y: (root.height - self.height) / 2;
+            border-radius: Theme.radius-lg;
+            background: Theme.glass-base;
+            backdrop-blur: Theme.blur-md;
+            border-width: 1px;
+            border-color: Theme.glass-border;
+            TouchArea {}
+            VerticalLayout {
+                padding: Theme.space-4;
+                spacing: Theme.space-3;
+                Text { text: "Salir del canal"; color: Theme.text-primary; font-size: 16px; font-weight: 700; }
+                Text { text: "¿Deseas salir de " + root.pending-leave-channel + "? Podrás volver a unirte cuando quieras."; color: Theme.text-secondary; font-size: Theme.type-body; wrap: word-wrap; }
+                HorizontalLayout {
+                    spacing: Theme.space-2;
+                    Rectangle { horizontal-stretch: 1; }
+                    Button {
+                        text: "Cancelar";
+                        clicked => {
+                            root.show-leave-confirm = false;
+                            root.pending-leave-channel = "";
+                        }
+                    }
+                    Button {
+                        text: "Salir";
+                        primary: true;
+                        clicked => {
+                            root.leave-channel-clicked(root.pending-leave-channel);
+                            root.show-leave-confirm = false;
+                            root.pending-leave-channel = "";
                         }
                     }
                 }

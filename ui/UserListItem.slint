@@ -125,6 +125,16 @@ export component UserListItem inherits Rectangle {
                     min-width: 0px;
                     vertical-alignment: center;
                 }
+                if root.peer.status-message != "" && root.peer.status != "": Text {
+                    text: "· " + root.peer.status;
+                    color: root.peer.status == "Disponible" ? Theme.status-online :
+                        root.peer.status == "Ausente" ? Theme.status-away :
+                        root.peer.status == "Ocupado" ? Theme.status-dnd :
+                        Theme.text-muted;
+                    font-size: Theme.type-micro;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
                 if root.peer.trust == "De confianza": VerticalLayout {
                     alignment: center;
                     FluentIcon {

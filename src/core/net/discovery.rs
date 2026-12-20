@@ -424,11 +424,8 @@ pub(super) fn start_mdns_discovery(
                         if port < 1024 {
                             continue;
                         }
-                        for ipv4 in resolved.get_addresses_v4() {
-                            if ipv4.is_unspecified() || ipv4.is_multicast() {
-                                continue;
-                            }
-                            let target = SocketAddr::V4(SocketAddrV4::new(ipv4, port));
+                        let addrs: Vec<Ipv4Addr> = resolved.get_addresses_v4().into_iter().collect();
+                        if let Some(target) = select_preferred_target(&addrs, port) {
                             let st = st_for_mdns.clone();
                             let ep = endpoint.clone();
                             rt_handle.spawn(async move {
@@ -441,6 +438,22 @@ pub(super) fn start_mdns_discovery(
     }
 
     Some(daemon)
+}
+
+pub(super) fn select_preferred_target(addrs: &[Ipv4Addr], port: u16) -> Option<SocketAddr> {
+    let mut first_lan: Option<Ipv4Addr> = None;
+    for &ipv4 in addrs {
+        if ipv4.is_unspecified() || ipv4.is_multicast() {
+            continue;
+        }
+        if ipv4.is_loopback() {
+            return Some(SocketAddr::V4(SocketAddrV4::new(ipv4, port)));
+        }
+        if first_lan.is_none() {
+            first_lan = Some(ipv4);
+        }
+    }
+    first_lan.map(|ip| SocketAddr::V4(SocketAddrV4::new(ip, port)))
 }
 
 #[cfg(test)]
@@ -527,5 +540,23 @@ mod tests {
             let _ = limiter.allow_attempt(flood_ip, None, t0);
         }
         assert!(limiter.by_ip.len() <= MAX_TRACKED_RATE_ENTRIES);
+    }
+
+    #[test]
+    fn preferred_target_deduplicates_and_prefers_loopback() {
+        let lan = Ipv4Addr::new(10, 32, 3, 2);
+        let loopb = Ipv4Addr::LOCALHOST;
+        assert_eq!(
+            select_preferred_target(&[lan, loopb], 45556),
+            Some(SocketAddr::V4(SocketAddrV4::new(loopb, 45556)))
+        );
+        assert_eq!(
+            select_preferred_target(&[Ipv4Addr::UNSPECIFIED, lan], 45556),
+            Some(SocketAddr::V4(SocketAddrV4::new(lan, 45556)))
+        );
+        assert_eq!(
+            select_preferred_target(&[Ipv4Addr::UNSPECIFIED, Ipv4Addr::new(224, 0, 0, 1)], 45556),
+            None
+        );
     }
 }

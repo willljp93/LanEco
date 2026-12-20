@@ -127,6 +127,70 @@ fn format_hms_from_ms(ms: u64) -> String {
     format_ts_from_ms(ms, false)
 }
 
+const DEFAULT_MAIN_TOPIC: &str = "Conversación general de la red";
+const DEFAULT_CHANNEL_TOPIC: &str = "Canal del equipo · sin tema";
+const PEER_NOTICE_COOLDOWN_SECS: u64 = 60;
+
+fn default_topic_for_channel(channel: &str) -> &'static str {
+    if channel == "#Main" {
+        DEFAULT_MAIN_TOPIC
+    } else {
+        DEFAULT_CHANNEL_TOPIC
+    }
+}
+
+fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    (y, m as u32, d as u32)
+}
+
+fn format_day_label(ts_ms: u64, now_ms: u64) -> String {
+    let msg_day = (ts_ms / 1000) / 86_400;
+    let now_day = (now_ms / 1000) / 86_400;
+    if msg_day == now_day {
+        "Hoy".to_string()
+    } else if now_day == msg_day.saturating_add(1) {
+        "Ayer".to_string()
+    } else {
+        let (y, m, d) = civil_from_days(msg_day as i64);
+        format!("{d:02}/{m:02}/{y:04}")
+    }
+}
+
+struct PeerNoticeTracker {
+    last: HashMap<(String, bool), Instant>,
+    cooldown: Duration,
+}
+
+impl PeerNoticeTracker {
+    fn new(cooldown: Duration) -> Self {
+        Self {
+            last: HashMap::new(),
+            cooldown,
+        }
+    }
+
+    fn should_emit_at(&mut self, peer_short: &str, is_connect: bool, now: Instant) -> bool {
+        let key = (peer_short.to_string(), is_connect);
+        if let Some(prev) = self.last.get(&key)
+            && now.duration_since(*prev) < self.cooldown
+        {
+            return false;
+        }
+        self.last.insert(key, now);
+        true
+    }
+}
+
 fn show_ui_toast(ui: &MainWindow, seq: &Arc<AtomicUsize>, text: &str) {
     let my_seq = seq.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
     ui.set_toast_text(text.into());
@@ -293,6 +357,7 @@ fn empty_chat_message_item() -> ChatMessageItem {
         sender_full_id: "".into(),
         sender: "".into(),
         timestamp: "".into(),
+        date_label: "".into(),
         text: "".into(),
         display_text: "".into(),
         reply_sender: "".into(),
@@ -1404,6 +1469,7 @@ fn ensure_chat_tab(ui: &MainWindow, id: &str, title: &str, kind: &str) {
             kind: kind.into(),
             unread: 0,
             closable: kind != "main",
+            is_typing: false,
         });
     }
 }
@@ -1442,6 +1508,27 @@ fn increment_tab_unread(ui: &MainWindow, id: &str, kind: &str) {
             {
                 row.unread = row.unread.saturating_add(1);
                 model.set_row_data(i, row);
+                return;
+            }
+        }
+    }
+}
+
+fn set_tab_typing(ui: &MainWindow, id: &str, kind: &str, is_typing: bool) {
+    if let Some(model) = ui
+        .get_chat_tabs()
+        .as_any()
+        .downcast_ref::<VecModel<ChatTabItem>>()
+    {
+        for i in 0..model.row_count() {
+            if let Some(mut row) = model.row_data(i)
+                && row.id.as_str() == id
+                && row.kind.as_str() == kind
+            {
+                if row.is_typing != is_typing {
+                    row.is_typing = is_typing;
+                    model.set_row_data(i, row);
+                }
                 return;
             }
         }
@@ -1532,12 +1619,21 @@ fn load_scope_messages_with_target(
         let local_full = ui.get_local_peer_full().to_string();
         match hist.load_recent_including(scope_type, scope_name, target_db_id, 100) {
             Ok(saved) => {
+                let now_ms = now_unix_ms();
+                let mut prev_day_label = String::new();
                 for m in saved {
                     let is_own = !m.is_system
                         && (m.sender_peer_id == local_short
                             || (!local_full.is_empty() && m.sender_peer_full == local_full));
                     let ts = if show_ts {
                         format_ts_from_ms(m.timestamp_unix_ms, short_ts)
+                    } else {
+                        String::new()
+                    };
+                    let day_lbl = format_day_label(m.timestamp_unix_ms, now_ms);
+                    let row_date_label = if day_lbl != prev_day_label {
+                        prev_day_label = day_lbl.clone();
+                        day_lbl
                     } else {
                         String::new()
                     };
@@ -1567,6 +1663,7 @@ fn load_scope_messages_with_target(
                         has_av,
                         playing_audio_path,
                     );
+                    item.date_label = row_date_label.into();
                     item.is_deleted = m.is_deleted;
                     if m.is_deleted {
                         item.link_url = "".into();
@@ -1666,6 +1763,7 @@ fn leave_channel_and_switch_to_main(
         ui.set_private_target_id("".into());
         ui.set_private_target_nick("".into());
         ui.set_active_channel("#Main".into());
+        ui.set_channel_topic(DEFAULT_MAIN_TOPIC.into());
         ui.set_typing_hint("".into());
         load_scope_messages(
             ui,
@@ -1779,6 +1877,10 @@ fn send_nudge_with_cooldown(
             }
         }
         *guard = Some(now);
+    }
+
+    if let Some(ui) = ui_weak.upgrade() {
+        system_chat(&ui, "Zumbido", "Enviaste un zumbido.".to_string());
     }
 
     let h = handle.clone();
@@ -1985,6 +2087,7 @@ fn run() -> Result<()> {
         kind: "main".into(),
         unread: 0,
         closable: false,
+        is_typing: false,
     }]));
     let peers_model = Rc::new(VecModel::<PeerItem>::default());
     let messages_model = Rc::new(VecModel::<ChatMessageItem>::default());
@@ -2006,12 +2109,21 @@ fn run() -> Result<()> {
             } else {
                 None
             };
+            let now_ms = now_unix_ms();
+            let mut prev_day_label = String::new();
             for m in saved {
                 let is_own = !m.is_system
                     && (m.sender_peer_id == local_short_init
                         || m.sender_peer_full == local_full_init);
                 let ts = if show_ts {
                     format_ts_from_ms(m.timestamp_unix_ms, short_ts)
+                } else {
+                    String::new()
+                };
+                let day_lbl = format_day_label(m.timestamp_unix_ms, now_ms);
+                let row_date_label = if day_lbl != prev_day_label {
+                    prev_day_label = day_lbl.clone();
+                    day_lbl
                 } else {
                     String::new()
                 };
@@ -2048,6 +2160,7 @@ fn run() -> Result<()> {
                     has_av,
                     "",
                 );
+                item.date_label = row_date_label.into();
                 item.is_deleted = m.is_deleted;
                 if m.is_deleted {
                     item.link_url = "".into();
@@ -2105,6 +2218,10 @@ fn run() -> Result<()> {
         Arc::new(Mutex::new(HashMap::new()));
     let local_dropzone_paths: Arc<Mutex<HashMap<String, PathBuf>>> =
         Arc::new(Mutex::new(HashMap::new()));
+    let channel_topics: Arc<Mutex<HashMap<String, String>>> = Arc::new(Mutex::new(HashMap::new()));
+    let peer_notice_tracker: Arc<Mutex<PeerNoticeTracker>> = Arc::new(Mutex::new(
+        PeerNoticeTracker::new(Duration::from_secs(PEER_NOTICE_COOLDOWN_SECS)),
+    ));
     let dnd_auto_active = Arc::new(AtomicBool::new(false));
     let voice_state = Arc::new(Mutex::new(VoiceCallSession::default()));
     let live_voice_playback: Arc<Mutex<Option<LiveVoicePlayback>>> = Arc::new(Mutex::new(None));
@@ -3023,15 +3140,28 @@ fn run() -> Result<()> {
         let rt_topic = rt.handle().clone();
         let ui_weak = main_window.as_weak();
         let ts_topic = toast_seq.clone();
+        let topics_set = channel_topics.clone();
         main_window.on_set_channel_topic_requested(move |ch, raw_topic| {
             let channel = ch.trim().to_string();
             let topic = raw_topic.trim().to_string();
             if channel.is_empty() {
                 return;
             }
+            if let Ok(mut map) = topics_set.lock() {
+                if topic.is_empty() {
+                    map.remove(&channel);
+                } else {
+                    map.insert(channel.clone(), topic.clone());
+                }
+            }
             if let Some(ui) = ui_weak.upgrade() {
                 if ui.get_active_channel().as_str() == channel {
-                    ui.set_channel_topic(topic.clone().into());
+                    let display = if topic.is_empty() {
+                        default_topic_for_channel(&channel).to_string()
+                    } else {
+                        topic.clone()
+                    };
+                    ui.set_channel_topic(display.into());
                 }
                 let msg = if topic.is_empty() {
                     format!("Tema restablecido en {channel}.")
@@ -3057,6 +3187,7 @@ fn run() -> Result<()> {
         let local_short_join = identity.peer_id().short_hex();
         let prof_dir_join = paths.profile_dir.clone();
         let playing_join = playing_audio_path.clone();
+        let topics_join = channel_topics.clone();
         main_window.on_join_channel_clicked(move |raw_ch, raw_pass| {
             let trimmed = raw_ch.trim();
             if trimmed.is_empty() {
@@ -3080,12 +3211,18 @@ fn run() -> Result<()> {
                     "channel"
                 };
                 let cur_play = playing_join.lock().map(|g| g.clone()).unwrap_or_default();
+                let topic_txt = topics_join
+                    .lock()
+                    .ok()
+                    .and_then(|m| m.get(&channel).cloned())
+                    .unwrap_or_else(|| default_topic_for_channel(&channel).to_string());
                 ensure_channel_listed(&ui, &channel);
                 ensure_chat_tab(&ui, &channel, &channel, kind);
                 reset_tab_unread(&ui, &channel, kind);
                 ui.set_private_target_id("".into());
                 ui.set_private_target_nick("".into());
                 ui.set_active_channel(channel.clone().into());
+                ui.set_channel_topic(topic_txt.into());
                 ui.set_typing_hint("".into());
                 load_scope_messages(
                     &ui,
@@ -3122,6 +3259,7 @@ fn run() -> Result<()> {
         let local_short_tab = identity.peer_id().short_hex();
         let prof_dir_tab = paths.profile_dir.clone();
         let playing_tab = playing_audio_path.clone();
+        let topics_tab = channel_topics.clone();
         main_window.on_select_chat_tab_clicked(move |tab_id, kind| {
             let Some(ui) = ui_weak.upgrade() else {
                 return;
@@ -3147,12 +3285,18 @@ fn run() -> Result<()> {
                 );
             } else {
                 let ch_kind = if id_str == "#Main" { "main" } else { "channel" };
+                let topic_txt = topics_tab
+                    .lock()
+                    .ok()
+                    .and_then(|m| m.get(&id_str).cloned())
+                    .unwrap_or_else(|| default_topic_for_channel(&id_str).to_string());
                 ensure_channel_listed(&ui, &id_str);
                 ensure_chat_tab(&ui, &id_str, &id_str, ch_kind);
                 reset_tab_unread(&ui, &id_str, ch_kind);
                 ui.set_private_target_id("".into());
                 ui.set_private_target_nick("".into());
                 ui.set_active_channel(id_str.clone().into());
+                ui.set_channel_topic(topic_txt.into());
                 load_scope_messages(
                     &ui,
                     &hist,
@@ -3235,6 +3379,7 @@ fn run() -> Result<()> {
                 ui.set_private_target_id("".into());
                 ui.set_private_target_nick("".into());
                 ui.set_active_channel("#Main".into());
+                ui.set_channel_topic(DEFAULT_MAIN_TOPIC.into());
                 ui.set_typing_hint("".into());
                 load_scope_messages(
                     &ui,
@@ -5239,6 +5384,7 @@ fn run() -> Result<()> {
         let prof_dir_send = paths.profile_dir.clone();
         let playing_send = playing_audio_path.clone();
         let dir_chat = peer_directory.clone();
+        let topics_send = channel_topics.clone();
         let nudge_cd = last_outbound_nudge.clone();
         let ts_send = toast_seq.clone();
         let st_send = current_status.clone();
@@ -5618,7 +5764,19 @@ fn run() -> Result<()> {
                         });
                     }
                     IrcCommand::Topic { topic } => {
-                        ui.set_channel_topic(topic.clone().into());
+                        if let Ok(mut map) = topics_send.lock() {
+                            if topic.is_empty() {
+                                map.remove(&active_channel);
+                            } else {
+                                map.insert(active_channel.clone(), topic.clone());
+                            }
+                        }
+                        let display = if topic.is_empty() {
+                            default_topic_for_channel(&active_channel).to_string()
+                        } else {
+                            topic.clone()
+                        };
+                        ui.set_channel_topic(display.into());
                         let h = handle.clone();
                         rt_handle.spawn(async move {
                             let _ = h
@@ -5635,12 +5793,18 @@ fn run() -> Result<()> {
                         } else {
                             "channel"
                         };
+                        let topic_txt = topics_send
+                            .lock()
+                            .ok()
+                            .and_then(|m| m.get(&channel).cloned())
+                            .unwrap_or_else(|| default_topic_for_channel(&channel).to_string());
                         ensure_channel_listed(&ui, &channel);
                         ensure_chat_tab(&ui, &channel, &channel, ch_kind);
                         reset_tab_unread(&ui, &channel, ch_kind);
                         ui.set_private_target_id("".into());
                         ui.set_private_target_nick("".into());
                         ui.set_active_channel(channel.clone().into());
+                        ui.set_channel_topic(topic_txt.into());
                         let cur_play = playing_send.lock().map(|g| g.clone()).unwrap_or_default();
                         load_scope_messages(
                             &ui,
@@ -6210,10 +6374,12 @@ fn run() -> Result<()> {
                 .downcast_ref::<VecModel<SearchResultItem>>()
             {
                 model.clear();
-                if q.is_empty() {
-                    return;
-                }
-                if let Ok(hits) = hist.search_messages(&q, None, 40) {
+                let hits_res = if q.is_empty() {
+                    hist.load_recent_global(12)
+                } else {
+                    hist.search_messages(&q, None, 40)
+                };
+                if let Ok(hits) = hits_res {
                     for m in hits {
                         let (scope_kind, scope_title) = if m.scope_type == "private" {
                             let title = find_tab_title(&ui, &m.scope_name, "private");
@@ -7546,6 +7712,8 @@ fn run() -> Result<()> {
     let prof_dir_events = paths.profile_dir.clone();
     let p2p_events = p2p_handle.clone();
     let dz_paths_events = local_dropzone_paths.clone();
+    let topics_events = channel_topics.clone();
+    let notice_events = peer_notice_tracker.clone();
     let voice_events = voice_state.clone();
     let live_voice_events = live_voice_playback.clone();
     let ringtone_events = ringtone_player.clone();
@@ -7973,11 +8141,15 @@ fn run() -> Result<()> {
                         nickname: p.nickname.clone(),
                     },
                 );
-            } else if let NetEvent::PeerDisconnected { peer_id, .. } = ev
-                && let Ok(mut g) = dir_events.lock()
-            {
-                g.remove(&peer_id.short_hex());
             }
+            let disconnected_nick: Option<String> =
+                if let NetEvent::PeerDisconnected { peer_id, .. } = &ev
+                    && let Ok(mut g) = dir_events.lock()
+                {
+                    g.remove(&peer_id.short_hex()).map(|e| e.nickname)
+                } else {
+                    None
+                };
 
             let is_dnd = status_events
                 .lock()
@@ -8041,7 +8213,7 @@ fn run() -> Result<()> {
                                 show_toast_notification(&format!("Privado · {from_nick}"), body);
                             }
                         }
-                        NetEvent::NudgeReceived { from_nick } => {
+                        NetEvent::NudgeReceived { from_nick, .. } => {
                             play_sound_for_event(&cfg.notifications, SoundEvent::Nudge);
                             flash_taskbar_by_title(&title_events);
                             shake_window_by_title(&title_events);
@@ -8134,6 +8306,8 @@ fn run() -> Result<()> {
             let cfg_ui = cfg_events.clone();
             let p2p_ui = p2p_events.clone();
             let dz_paths_ui = dz_paths_events.clone();
+            let topics_ui = topics_events.clone();
+            let notice_ui = notice_events.clone();
             let voice_ui = voice_events.clone();
             let live_voice_ui = live_voice_events.clone();
             let ringtone_ui = ringtone_events.clone();
@@ -8164,7 +8338,8 @@ fn run() -> Result<()> {
                 }
                 match ev {
                     NetEvent::Listening { bind_addr } => {
-                        system_chat(&ui, "Sistema", format!("Conectado en red local ({bind_addr})"));
+                        debug!(%bind_addr, "Servicio P2P escuchando en red local");
+                        system_chat(&ui, "Sistema", "Conectado en red local".to_string());
                     }
                     NetEvent::PeerConnected(peer) => {
                         let short = peer.peer_id.short_hex();
@@ -8174,7 +8349,7 @@ fn run() -> Result<()> {
                             ui.get_peers().as_any().downcast_ref::<VecModel<PeerItem>>()
                         {
                             model.push(PeerItem {
-                                peer_id: short.into(),
+                                peer_id: short.clone().into(),
                                 nickname: peer.nickname.clone().into(),
                                 addr: peer.remote_addr.to_string().into(),
                                 trust: peer.trust.label().into(),
@@ -8184,11 +8359,13 @@ fn run() -> Result<()> {
                                 avatar: cached_img.unwrap_or_default(),
                             });
                         }
-                        system_chat(
-                            &ui,
-                            "Sistema",
-                            format!("{} se conectó ({})", peer.nickname, peer.remote_addr),
-                        );
+                        let show_notice = notice_ui
+                            .lock()
+                            .map(|mut t| t.should_emit_at(&short, true, Instant::now()))
+                            .unwrap_or(true);
+                        if show_notice {
+                            system_chat(&ui, "Sistema", format!("{} se conectó", peer.nickname));
+                        }
                         if let Some(ref flushed_short) = flushed_outbox_peer
                             && ui.get_private_target_id().as_str() == flushed_short
                         {
@@ -8308,11 +8485,15 @@ fn run() -> Result<()> {
                             ui.set_voice_call_timer("0:00".into());
                             ui.set_voice_peer_speaking(false);
                         }
-                        system_chat(
-                            &ui,
-                            "Sistema",
-                            format!("{} se desconectó: {reason}", peer_id.short_hex()),
-                        );
+                        debug!(peer = %short, reason = %reason, "Contacto desconectado");
+                        let show_notice = notice_ui
+                            .lock()
+                            .map(|mut t| t.should_emit_at(&short, false, Instant::now()))
+                            .unwrap_or(true);
+                        if show_notice {
+                            let label = disconnected_nick.as_deref().unwrap_or("Un contacto");
+                            system_chat(&ui, "Sistema", format!("{label} se desconectó"));
+                        }
                     }
                     NetEvent::ChannelMessage {
                         msg_id,
@@ -8331,6 +8512,7 @@ fn run() -> Result<()> {
                         };
                         ensure_channel_listed(&ui, &channel);
                         ensure_chat_tab(&ui, &channel, &channel, ch_kind);
+                        set_tab_typing(&ui, &channel, ch_kind, false);
                         if ui.get_private_target_id().is_empty()
                             && ui.get_active_channel().as_str() == channel
                         {
@@ -8389,6 +8571,7 @@ fn run() -> Result<()> {
                         let short = from_peer.short_hex();
                         let full = from_peer.to_string();
                         ensure_chat_tab(&ui, &short, &from_nick, "private");
+                        set_tab_typing(&ui, &short, "private", false);
                         if ui.get_private_target_id().as_str() == short {
                             let settings = ui.get_settings();
                             let show_ts = settings.show_timestamps;
@@ -8540,8 +8723,20 @@ fn run() -> Result<()> {
                         topic,
                         by_nick,
                     } => {
+                        if let Ok(mut map) = topics_ui.lock() {
+                            if topic.is_empty() {
+                                map.remove(&channel);
+                            } else {
+                                map.insert(channel.clone(), topic.clone());
+                            }
+                        }
                         if ui.get_active_channel().as_str() == channel {
-                            ui.set_channel_topic(topic.clone().into());
+                            let display = if topic.is_empty() {
+                                default_topic_for_channel(&channel).to_string()
+                            } else {
+                                topic.clone()
+                            };
+                            ui.set_channel_topic(display.into());
                         }
                         system_chat(
                             &ui,
@@ -8549,7 +8744,7 @@ fn run() -> Result<()> {
                             format!("{by_nick} cambió el tema de {channel}: {topic}"),
                         );
                     }
-                    NetEvent::NudgeReceived { from_nick } => {
+                    NetEvent::NudgeReceived { from_nick, scope } => {
                         let _ = ui.show();
                         ui.window().set_minimized(false);
                         ui.set_is_nudge_shaking(true);
@@ -8559,7 +8754,19 @@ fn run() -> Result<()> {
                                 u.set_is_nudge_shaking(false);
                             }
                         });
-                        system_chat(&ui, "ZUMBIDO", format!("¡{from_nick} envió un zumbido!"));
+                        let in_active_scope = match &scope {
+                            ChatScope::Channel(ch) | ChatScope::Group(ch) => {
+                                ui.get_private_target_id().is_empty()
+                                    && ui.get_active_channel().as_str() == ch
+                            }
+                            ChatScope::Private => !ui.get_private_target_id().is_empty(),
+                        };
+                        if in_active_scope {
+                            system_chat(&ui, "ZUMBIDO", format!("¡{from_nick} envió un zumbido!"));
+                        } else if let ChatScope::Channel(ch) | ChatScope::Group(ch) = scope {
+                            let ch_kind = if ch == "#Main" { "main" } else { "channel" };
+                            increment_tab_unread(&ui, &ch, ch_kind);
+                        }
                     }
                     NetEvent::MassMessageReceived {
                         from_nick,
@@ -8573,26 +8780,44 @@ fn run() -> Result<()> {
                         }
                     }
                     NetEvent::TypingReceived {
+                        from_peer,
                         from_nick,
+                        scope,
                         is_typing,
                     } => {
+                        let short = from_peer.short_hex();
+                        let (tab_id, tab_kind, is_active) = match &scope {
+                            ChatScope::Channel(ch) | ChatScope::Group(ch) => {
+                                let k = if ch == "#Main" { "main" } else { "channel" };
+                                let active = ui.get_private_target_id().is_empty()
+                                    && ui.get_active_channel().as_str() == ch;
+                                (ch.clone(), k, active)
+                            }
+                            ChatScope::Private => {
+                                let active = ui.get_private_target_id().as_str() == short;
+                                (short, "private", active)
+                            }
+                        };
+                        set_tab_typing(&ui, &tab_id, tab_kind, is_typing);
                         if is_typing {
-                            ui.set_typing_hint(
-                                format!("{from_nick} está escribiendo...").into(),
-                            );
+                            if is_active {
+                                ui.set_typing_hint(
+                                    format!("{from_nick} está escribiendo...").into(),
+                                );
+                            }
                             let ui_typing_weak = ui.as_weak();
                             tokio::spawn(async move {
-                                tokio::time::sleep(
-                                    tokio::time::Duration::from_millis(3500),
-                                )
-                                .await;
+                                tokio::time::sleep(tokio::time::Duration::from_millis(3500)).await;
                                 let _ = slint::invoke_from_event_loop(move || {
                                     if let Some(u) = ui_typing_weak.upgrade() {
-                                        u.set_typing_hint("".into());
+                                        set_tab_typing(&u, &tab_id, tab_kind, false);
+                                        if is_active {
+                                            u.set_typing_hint("".into());
+                                        }
                                     }
                                 });
                             });
-                        } else {
+                        } else if is_active {
                             ui.set_typing_hint("".into());
                         }
                     }
@@ -9416,5 +9641,26 @@ mod ui_regression_tests {
                 "Jerga prohibida '{term}' encontrada en /help: {help}"
             );
         }
+    }
+
+    #[test]
+    fn format_day_label_handles_today_yesterday_and_dates() {
+        let day_ms = 86_400_000_u64;
+        let now = 20_000 * day_ms + 3_600_000;
+        assert_eq!(format_day_label(now - 1_000, now), "Hoy");
+        assert_eq!(format_day_label(now - day_ms, now), "Ayer");
+        let older = 19_000 * day_ms;
+        assert_eq!(format_day_label(older, now), "08/01/2022");
+    }
+
+    #[test]
+    fn peer_notice_tracker_suppresses_repeats_within_60s() {
+        let mut tracker = PeerNoticeTracker::new(Duration::from_secs(PEER_NOTICE_COOLDOWN_SECS));
+        let t0 = Instant::now();
+        assert!(tracker.should_emit_at("abc123", true, t0));
+        assert!(!tracker.should_emit_at("abc123", true, t0 + Duration::from_secs(10)));
+        assert!(tracker.should_emit_at("abc123", false, t0 + Duration::from_secs(15)));
+        assert!(!tracker.should_emit_at("abc123", false, t0 + Duration::from_secs(30)));
+        assert!(tracker.should_emit_at("abc123", true, t0 + Duration::from_secs(61)));
     }
 }

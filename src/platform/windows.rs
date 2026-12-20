@@ -902,6 +902,9 @@ mod win32_impl {
             if dwm_enabled {
                 const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
                 const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
+                const DWMWA_BORDER_COLOR: u32 = 34;
+                const DWMWA_CAPTION_COLOR: u32 = 35;
+                const DWMWA_TEXT_COLOR: u32 = 36;
                 const DWMWA_SYSTEMBACKDROP_TYPE: u32 = 38;
                 const DWMWCP_ROUND: u32 = 2;
                 const DWMSBT_NONE: u32 = 1;
@@ -922,6 +925,29 @@ mod win32_impl {
                         hwnd,
                         DWMWA_WINDOW_CORNER_PREFERENCE,
                         (&raw const corner_pref).cast(),
+                        size_of::<u32>() as u32,
+                    );
+                    // COLORREF usa orden 0x00BBGGRR: alinea la barra de título con el tema claro/oscuro
+                    // y evita que el color de acento verde de Windows pinte la barra superior.
+                    let caption_color: u32 = if is_dark { 0x0022_1F1D } else { 0x00F6_F4F3 };
+                    let text_color: u32 = if is_dark { 0x00F5_F5F5 } else { 0x001E_1E1E };
+                    let border_color: u32 = if is_dark { 0x003B_3836 } else { 0x00E0_DCDA };
+                    let _ = set_attr(
+                        hwnd,
+                        DWMWA_CAPTION_COLOR,
+                        (&raw const caption_color).cast(),
+                        size_of::<u32>() as u32,
+                    );
+                    let _ = set_attr(
+                        hwnd,
+                        DWMWA_TEXT_COLOR,
+                        (&raw const text_color).cast(),
+                        size_of::<u32>() as u32,
+                    );
+                    let _ = set_attr(
+                        hwnd,
+                        DWMWA_BORDER_COLOR,
+                        (&raw const border_color).cast(),
                         size_of::<u32>() as u32,
                     );
                 }

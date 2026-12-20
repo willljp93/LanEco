@@ -19,6 +19,7 @@ export struct ChatMessageItem {
     sender-full-id: string,
     sender: string,
     timestamp: string,
+    date-label: string,
     text: string,
     display-text: string,
     reply-sender: string,
@@ -89,6 +90,7 @@ export struct ChatTabItem {
     kind: string, // "main" | "channel" | "private"
     unread: int,
     closable: bool,
+    is-typing: bool,
 }
 
 export struct TransferItem {
@@ -644,8 +646,10 @@ export component SettingCheckBox inherits Rectangle {
     in property <bool> enabled: true;
     callback toggled(bool);
 
-    min-height: 26px;
+    min-height: 28px;
+    preferred-height: chk-layout.preferred-height;
     min-width: 0px;
+    clip: false;
     accessible-role: checkbox;
     accessible-label: root.text;
     accessible-checked: root.checked;
@@ -680,12 +684,12 @@ export component SettingCheckBox inherits Rectangle {
         }
     }
 
-    HorizontalLayout {
+    chk-layout := HorizontalLayout {
         min-width: 0px;
         padding-left: 4px;
         padding-right: 4px;
-        padding-top: 3px;
-        padding-bottom: 3px;
+        padding-top: 5px;
+        padding-bottom: 5px;
         spacing: 9px;
 
         VerticalLayout {
@@ -880,17 +884,6 @@ export component SteppedPercentSlider inherits Rectangle {
             }
         }
         scroll-event(event) => {
-            if (!root.enabled) {
-                return EventResult.reject;
-            }
-            if (event.delta-y > 0px || event.delta-x < 0px) {
-                root.commit-snapped(Math.min(root.maximum, root.value + root.step));
-                return EventResult.accept;
-            }
-            if (event.delta-y < 0px || event.delta-x > 0px) {
-                root.commit-snapped(Math.max(root.minimum, root.value - root.step));
-                return EventResult.accept;
-            }
             return EventResult.reject;
         }
     }

@@ -92,6 +92,7 @@ pub enum NetEvent {
     },
     NudgeReceived {
         from_nick: String,
+        scope: ChatScope,
     },
     MassMessageReceived {
         from_nick: String,
@@ -99,7 +100,9 @@ pub enum NetEvent {
         urgent_popup: bool,
     },
     TypingReceived {
+        from_peer: PeerId,
         from_nick: String,
+        scope: ChatScope,
         is_typing: bool,
     },
     IncomingFileOffer {
@@ -380,6 +383,35 @@ struct ActivePeerSession {
     info: ConnectedPeerInfo,
     outbound_tx: mpsc::Sender<WireEnvelope>,
     connection: Connection,
+    established_at: Instant,
+}
+
+fn should_replace_existing_session(
+    existing_alive: bool,
+    existing_is_loopback: bool,
+    existing_age: Duration,
+    incoming_is_loopback: bool,
+    local_id: PeerId,
+    remote_id: PeerId,
+    incoming_is_outbound: bool,
+) -> bool {
+    if !existing_alive {
+        return true;
+    }
+    if existing_age >= Duration::from_secs(2) {
+        return false;
+    }
+    if incoming_is_loopback && !existing_is_loopback {
+        return true;
+    }
+    if existing_is_loopback && !incoming_is_loopback {
+        return false;
+    }
+    if local_id < remote_id {
+        incoming_is_outbound
+    } else {
+        !incoming_is_outbound
+    }
 }
 
 #[derive(Default)]
@@ -618,7 +650,8 @@ impl P2pEngine {
                                 match hs_res {
                                     Ok((send, recv, info)) => {
                                         if let Err(err) =
-                                            run_peer_session(st, conn, send, recv, info).await
+                                            run_peer_session(st, conn, send, recv, info, false)
+                                                .await
                                         {
                                             debug!(error = %err, "Sesión entrante cerrada");
                                         }
@@ -1257,11 +1290,15 @@ pub(super) async fn try_connect_peer(
 ) {
     {
         let peers = state.peers.read().await;
-        if peers.values().any(|p| p.info.remote_addr == target) {
+        if peers
+            .values()
+            .any(|p| p.info.remote_addr == target && p.connection.close_reason().is_none())
+        {
             return;
         }
         if let Some(pid) = claimed_peer_id
-            && peers.contains_key(&pid)
+            && let Some(existing) = peers.get(&pid)
+            && existing.connection.close_reason().is_none()
         {
             return;
         }
@@ -1289,11 +1326,14 @@ pub(super) async fn try_connect_peer(
                 .clear_backoff(target.ip(), claimed_peer_id);
         }
         Err(err) => {
-            state.discovery_limiter.write().await.record_failure(
-                target.ip(),
-                claimed_peer_id,
-                Instant::now(),
-            );
+            let msg = err.to_string();
+            if !msg.contains("Sesión ya existente") && !msg.contains("Sesión duplicada") {
+                state.discovery_limiter.write().await.record_failure(
+                    target.ip(),
+                    claimed_peer_id,
+                    Instant::now(),
+                );
+            }
             debug!(target = %target, error = %err, "Intento de conexión P2P no completado");
         }
     }
@@ -1422,7 +1462,7 @@ async fn connect_and_handshake(
         }
     };
 
-    run_peer_session(state, conn, send, recv, info).await
+    run_peer_session(state, conn, send, recv, info, true).await
 }
 
 async fn handle_inbound_connection_with_timeout(
@@ -1542,25 +1582,37 @@ async fn handle_inbound_connection_inner(
 
     {
         let peers = state.peers.read().await;
-        if peers.contains_key(&hello.peer_id) && state.identity.peer_id() < hello.peer_id {
-            let ack = state
-                .build_ack(
-                    false,
-                    Some("Sesión duplicada (desempate)".to_string()),
-                    &tls_exporter,
+        if let Some(existing) = peers.get(&hello.peer_id) {
+            let alive = existing.connection.close_reason().is_none();
+            let should_accept = should_replace_existing_session(
+                alive,
+                existing.info.remote_addr.ip().is_loopback(),
+                existing.established_at.elapsed(),
+                conn.remote_address().ip().is_loopback(),
+                state.identity.peer_id(),
+                hello.peer_id,
+                false,
+            );
+            if !should_accept {
+                let ack = state
+                    .build_ack(
+                        false,
+                        Some("Sesión ya existente".to_string()),
+                        &tls_exporter,
+                    )
+                    .await;
+                let _ = write_frame(
+                    &mut send,
+                    &WireEnvelope {
+                        protocol_version: PROTOCOL_VERSION,
+                        msg_id: state.next_id(),
+                        timestamp_unix_ms: now_unix_ms(),
+                        payload: WirePayload::HandshakeAck(ack),
+                    },
                 )
                 .await;
-            let _ = write_frame(
-                &mut send,
-                &WireEnvelope {
-                    protocol_version: PROTOCOL_VERSION,
-                    msg_id: state.next_id(),
-                    timestamp_unix_ms: now_unix_ms(),
-                    payload: WirePayload::HandshakeAck(ack),
-                },
-            )
-            .await;
-            return Err(anyhow!("Sesión duplicada (desempate)"));
+                return Err(anyhow!("Sesión ya existente"));
+            }
         }
     }
 
@@ -1598,6 +1650,7 @@ async fn run_peer_session(
     mut send: SendStream,
     mut recv: RecvStream,
     info: ConnectedPeerInfo,
+    is_outbound: bool,
 ) -> Result<()> {
     let peer_id = info.peer_id;
     let peer_trust = info.trust;
@@ -1605,12 +1658,35 @@ async fn run_peer_session(
 
     let replaced_existing = {
         let mut peers = state.peers.write().await;
+        if let Some(existing) = peers.get(&peer_id) {
+            let alive = existing.connection.close_reason().is_none();
+            let replace = should_replace_existing_session(
+                alive,
+                existing.info.remote_addr.ip().is_loopback(),
+                existing.established_at.elapsed(),
+                info.remote_addr.ip().is_loopback(),
+                state.identity.peer_id(),
+                peer_id,
+                is_outbound,
+            );
+            if !replace {
+                conn.close(0u32.into(), b"duplicate");
+                debug!(
+                    peer = %peer_id.short_hex(),
+                    nick = %info.nickname,
+                    addr = %info.remote_addr,
+                    "Conexión redundante descartada; se mantiene la sesión activa"
+                );
+                return Ok(());
+            }
+        }
         if let Some(prev) = peers.insert(
             peer_id,
             ActivePeerSession {
                 info: info.clone(),
                 outbound_tx: out_tx.clone(),
                 connection: conn.clone(),
+                established_at: Instant::now(),
             },
         ) {
             prev.connection.close(0u32.into(), b"replaced");
@@ -1902,7 +1978,9 @@ async fn run_peer_session(
                                         ok
                                     };
                                     if allow {
-                                        state.emit(NetEvent::NudgeReceived { from_nick }).await;
+                                        state
+                                            .emit(NetEvent::NudgeReceived { from_nick, scope })
+                                            .await;
                                     }
                                 }
                             }
@@ -1923,7 +2001,9 @@ async fn run_peer_session(
                                 };
                                 if allowed {
                                     state.emit(NetEvent::TypingReceived {
+                                        from_peer: peer_id,
                                         from_nick,
+                                        scope,
                                         is_typing,
                                     }).await;
                                 }
@@ -2911,5 +2991,52 @@ mod tests {
 
         let _ = h_srv.send_command(NetCommand::Shutdown).await;
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn session_guard_keeps_healthy_session_and_prefers_loopback_in_race() {
+        let low = PeerId::from_pubkey(&[1u8; 32]);
+        let high = PeerId::from_pubkey(&[2u8; 32]);
+        let (local, remote) = if low < high { (low, high) } else { (high, low) };
+
+        // Sesión sana consolidada (>= 2 s): nunca se reemplaza
+        assert!(!should_replace_existing_session(
+            true,
+            false,
+            Duration::from_secs(5),
+            true,
+            local,
+            remote,
+            false,
+        ));
+        // Sesión caída: siempre se acepta reemplazo
+        assert!(should_replace_existing_session(
+            false,
+            true,
+            Duration::from_secs(20),
+            false,
+            local,
+            remote,
+            false,
+        ));
+        // Carrera simultánea (< 2 s): loopback gana sobre IP de red
+        assert!(should_replace_existing_session(
+            true,
+            false,
+            Duration::from_millis(100),
+            true,
+            local,
+            remote,
+            false,
+        ));
+        assert!(!should_replace_existing_session(
+            true,
+            true,
+            Duration::from_millis(100),
+            false,
+            local,
+            remote,
+            true,
+        ));
     }
 }

@@ -682,14 +682,14 @@ blur_intensity = 0
             };
         }
         let left_overlay = if prev_left_overlay {
-            width_px < 784.0
+            width_px < 924.0
         } else {
-            width_px <= 760.0
+            width_px <= 900.0
         };
         let right_overlay = if prev_right_overlay {
-            width_px < 904.0
+            width_px < 1104.0
         } else {
-            width_px <= 880.0
+            width_px <= 1080.0
         };
         SidebarBreakpoints {
             left_overlay,
@@ -704,31 +704,31 @@ blur_intensity = 0
         assert!(!wide.left_overlay);
         assert!(!wide.right_overlay);
 
-        // Ventana media (850 px): izquierda acoplada, derecha en overlay (<= 880 px)
-        let med = compute_responsive_sidebars(850.0, wide.left_overlay, wide.right_overlay, false);
+        // Ventana media (1000 px): izquierda acoplada, derecha en overlay (<= 1080 px)
+        let med = compute_responsive_sidebars(1000.0, wide.left_overlay, wide.right_overlay, false);
         assert!(!med.left_overlay);
         assert!(med.right_overlay);
 
-        // Histéresis derecha: a 890 px sigue en overlay porque no supera 904 px
+        // Histéresis derecha: a 1095 px sigue en overlay porque no supera 1104 px
         let hold_right =
-            compute_responsive_sidebars(890.0, med.left_overlay, med.right_overlay, false);
+            compute_responsive_sidebars(1095.0, med.left_overlay, med.right_overlay, false);
         assert!(!hold_right.left_overlay);
         assert!(hold_right.right_overlay);
 
-        // Ventana estrecha (740 px): ambas en overlay (<= 760 px izquierda)
-        let narrow = compute_responsive_sidebars(740.0, false, true, false);
+        // Ventana estrecha (880 px): ambas en overlay (<= 900 px izquierda)
+        let narrow = compute_responsive_sidebars(880.0, false, true, false);
         assert!(narrow.left_overlay);
         assert!(narrow.right_overlay);
 
-        // Histéresis izquierda: a 770 px sigue en overlay hasta llegar a >= 784 px
+        // Histéresis izquierda: a 915 px sigue en overlay hasta llegar a >= 924 px
         let hold_left =
-            compute_responsive_sidebars(770.0, narrow.left_overlay, narrow.right_overlay, false);
+            compute_responsive_sidebars(915.0, narrow.left_overlay, narrow.right_overlay, false);
         assert!(hold_left.left_overlay);
         assert!(hold_left.right_overlay);
 
-        // Al llegar a 784 px vuelve a acoplarse la izquierda
+        // Al llegar a 924 px vuelve a acoplarse la izquierda
         let uncollapse_left = compute_responsive_sidebars(
-            784.0,
+            924.0,
             hold_left.left_overlay,
             hold_left.right_overlay,
             false,

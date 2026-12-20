@@ -74,7 +74,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     if env::var("CARGO_CFG_TARGET_OS").unwrap_or_default() == "windows" {
         let mut res = winresource::WindowsResource::new();
         res.set_manifest_file("app.manifest");
-        res.set("FileDescription", "LanEco - Mensajeria LAN/VLAN");
+        res.set("FileDescription", "LanEco - Mensajería LAN/VLAN");
         res.set("ProductName", "LanEco");
         res.set("OriginalFilename", "laneco.exe");
 

@@ -164,9 +164,9 @@ export component ChatView inherits Rectangle {
     property <string> poll-opt-2-draft: "";
     property <string> poll-opt-3-draft: "";
     property <bool> poll-allow-multi-draft: false;
-    property <bool> show-emoji-picker: false;
+    in-out property <bool> show-emoji-picker: false;
     property <int> emoji-category: 0;
-    property <bool> show-attach-menu: false;
+    in-out property <bool> show-attach-menu: false;
     property <bool> is-private-scope: root.private-target-id != "";
     property <bool> is-main-scope: !root.is-private-scope && root.active-channel == "#Main";
     property <bool> is-editing: root.editing-db-id > 0 || root.editing-wire-id != "";
@@ -540,8 +540,8 @@ export component ChatView inherits Rectangle {
             }
         }
 
-        // 1.5) Pestañas superiores Expressive (Primary Tabs) con desplazamiento por rueda y flechas
-        Rectangle {
+        // 1.5) Pestañas superiores Expressive (ocultas si solo existe #Main para evitar duplicar cabecera)
+        if root.chat-tabs.length > 1: Rectangle {
             height: 46px;
             clip: true;
             background: Theme.window-surface-low;
@@ -660,6 +660,15 @@ export component ChatView inherits Rectangle {
                                 font-size: Theme.type-secondary;
                                 font-weight: ((tab.kind == "private" && root.private-target-id == tab.id) || (tab.kind != "private" && root.private-target-id == "" && root.active-channel == tab.id))
                                     ? 700 : 500;
+                                vertical-alignment: center;
+                            }
+
+                            if tab.is-typing: Text {
+                                text: "· escribiendo…";
+                                color: tab.kind == "private" ? Theme.private-accent :
+                                    tab.kind == "main" ? Theme.accent-ink : Theme.channel-accent;
+                                font-size: Theme.type-micro;
+                                font-weight: 600;
                                 vertical-alignment: center;
                             }
 
@@ -1448,22 +1457,46 @@ export component ChatView inherits Rectangle {
                         }
                     }
 
-                    for msg[idx] in root.messages: MessageBubble {
-                        msg: msg;
-                        font-px: root.chat-font-px;
-                        layout-style: root.layout-style;
-                        show-avatar: root.show-avatars-in-chat;
-                        density: root.message-density;
-                        radius-mode: root.bubble-radius;
-                        row-width: Math.max(150px, chat-scroll.visible-width - 16px);
-                        is-search-active: idx == root.active-search-index;
-                        jump-trigger: root.jump-seq;
-                        selection-mode: root.selection-mode || root.selected-count > 0;
-                        row-index: idx;
-                        active-quick-react-idx <=> root.active-quick-react-idx;
-                        jump-requested(item-y, item-h) => {
-                            root.scroll-to-item(item-y, item-h);
+                    for msg[idx] in root.messages: msg-row := VerticalLayout {
+                        spacing: 4px;
+                        if msg.date-label != "": Rectangle {
+                            height: 28px;
+                            background: transparent;
+                            Rectangle {
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                                width: date-lbl.preferred-width + 20px;
+                                height: 22px;
+                                border-radius: 11px;
+                                background: Theme.surface-med;
+                                border-width: 1px;
+                                border-color: Theme.border-subtle;
+                                date-lbl := Text {
+                                    x: (parent.width - self.width) / 2;
+                                    y: (parent.height - self.height) / 2;
+                                    text: msg.date-label;
+                                    color: Theme.text-secondary;
+                                    font-size: Theme.type-micro;
+                                    font-weight: 600;
+                                }
+                            }
                         }
+                        MessageBubble {
+                            msg: msg;
+                            font-px: root.chat-font-px;
+                            layout-style: root.layout-style;
+                            show-avatar: root.show-avatars-in-chat;
+                            density: root.message-density;
+                            radius-mode: root.bubble-radius;
+                            row-width: Math.max(150px, chat-scroll.visible-width - 16px);
+                            is-search-active: idx == root.active-search-index;
+                            jump-trigger: root.jump-seq;
+                            selection-mode: root.selection-mode || root.selected-count > 0;
+                            row-index: idx;
+                            active-quick-react-idx <=> root.active-quick-react-idx;
+                            jump-requested(item-y, item-h) => {
+                                root.scroll-to-item(msg-row.y + item-y, item-h);
+                            }
                         reply-clicked(id, preview) => {
                             root.editing-db-id = 0;
                             root.editing-wire-id = "";
@@ -1514,8 +1547,9 @@ export component ChatView inherits Rectangle {
                         message-context-requested(mid, did, wid, snd, txt, url, is-own, has-att, is-pinned, is-deleted) => {
                             root.message-context-requested(mid, did, wid, snd, txt, url, is-own, has-att, is-pinned, is-deleted);
                         }
-                        open-dm(pid, pnick) => {
-                            root.open-private-chat(pid, pnick);
+                            open-dm(pid, pnick) => {
+                                root.open-private-chat(pid, pnick);
+                            }
                         }
                     }
                 }
@@ -1548,11 +1582,12 @@ export component ChatView inherits Rectangle {
                             alignment: center;
                             FluentIcon { icon-name: "search"; icon-color: Theme.accent-ink; width: 15px; height: 15px; }
                         }
-                        LineEdit {
+                        in-search-input := LineEdit {
                             horizontal-stretch: 1;
                             min-width: 80px;
                             placeholder-text: "Buscar en esta conversación...";
                             text <=> root.in-chat-search-query;
+                            init => { self.focus(); }
                             edited(val) => { root.in-chat-search-changed(val); }
                             accepted => { root.in-chat-search-next(); }
                         }
@@ -2576,7 +2611,7 @@ export component ChatView inherits Rectangle {
         x: Theme.space-3 + 2px;
         y: Math.max(Theme.space-2, parent.height - composer-wrap.height - slash-col.preferred-height - 6px);
         width: Math.min(380px, Math.max(260px, parent.width - 28px));
-        height: Math.min(220px, slash-col.preferred-height);
+        height: Math.min(244px, slash-col.preferred-height);
         clip: true;
         border-radius: Theme.radius-lg;
         background: Theme.glass-base;
@@ -2659,6 +2694,19 @@ export component ChatView inherits Rectangle {
                             }
                         }
                     }
+                }
+            }
+
+            if root.slash-suggestions.length > 4: HorizontalLayout {
+                padding-left: Theme.space-2;
+                padding-right: Theme.space-2;
+                padding-top: 2px;
+                Text {
+                    text: "Desplaza para ver más comandos";
+                    color: Theme.text-muted;
+                    font-size: Theme.type-micro;
+                    horizontal-alignment: center;
+                    horizontal-stretch: 1;
                 }
             }
         }

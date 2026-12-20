@@ -548,6 +548,30 @@ impl HistoryStore {
         Ok(result)
     }
 
+    pub fn load_recent_global(&self, limit: usize) -> Result<Vec<StoredMessage>> {
+        let Some(ref mutex) = self.conn else {
+            return Ok(Vec::new());
+        };
+        let guard = mutex
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Mutex de SQLite envenenado"))?;
+        let mut stmt = guard.prepare(
+            "SELECT id, scope_type, scope_name, sender_peer_id, sender_nick,
+                    body, is_system, timestamp_unix_ms, wire_msg_id, is_edited,
+                    is_pinned, delivery_status, is_deleted, sender_peer_full
+             FROM messages
+             WHERE is_system = 0 AND is_deleted = 0
+             ORDER BY id DESC
+             LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![limit as i64], Self::map_row)?;
+        let mut result = Vec::new();
+        for item in rows {
+            result.push(item?);
+        }
+        Ok(result)
+    }
+
     pub fn set_message_pinned(&self, id: i64, pinned: bool) -> Result<()> {
         let Some(ref mutex) = self.conn else {
             return Ok(());
