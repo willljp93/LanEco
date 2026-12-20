@@ -424,7 +424,8 @@ pub(super) fn start_mdns_discovery(
                         if port < 1024 {
                             continue;
                         }
-                        let addrs: Vec<Ipv4Addr> = resolved.get_addresses_v4().into_iter().collect();
+                        let addrs: Vec<Ipv4Addr> =
+                            resolved.get_addresses_v4().into_iter().collect();
                         if let Some(target) = select_preferred_target(&addrs, port) {
                             let st = st_for_mdns.clone();
                             let ep = endpoint.clone();
