@@ -260,10 +260,17 @@ fn mix_rgb(a: (u8, u8, u8), b: (u8, u8, u8), t: f32) -> (u8, u8, u8) {
     (blend(a.0, b.0), blend(a.1, b.1), blend(a.2, b.2))
 }
 
-/// Deriva variantes de alto contraste para texto/borde y relleno en modo claro y oscuro.
-fn compute_accent_variants(
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct AccentVariants {
     base: (u8, u8, u8),
-) -> ((u8, u8, u8), (u8, u8, u8), (u8, u8, u8), (u8, u8, u8), (u8, u8, u8)) {
+    ink_light: (u8, u8, u8),
+    ink_dark: (u8, u8, u8),
+    base_light: (u8, u8, u8),
+    base_dark: (u8, u8, u8),
+}
+
+/// Deriva variantes de alto contraste para texto/borde y relleno en modo claro y oscuro.
+fn compute_accent_variants(base: (u8, u8, u8)) -> AccentVariants {
     let lum = relative_luminance(base);
     let ink_light = if lum > 0.32 {
         mix_rgb(base, (0, 0, 0), ((lum - 0.18) * 1.15).clamp(0.25, 0.62))
@@ -273,33 +280,40 @@ fn compute_accent_variants(
         base
     };
     let ink_dark = if lum < 0.28 {
-        mix_rgb(base, (255, 255, 255), ((0.46 - lum) * 1.05).clamp(0.25, 0.60))
+        let factor = ((0.46 - lum) * 1.05).clamp(0.25, 0.60);
+        mix_rgb(base, (255, 255, 255), factor)
     } else if lum < 0.42 {
         mix_rgb(base, (255, 255, 255), 0.20)
     } else {
         base
     };
-    let base_light = if relative_luminance(base) > 0.28 {
+    let base_light = if lum > 0.28 {
         mix_rgb(base, (0, 0, 0), 0.24)
     } else {
         base
     };
-    let base_dark = if relative_luminance(base) < 0.14 {
+    let base_dark = if lum < 0.14 {
         mix_rgb(base, (255, 255, 255), 0.22)
     } else {
         base
     };
-    (base, ink_light, ink_dark, base_light, base_dark)
+    AccentVariants {
+        base,
+        ink_light,
+        ink_dark,
+        base_light,
+        base_dark,
+    }
 }
 
 fn apply_system_accent_to_ui(ui: &MainWindow, rgb: (u8, u8, u8)) {
-    let (base, ink_light, ink_dark, base_light, base_dark) = compute_accent_variants(rgb);
+    let v = compute_accent_variants(rgb);
     ui.invoke_set_system_accent(
-        slint_rgb(base),
-        slint_rgb(ink_light),
-        slint_rgb(ink_dark),
-        slint_rgb(base_light),
-        slint_rgb(base_dark),
+        slint_rgb(v.base),
+        slint_rgb(v.ink_light),
+        slint_rgb(v.ink_dark),
+        slint_rgb(v.base_light),
+        slint_rgb(v.base_dark),
     );
 }
 
@@ -482,7 +496,7 @@ fn sync_emoji_recents_model(ui: &MainWindow, recents: &[String]) {
                 .and_then(|spec| spec.keywords.split_whitespace().next())
                 .unwrap_or(em.as_str());
             EmojiItem {
-                emoji: em.clone().into(),
+                emoji: em.as_str().into(),
                 label: label.into(),
             }
         })
@@ -3346,12 +3360,12 @@ fn run() -> Result<()> {
                 }
             }
             if let Some(idx) = found_idx {
-                let gen = JUMP_HIGHLIGHT_GEN.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
+                let generation = JUMP_HIGHLIGHT_GEN.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
                 ui.set_quote_highlight_index(idx);
                 jump_chat_to_search_target(&ui);
                 let ui_clear = ui.as_weak();
                 slint::Timer::single_shot(Duration::from_millis(2000), move || {
-                    if JUMP_HIGHLIGHT_GEN.load(Ordering::SeqCst) == gen
+                    if JUMP_HIGHLIGHT_GEN.load(Ordering::SeqCst) == generation
                         && let Some(u) = ui_clear.upgrade()
                     {
                         u.set_quote_highlight_index(-1);
@@ -10595,7 +10609,6 @@ mod ui_regression_tests {
         assert!(app_slint.contains("Info. del mensaje"));
         assert!(app_slint.contains("show-msg-info"));
         assert!(app_slint.contains("Quitar destacado"));
-        assert!(app_slint.contains("open-full-react-picker"));
         assert!(app_slint.contains("reply-to-color"));
         assert!(app_slint.contains("Theme.accent-ink"));
         assert!(!bubble.contains("layout-style == 5"));
@@ -10608,6 +10621,7 @@ mod ui_regression_tests {
         assert!(bubble.contains("react-more-count"));
         assert!(bubble.contains("quote-jump-requested"));
         assert!(bubble.contains("has-mention"));
+        assert!(chat_view.contains("open-full-react-picker"));
         assert!(chat_view.contains("Portapapeles"));
         assert!(chat_view.contains("emoji-results"));
         assert!(chat_view.contains("emoji-recents"));
@@ -10650,11 +10664,11 @@ mod ui_regression_tests {
     #[test]
     fn author_color_and_accent_variants_are_deterministic_and_balanced() {
         assert_eq!(author_color_rgb("peer-a"), author_color_rgb("PEER-A"));
-        let (_, light_ink, dark_ink, _, _) = compute_accent_variants((255, 250, 120));
-        assert!(light_ink.0 < 255 || light_ink.1 < 250);
-        assert_eq!(dark_ink, (255, 250, 120));
-        let (_, _, dark_from_navy, _, _) = compute_accent_variants((10, 20, 80));
-        assert!(dark_from_navy.0 > 10 && dark_from_navy.2 > 80);
+        let light_variants = compute_accent_variants((255, 250, 120));
+        assert!(light_variants.ink_light.0 < 255 || light_variants.ink_light.1 < 250);
+        assert_eq!(light_variants.ink_dark, (255, 250, 120));
+        let navy_variants = compute_accent_variants((10, 20, 80));
+        assert!(navy_variants.ink_dark.0 > 10 && navy_variants.ink_dark.2 > 80);
     }
 
     #[test]
