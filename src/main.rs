@@ -56,7 +56,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use tracing::{error, info, warn};
+use tracing::{debug, error, info, warn};
 
 slint::include_modules!();
 
@@ -9523,6 +9523,9 @@ fn main() {
 
 #[cfg(test)]
 mod ui_regression_tests {
+    use super::{PEER_NOTICE_COOLDOWN_SECS, PeerNoticeTracker, format_day_label};
+    use std::time::{Duration, Instant};
+
     fn extract_quoted_literals(src: &str) -> Vec<String> {
         let mut out = Vec::new();
         let mut cur = String::new();
