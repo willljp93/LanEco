@@ -510,12 +510,7 @@ fn sync_emoji_results_model(ui: &MainWindow, query: &str) {
         .take(84)
         .map(|spec| EmojiItem {
             emoji: spec.emoji.into(),
-            label: spec
-                .keywords
-                .split_whitespace()
-                .next()
-                .unwrap_or("")
-                .into(),
+            label: spec.keywords.split_whitespace().next().unwrap_or("").into(),
         })
         .collect();
     ui.set_emoji_results(ModelRc::new(VecModel::from(items)));
@@ -565,11 +560,7 @@ fn format_day_label(ts_ms: u64, now_ms: u64) -> String {
 }
 
 fn format_day_label_local(ts_ms: u64, now_ms: u64) -> String {
-    format_day_label_with_offset(
-        ts_ms,
-        now_ms,
-        LOCAL_UTC_OFFSET_SECS.load(Ordering::Relaxed),
-    )
+    format_day_label_with_offset(ts_ms, now_ms, LOCAL_UTC_OFFSET_SECS.load(Ordering::Relaxed))
 }
 
 struct PeerNoticeTracker {
@@ -2183,11 +2174,8 @@ fn load_scope_messages_with_target(
                         item.link_url = "".into();
                     }
                     item.is_pinned = m.is_pinned && !m.is_deleted;
-                item.is_starred = m.is_starred && !m.is_deleted;
-                item.full_timestamp = format_full_datetime_local(m.timestamp_unix_ms).into();
                     item.is_starred = m.is_starred && !m.is_deleted;
-                    item.full_timestamp =
-                        format_full_datetime_local(m.timestamp_unix_ms).into();
+                    item.full_timestamp = format_full_datetime_local(m.timestamp_unix_ms).into();
                     item.delivery_status = i32::from(m.delivery_status);
                     if target_db_id == Some(m.id) {
                         item.is_search_match = true;
@@ -2720,11 +2708,7 @@ fn run() -> Result<()> {
         }
     }
 
-    recompute_message_groups(
-        &messages_model,
-        true,
-        config.general.nickname.as_str(),
-    );
+    recompute_message_groups(&messages_model, true, config.general.nickname.as_str());
     main_window.set_channels(ModelRc::from(channels_model));
     main_window.set_chat_tabs(ModelRc::from(chat_tabs_model));
     main_window.set_peers(ModelRc::from(peers_model));
@@ -3338,8 +3322,8 @@ fn run() -> Result<()> {
             {
                 for i in 0..model.row_count() {
                     if let Some(row) = model.row_data(i) {
-                        let id_match = target_id > 0
-                            && (row.db_id == target_id || row.msg_id == target_id);
+                        let id_match =
+                            target_id > 0 && (row.db_id == target_id || row.msg_id == target_id);
                         if id_match && !row.is_deleted {
                             found_idx = Some(i as i32);
                             break;
@@ -3360,7 +3344,9 @@ fn run() -> Result<()> {
                 }
             }
             if let Some(idx) = found_idx {
-                let generation = JUMP_HIGHLIGHT_GEN.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
+                let generation = JUMP_HIGHLIGHT_GEN
+                    .fetch_add(1, Ordering::SeqCst)
+                    .wrapping_add(1);
                 ui.set_quote_highlight_index(idx);
                 jump_chat_to_search_target(&ui);
                 let ui_clear = ui.as_weak();
@@ -3802,11 +3788,8 @@ fn run() -> Result<()> {
                         });
                     }
                 }
-                suggestions.sort_by(|a, b| {
-                    a.nickname
-                        .to_lowercase()
-                        .cmp(&b.nickname.to_lowercase())
-                });
+                suggestions
+                    .sort_by(|a, b| a.nickname.to_lowercase().cmp(&b.nickname.to_lowercase()));
                 suggestions.truncate(8);
                 if suggestions.is_empty() {
                     ui.set_show_mention_suggestions(false);
@@ -9108,10 +9091,7 @@ fn run() -> Result<()> {
                                 } else {
                                     "Transferencia entrante"
                                 };
-                                show_toast_notification(
-                                    &format!("Archivo de {from_nick}"),
-                                    body,
-                                );
+                                show_toast_notification(&format!("Archivo de {from_nick}"), body);
                             }
                         }
                         NetEvent::PeerConnected(_) | NetEvent::PeerDisconnected { .. } => {
