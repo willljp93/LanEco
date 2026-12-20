@@ -9639,7 +9639,7 @@ mod ui_regression_tests {
         let app_slint = include_str!("../ui/app.slint");
         assert!(
             !app_slint.contains("if root.settings-tab =="),
-            "Ajustes debe renderizar las 6 secciones de forma continua sin ocultar pestañas"
+            "Ajustes debe renderizar las 7 secciones de forma continua sin ocultar pestañas"
         );
         for marker in [
             "sec-0 :=",
@@ -9648,6 +9648,7 @@ mod ui_regression_tests {
             "sec-3 :=",
             "sec-4 :=",
             "sec-5 :=",
+            "sec-6 :=",
             "settings-scroll := ScrollView",
             "text: \"Ajustes\"",
         ] {
@@ -9756,11 +9757,13 @@ mod ui_regression_tests {
     }
 
     #[test]
-    fn about_dialog_and_fixed_breakpoints_are_configured() {
+    fn about_section_and_fixed_breakpoints_are_configured() {
         let app_slint = include_str!("../ui/app.slint");
         assert!(app_slint.contains("AboutSlint"));
-        assert!(app_slint.contains("Acerca de LanEco"));
-        assert!(app_slint.contains("show-about-dialog"));
+        assert!(app_slint.contains("sec-6 := VerticalLayout"));
+        assert!(app_slint.contains("https://github.com/willljp93/LanEco"));
+        assert!(!app_slint.contains("show-about-dialog"));
+        assert!(!app_slint.contains("Acerca de LanEco"));
         assert!(app_slint.contains("property <length> left-overlay-breakpoint: 650px;"));
         assert!(app_slint.contains("min-width: 450px;"));
         assert!(app_slint.contains("min-height: 432px;"));
