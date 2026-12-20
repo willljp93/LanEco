@@ -5,6 +5,7 @@
 ![Plataforma](https://img.shields.io/badge/plataforma-Windows%2010%2F11%20x64-0078D4)
 ![Rust](https://img.shields.io/badge/Rust-1.96%2B-orange)
 ![Slint](https://img.shields.io/badge/UI-Slint%201.19%20Fluent-60CDFF)
+[![Made with Slint](https://img.shields.io/badge/Made%20with-Slint-2379F4?logo=Slint&logoColor=white)](https://slint.dev)
 [![Licencia: MIT](https://img.shields.io/badge/Licencia-MIT-green.svg)](./LICENSE)
 
 **LanEco** es un cliente nativo de mensajería instantánea y transferencia de archivos **P2P** para redes locales (**LAN**) y virtuales (**VLAN** / ZeroTier / Tailscale) en Windows 10/11. Está inspirado en la inmediatez clásica de *Vypress Chat*, sin servidores centrales ni cuentas externas, con identidad criptográfica **Ed25519** y transporte cifrado **QUIC (TLS 1.3)**.
@@ -120,8 +121,19 @@ LanEco/
 ├── CONTRIBUTING.md           # Guía de contribución
 ├── SECURITY.md               # Política de seguridad y modelo criptográfico
 ├── CODE_OF_CONDUCT.md        # Código de conducta de la comunidad
+├── about.toml / about.hbs    # Configuración y plantilla de THIRD_PARTY_LICENSES.md (cargo-about)
 └── LICENSE                   # Licencia MIT
 ```
+
+---
+
+## Licencias y atribuciones
+
+- **LanEco** se distribuye bajo la **Licencia MIT** (`© 2026 William Jiménez Puentes`).
+- La interfaz gráfica usa **Slint** bajo la **Slint Royalty-free Desktop, Mobile, and Web Applications License 2.0** (y **no** bajo la vía GPL).
+- Los iconos vectoriales de la interfaz están basados en **Material Icons** de Google (**Licencia Apache-2.0**).
+- El icono de la aplicación (`assets/icon.png`, `assets/icon.ico`, `assets/tray_icon.rgba`) es un recurso **generado** para el proyecto.
+- El listado completo de licencias de terceros se genera en CI/Release con `cargo-about` y se incluye como `THIRD_PARTY_LICENSES.md` en el artefacto de pruebas, el ZIP portable y el instalador de Windows.
 
 ---
 

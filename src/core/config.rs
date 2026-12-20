@@ -277,8 +277,8 @@ impl Default for TransfersConfig {
     }
 }
 
-pub const MIN_WINDOW_WIDTH: u32 = 360;
-pub const MIN_WINDOW_HEIGHT: u32 = 480;
+pub const MIN_WINDOW_WIDTH: u32 = 450;
+pub const MIN_WINDOW_HEIGHT: u32 = 432;
 pub const DEFAULT_WINDOW_WIDTH: u32 = 1180;
 pub const DEFAULT_WINDOW_HEIGHT: u32 = 760;
 
@@ -438,19 +438,8 @@ pub struct AppearanceConfig {
     pub floating_opacity: u8,
     /// Si true, fuerza barras laterales en modo overlay siempre (por defecto automático responsivo)
     pub overlay_sidebars: bool,
-    /// Ancho de ventana (px) bajo el que la barra izquierda flota: 850, 650 (predet.) o 450
-    pub sidebar_overlay_width: u16,
     pub chat_bg_preset: u8,
     pub chat_bg_custom: String,
-}
-
-pub fn normalize_sidebar_overlay_width(width: u16) -> u16 {
-    match width {
-        850 => 850,
-        650 => 650,
-        450 => 450,
-        _ => 650,
-    }
 }
 
 impl Default for AppearanceConfig {
@@ -469,7 +458,6 @@ impl Default for AppearanceConfig {
             surface_tint: 55,
             floating_opacity: 90,
             overlay_sidebars: false,
-            sidebar_overlay_width: 650,
             chat_bg_preset: 0,
             chat_bg_custom: "#1E293B".to_string(),
         }
@@ -492,7 +480,6 @@ struct AppearanceConfigRaw {
     surface_tint: Option<u8>,
     floating_opacity: Option<u8>,
     overlay_sidebars: Option<bool>,
-    sidebar_overlay_width: Option<u16>,
     chat_bg_preset: Option<u8>,
     chat_bg_custom: Option<String>,
     // Campos heredados para migración transparente sin perder configuración previa
@@ -565,10 +552,6 @@ impl From<AppearanceConfigRaw> for AppearanceConfig {
             surface_tint,
             floating_opacity,
             overlay_sidebars: raw.overlay_sidebars.unwrap_or(def.overlay_sidebars),
-            sidebar_overlay_width: normalize_sidebar_overlay_width(
-                raw.sidebar_overlay_width
-                    .unwrap_or(def.sidebar_overlay_width),
-            ),
             chat_bg_preset: raw.chat_bg_preset.unwrap_or(def.chat_bg_preset).min(10),
             chat_bg_custom: raw.chat_bg_custom.unwrap_or(def.chat_bg_custom),
         }
@@ -688,12 +671,12 @@ blur_intensity = 0
         right_overlay: bool,
     }
 
+    const SIDEBAR_LEFT_OVERLAY_PX: f32 = 650.0;
     const SIDEBAR_RIGHT_OFFSET_PX: f32 = 180.0;
     const SIDEBAR_HYSTERESIS_PX: f32 = 24.0;
 
     fn compute_responsive_sidebars(
         width_px: f32,
-        left_threshold_px: f32,
         prev_left_overlay: bool,
         prev_right_overlay: bool,
         always_overlay: bool,
@@ -704,6 +687,7 @@ blur_intensity = 0
                 right_overlay: true,
             };
         }
+        let left_threshold_px = SIDEBAR_LEFT_OVERLAY_PX;
         let right_threshold_px = left_threshold_px + SIDEBAR_RIGHT_OFFSET_PX;
         let left_overlay = if prev_left_overlay {
             width_px < left_threshold_px + SIDEBAR_HYSTERESIS_PX
@@ -723,56 +707,48 @@ blur_intensity = 0
 
     #[test]
     fn sidebar_breakpoints_apply_hysteresis_without_oscillation() {
-        // Valor por defecto (650 px -> derecha 830 px) y normalización segura
-        assert_eq!(AppearanceConfig::default().sidebar_overlay_width, 650);
-        assert_eq!(normalize_sidebar_overlay_width(850), 850);
-        assert_eq!(normalize_sidebar_overlay_width(650), 650);
-        assert_eq!(normalize_sidebar_overlay_width(450), 450);
-        assert_eq!(normalize_sidebar_overlay_width(999), 650);
         assert!(NotificationsConfig::default().show_channel_leave_notices);
 
-        // Opción 650 px: 900 acopladas, 800 solo derecha, 640 ambas, histéresis +24 px
-        let wide = compute_responsive_sidebars(900.0, 650.0, false, false, false);
+        // Umbral fijo: izquierda 650 px, derecha 830 px, histéresis +24 px
+        let wide = compute_responsive_sidebars(900.0, false, false, false);
         assert!(!wide.left_overlay);
         assert!(!wide.right_overlay);
 
-        let med =
-            compute_responsive_sidebars(800.0, 650.0, wide.left_overlay, wide.right_overlay, false);
+        let med = compute_responsive_sidebars(800.0, wide.left_overlay, wide.right_overlay, false);
         assert!(!med.left_overlay);
         assert!(med.right_overlay);
 
         let hold_right =
-            compute_responsive_sidebars(845.0, 650.0, med.left_overlay, med.right_overlay, false);
+            compute_responsive_sidebars(845.0, med.left_overlay, med.right_overlay, false);
         assert!(!hold_right.left_overlay);
         assert!(hold_right.right_overlay);
 
-        let narrow = compute_responsive_sidebars(640.0, 650.0, false, true, false);
+        let narrow = compute_responsive_sidebars(640.0, false, true, false);
         assert!(narrow.left_overlay);
         assert!(narrow.right_overlay);
 
-        let hold_left = compute_responsive_sidebars(
-            665.0,
-            650.0,
-            narrow.left_overlay,
-            narrow.right_overlay,
-            false,
-        );
+        let hold_left =
+            compute_responsive_sidebars(665.0, narrow.left_overlay, narrow.right_overlay, false);
         assert!(hold_left.left_overlay);
         assert!(hold_left.right_overlay);
 
-        let release_left = compute_responsive_sidebars(674.0, 650.0, true, true, false);
+        let release_left = compute_responsive_sidebars(674.0, true, true, false);
         assert!(!release_left.left_overlay);
         assert!(release_left.right_overlay);
 
-        // Opción 850 px (-> derecha 1030 px) y 450 px (-> derecha 630 px)
-        let opt850 = compute_responsive_sidebars(840.0, 850.0, false, false, false);
-        assert!(opt850.left_overlay && opt850.right_overlay);
-        let opt450 = compute_responsive_sidebars(640.0, 450.0, false, false, false);
-        assert!(!opt450.left_overlay && !opt450.right_overlay);
-
-        // La casilla «siempre superpuestas» prevalece sobre el selector
-        let forced = compute_responsive_sidebars(1600.0, 450.0, false, false, true);
+        // La casilla «siempre superpuestas» prevalece sobre los umbrales fijos
+        let forced = compute_responsive_sidebars(1600.0, false, false, true);
         assert!(forced.left_overlay && forced.right_overlay);
+
+        // Configuraciones antiguas con sidebar_overlay_width siguen cargando sin error
+        let legacy: AppearanceConfig = toml::from_str(
+            r#"
+            overlay_sidebars = false
+            sidebar_overlay_width = 850
+            "#,
+        )
+        .expect("Debe ignorar el campo heredado sidebar_overlay_width");
+        assert!(!legacy.overlay_sidebars);
     }
 
     #[test]
@@ -839,6 +815,8 @@ blur_intensity = 0
             maximized: false,
         };
         let clamped = validate_window_geometry(&tiny, &monitors);
+        assert_eq!(clamped.width, 450);
+        assert_eq!(clamped.height, 432);
         assert_eq!(clamped.width, MIN_WINDOW_WIDTH);
         assert_eq!(clamped.height, MIN_WINDOW_HEIGHT);
     }

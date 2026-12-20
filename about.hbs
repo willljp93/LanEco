@@ -1,0 +1,47 @@
+# Licencias de terceros — LanEco
+
+**LanEco** se distribuye bajo la **Licencia MIT** (`© 2026 William Jiménez Puentes`).
+
+La interfaz gráfica utiliza **Slint** bajo la **Slint Royalty-free Desktop, Mobile, and Web Applications License 2.0** (y **no** bajo la vía GPL).
+
+---
+
+## Iconos y recursos gráficos
+
+### Google Material Icons (`Apache-2.0`)
+
+Los iconos vectoriales de la interfaz de usuario (`FluentIcon` en `ui/theme.slint`) están basados en **Material Icons** de Google, publicados bajo la licencia **Apache License 2.0**.
+
+- Fuente: https://fonts.google.com/icons / https://github.com/google/material-design-icons
+- Copyright © Google LLC.
+
+### Icono de la aplicación
+
+El icono de LanEco (`assets/icon.png`, `assets/icon.ico`, `assets/tray_icon.rgba`) es un recurso **generado** para este proyecto.
+
+---
+
+## Resumen de licencias de dependencias Rust
+
+{{#each overview}}
+- **{{name}}** (`{{id}}`) — {{count}} dependencia(s)
+{{/each}}
+
+---
+
+## Textos de licencia de dependencias binarias
+
+{{#each licenses}}
+### {{name}} (`{{id}}`)
+
+**Usado por:**
+{{#each used_by}}
+- `{{crate.name}} {{crate.version}}`{{#if crate.repository}} ({{crate.repository}}){{/if}}
+{{/each}}
+
+```text
+{{text}}
+```
+
+---
+{{/each}}

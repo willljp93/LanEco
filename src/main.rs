@@ -14,7 +14,7 @@ use core::commands::{
 };
 use core::config::{
     AppConfig, AppLanguage, FileConflictPolicy, MessageLayout, ThemeMode, TransferAcceptPolicy,
-    TrustedPeerEntry, normalize_sidebar_overlay_width, validate_window_geometry,
+    TrustedPeerEntry, validate_window_geometry,
 };
 use core::crypto::{NodeIdentity, bytes_to_hex};
 use core::debug_log::{
@@ -198,22 +198,6 @@ impl PeerNoticeTracker {
         }
         self.last.insert(key, now);
         true
-    }
-}
-
-fn sidebar_overlay_width_to_index(width: u16) -> i32 {
-    match normalize_sidebar_overlay_width(width) {
-        850 => 0,
-        450 => 2,
-        _ => 1,
-    }
-}
-
-fn sidebar_overlay_index_to_width(idx: i32) -> u16 {
-    match idx {
-        0 => 850,
-        2 => 450,
-        _ => 650,
     }
 }
 
@@ -1245,9 +1229,6 @@ fn apply_saved_appearance(ui: &MainWindow, cfg: &AppConfig, window_title: &str) 
         parse_hex_color(&cfg.appearance.chat_bg_custom, is_dark),
     );
     ui.invoke_set_overlay_sidebars(cfg.appearance.overlay_sidebars);
-    ui.invoke_set_sidebar_overlay_width(i32::from(normalize_sidebar_overlay_width(
-        cfg.appearance.sidebar_overlay_width,
-    )));
     let report = set_window_appearance_by_title(
         window_title,
         cfg.appearance.window_material,
@@ -1372,9 +1353,6 @@ fn to_settings_data(
         surface_tint: f32::from(cfg.appearance.surface_tint),
         floating_opacity: f32::from(cfg.appearance.floating_opacity),
         overlay_sidebars: cfg.appearance.overlay_sidebars,
-        sidebar_overlay_width_index: sidebar_overlay_width_to_index(
-            cfg.appearance.sidebar_overlay_width,
-        ),
         show_channel_leave_notices: cfg.notifications.show_channel_leave_notices,
         chat_bg_preset: i32::from(cfg.appearance.chat_bg_preset),
         chat_bg_custom: cfg.appearance.chat_bg_custom.clone().into(),
@@ -2132,9 +2110,6 @@ fn run() -> Result<()> {
         f32::from(config.appearance.floating_opacity) / 100.0,
     );
     main_window.invoke_set_overlay_sidebars(config.appearance.overlay_sidebars);
-    main_window.invoke_set_sidebar_overlay_width(i32::from(normalize_sidebar_overlay_width(
-        config.appearance.sidebar_overlay_width,
-    )));
     main_window.set_ptt_hotkey_label(config.general.ptt_hotkey.clone().into());
     main_window.set_settings(to_settings_data(
         &config,
@@ -5077,8 +5052,6 @@ fn run() -> Result<()> {
                 cfg.appearance.floating_opacity =
                     s.floating_opacity.clamp(50.0, 100.0).round() as u8;
                 cfg.appearance.overlay_sidebars = s.overlay_sidebars;
-                cfg.appearance.sidebar_overlay_width =
-                    sidebar_overlay_index_to_width(s.sidebar_overlay_width_index);
                 cfg.appearance.chat_bg_preset = s.chat_bg_preset.clamp(0, 10) as u8;
                 let bg_hex_clean = s.chat_bg_custom.trim().trim_start_matches('#');
                 if bg_hex_clean.len() == 6 && bg_hex_clean.chars().all(|c| c.is_ascii_hexdigit()) {
@@ -9626,10 +9599,7 @@ fn main() {
 
 #[cfg(test)]
 mod ui_regression_tests {
-    use super::{
-        PEER_NOTICE_COOLDOWN_SECS, PeerNoticeTracker, format_day_label,
-        sidebar_overlay_index_to_width, sidebar_overlay_width_to_index,
-    };
+    use super::{PEER_NOTICE_COOLDOWN_SECS, PeerNoticeTracker, format_day_label};
     use std::time::{Duration, Instant};
 
     fn extract_quoted_literals(src: &str) -> Vec<String> {
@@ -9786,15 +9756,17 @@ mod ui_regression_tests {
     }
 
     #[test]
-    fn sidebar_overlay_index_mapping_roundtrips_and_defaults_to_650() {
-        assert_eq!(sidebar_overlay_width_to_index(850), 0);
-        assert_eq!(sidebar_overlay_width_to_index(650), 1);
-        assert_eq!(sidebar_overlay_width_to_index(450), 2);
-        assert_eq!(sidebar_overlay_width_to_index(999), 1);
-        assert_eq!(sidebar_overlay_index_to_width(0), 850);
-        assert_eq!(sidebar_overlay_index_to_width(1), 650);
-        assert_eq!(sidebar_overlay_index_to_width(2), 450);
-        assert_eq!(sidebar_overlay_index_to_width(9), 650);
+    fn about_dialog_and_fixed_breakpoints_are_configured() {
+        let app_slint = include_str!("../ui/app.slint");
+        assert!(app_slint.contains("AboutSlint"));
+        assert!(app_slint.contains("Acerca de LanEco"));
+        assert!(app_slint.contains("show-about-dialog"));
+        assert!(app_slint.contains("property <length> left-overlay-breakpoint: 650px;"));
+        assert!(app_slint.contains("min-width: 450px;"));
+        assert!(app_slint.contains("min-height: 432px;"));
+        assert!(!app_slint.contains("sidebar-overlay-width-index"));
+        assert!(!app_slint.contains("set-sidebar-overlay-width"));
+        assert!(app_slint.contains("Material Icons de Google"));
     }
 
     #[test]
