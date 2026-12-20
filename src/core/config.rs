@@ -425,7 +425,9 @@ pub struct AppearanceConfig {
     pub chat_font_size: u8,
     pub show_timestamps: bool,
     pub short_timestamps: bool,
+    pub time_format: TimeFormat,
     pub message_layout: MessageLayout,
+    pub accent_source: AccentSource,
     pub accent_index: u8,
     pub show_avatars_in_chat: bool,
     pub message_density: u8,
@@ -440,6 +442,7 @@ pub struct AppearanceConfig {
     pub overlay_sidebars: bool,
     pub chat_bg_preset: u8,
     pub chat_bg_custom: String,
+    pub recent_emojis: Vec<String>,
 }
 
 impl Default for AppearanceConfig {
@@ -449,7 +452,9 @@ impl Default for AppearanceConfig {
             chat_font_size: 14,
             show_timestamps: true,
             short_timestamps: false,
+            time_format: TimeFormat::System,
             message_layout: MessageLayout::Bubbles,
+            accent_source: AccentSource::System,
             accent_index: 0,
             show_avatars_in_chat: true,
             message_density: 0,
@@ -460,6 +465,7 @@ impl Default for AppearanceConfig {
             overlay_sidebars: false,
             chat_bg_preset: 0,
             chat_bg_custom: "#1E293B".to_string(),
+            recent_emojis: Vec::new(),
         }
     }
 }
@@ -471,7 +477,9 @@ struct AppearanceConfigRaw {
     chat_font_size: Option<u8>,
     show_timestamps: Option<bool>,
     short_timestamps: Option<bool>,
+    time_format: Option<TimeFormat>,
     message_layout: Option<MessageLayout>,
+    accent_source: Option<AccentSource>,
     accent_index: Option<u8>,
     show_avatars_in_chat: Option<bool>,
     message_density: Option<u8>,
@@ -482,6 +490,7 @@ struct AppearanceConfigRaw {
     overlay_sidebars: Option<bool>,
     chat_bg_preset: Option<u8>,
     chat_bg_custom: Option<String>,
+    recent_emojis: Option<Vec<String>>,
     // Campos heredados para migración transparente sin perder configuración previa
     glass_effect: Option<bool>,
     acrylic_opacity: Option<u8>,
@@ -535,6 +544,27 @@ impl From<AppearanceConfigRaw> for AppearanceConfig {
             def.floating_opacity
         };
 
+        let accent_source = if let Some(src) = raw.accent_source {
+            src
+        } else if raw.accent_index.is_some_and(|i| i > 0) {
+            AccentSource::Preset
+        } else {
+            AccentSource::System
+        };
+
+        let mut recent_emojis = Vec::new();
+        if let Some(raw_list) = raw.recent_emojis {
+            for em in raw_list {
+                let clean = em.trim();
+                if !clean.is_empty() && !recent_emojis.iter().any(|x| x == clean) {
+                    recent_emojis.push(clean.to_string());
+                    if recent_emojis.len() >= 24 {
+                        break;
+                    }
+                }
+            }
+        }
+
         Self {
             theme: raw.theme.unwrap_or(def.theme),
             chat_font_size: raw
@@ -543,7 +573,9 @@ impl From<AppearanceConfigRaw> for AppearanceConfig {
                 .clamp(10, 26),
             show_timestamps: raw.show_timestamps.unwrap_or(def.show_timestamps),
             short_timestamps: raw.short_timestamps.unwrap_or(def.short_timestamps),
+            time_format: raw.time_format.unwrap_or(def.time_format),
             message_layout: raw.message_layout.unwrap_or(def.message_layout),
+            accent_source,
             accent_index: raw.accent_index.unwrap_or(def.accent_index).min(4),
             show_avatars_in_chat: raw.show_avatars_in_chat.unwrap_or(def.show_avatars_in_chat),
             message_density: raw.message_density.unwrap_or(def.message_density).min(2),
@@ -554,6 +586,7 @@ impl From<AppearanceConfigRaw> for AppearanceConfig {
             overlay_sidebars: raw.overlay_sidebars.unwrap_or(def.overlay_sidebars),
             chat_bg_preset: raw.chat_bg_preset.unwrap_or(def.chat_bg_preset).min(10),
             chat_bg_custom: raw.chat_bg_custom.unwrap_or(def.chat_bg_custom),
+            recent_emojis,
         }
     }
 }
@@ -579,14 +612,31 @@ pub enum ThemeMode {
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "lowercase")]
+pub enum TimeFormat {
+    #[default]
+    System,
+    H24,
+    H12,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum AccentSource {
+    #[default]
+    System,
+    Preset,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
 pub enum MessageLayout {
     Compact,
     #[default]
     Bubbles,
     Cards,
     Irc,
-    WhatsApp,
-    Telegram,
+    #[serde(alias = "whatsapp", alias = "telegram")]
+    Messenger,
 }
 
 impl AppConfig {
@@ -647,6 +697,7 @@ chat_bg_custom = "#123456"
 "##;
         let cfg: AppConfig = toml::from_str(legacy).expect("Debe migrar config heredada");
         assert_eq!(cfg.appearance.theme, ThemeMode::Dark);
+        assert_eq!(cfg.appearance.accent_source, AccentSource::Preset);
         assert_eq!(cfg.appearance.accent_index, 2);
         assert_eq!(cfg.appearance.window_material, 2); // Acrylic por window_opacity < 100
         assert_eq!(cfg.appearance.surface_tint, 70);
@@ -819,5 +870,30 @@ blur_intensity = 0
         assert_eq!(clamped.height, 432);
         assert_eq!(clamped.width, MIN_WINDOW_WIDTH);
         assert_eq!(clamped.height, MIN_WINDOW_HEIGHT);
+    }
+
+    #[test]
+    fn migrates_whatsapp_telegram_layout_and_accent_source_and_time_format() {
+        let wa: AppearanceConfig =
+            toml::from_str("message_layout = \"whatsapp\"\naccent_index = 0\n")
+                .expect("Debe migrar whatsapp -> messenger");
+        assert_eq!(wa.message_layout, MessageLayout::Messenger);
+        assert_eq!(wa.accent_source, AccentSource::System);
+        assert_eq!(wa.time_format, TimeFormat::System);
+
+        let tg: AppearanceConfig =
+            toml::from_str("message_layout = \"telegram\"\naccent_index = 3\ntime_format = \"h12\"")
+                .expect("Debe migrar telegram -> messenger");
+        assert_eq!(tg.message_layout, MessageLayout::Messenger);
+        assert_eq!(tg.accent_source, AccentSource::Preset);
+        assert_eq!(tg.accent_index, 3);
+        assert_eq!(tg.time_format, TimeFormat::H12);
+
+        let explicit_sys: AppearanceConfig = toml::from_str(
+            "accent_source = \"system\"\naccent_index = 4\nrecent_emojis = [\"👍\", \"\", \"👍\"]",
+        )
+        .expect("Debe respetar accent_source explicito");
+        assert_eq!(explicit_sys.accent_source, AccentSource::System);
+        assert_eq!(explicit_sys.recent_emojis, vec!["👍".to_string()]);
     }
 }

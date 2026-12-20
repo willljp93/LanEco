@@ -9,12 +9,13 @@ use anyhow::{Context, Result};
 use clap::Parser;
 use cli::CliArgs;
 use core::commands::{
-    IrcCommand, ParsedInput, completion_text_for_usage, filter_slash_commands, format_help_summary,
-    parse_chat_input,
+    EMOJI_CATALOG, IrcCommand, ParsedInput, complete_mention_in_draft, completion_text_for_usage,
+    extract_active_mention_query, filter_emojis, filter_slash_commands, format_help_summary,
+    parse_chat_input, text_mentions_nick,
 };
 use core::config::{
-    AppConfig, AppLanguage, FileConflictPolicy, MessageLayout, ThemeMode, TransferAcceptPolicy,
-    TrustedPeerEntry, validate_window_geometry,
+    AccentSource, AppConfig, AppLanguage, FileConflictPolicy, MessageLayout, ThemeMode,
+    TimeFormat, TransferAcceptPolicy, TrustedPeerEntry, validate_window_geometry,
 };
 use core::crypto::{NodeIdentity, bytes_to_hex};
 use core::debug_log::{
@@ -40,20 +41,21 @@ use platform::windows::{
     attach_or_alloc_console, cancel_voice_recording, copy_text_to_clipboard,
     enable_drag_drop_by_title, enumerate_monitor_work_areas, flash_taskbar_by_title,
     get_window_placement_by_title, idle_seconds, is_firewall_rule_present,
-    is_fullscreen_app_active, is_ptt_hotkey_pressed, is_windows_dark_mode,
-    is_windows_reduced_motion, local_hour_24, open_external_url, open_local_file,
-    open_native_emoji_picker, read_clipboard_text, register_windows_toast_identity,
-    request_firewall_rule_uac, resolve_profile_paths, reveal_in_explorer,
-    save_clipboard_image_to_temp, set_window_appearance_by_title, set_windows_startup,
-    shake_window_by_title, show_toast_notification, start_system_event_listener,
-    start_voice_recording, stop_and_save_voice_recording,
+    is_fullscreen_app_active, is_ptt_hotkey_pressed, is_windows_24h_time, is_windows_dark_mode,
+    is_windows_reduced_motion, local_hour_24, local_utc_offset_secs, open_external_url,
+    open_local_file, open_native_emoji_picker, read_clipboard_text,
+    register_windows_toast_identity, request_firewall_rule_uac, resolve_profile_paths,
+    reveal_in_explorer, save_clipboard_image_to_temp, set_window_appearance_by_title,
+    set_windows_startup, shake_window_by_title, show_toast_notification,
+    start_system_event_listener, start_voice_recording, stop_and_save_voice_recording,
+    windows_accent_color_rgb,
 };
 use slint::{CloseRequestResponse, ComponentHandle, Model, ModelRc, PhysicalSize, VecModel};
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tracing::{debug, error, info, warn};
@@ -110,21 +112,399 @@ fn now_unix_ms() -> u64 {
         .unwrap_or(0)
 }
 
-fn format_ts_from_ms(ms: u64, short: bool) -> String {
-    let secs = ms / 1000;
-    let day_secs = secs % 86_400;
-    let h = day_secs / 3_600;
-    let m = (day_secs % 3_600) / 60;
-    let s = day_secs % 60;
-    if short {
-        format!("{h:02}:{m:02}")
-    } else {
-        format!("{h:02}:{m:02}:{s:02}")
+static TIME_FORMAT_MODE: AtomicU8 = AtomicU8::new(0); // 0=System, 1=H24, 2=H12
+static LOCAL_UTC_OFFSET_SECS: AtomicI64 = AtomicI64::new(0);
+static SYS_IS_24H_TIME: AtomicBool = AtomicBool::new(true);
+static FORCE_SHORT_TS: AtomicBool = AtomicBool::new(false);
+
+fn time_format_to_code(mode: TimeFormat) -> u8 {
+    match mode {
+        TimeFormat::System => 0,
+        TimeFormat::H24 => 1,
+        TimeFormat::H12 => 2,
     }
+}
+
+fn time_format_from_code(code: u8) -> TimeFormat {
+    match code {
+        1 => TimeFormat::H24,
+        2 => TimeFormat::H12,
+        _ => TimeFormat::System,
+    }
+}
+
+fn sync_clock_prefs(cfg: &AppConfig) {
+    TIME_FORMAT_MODE.store(time_format_to_code(cfg.appearance.time_format), Ordering::Relaxed);
+    LOCAL_UTC_OFFSET_SECS.store(local_utc_offset_secs(), Ordering::Relaxed);
+    SYS_IS_24H_TIME.store(is_windows_24h_time(), Ordering::Relaxed);
+    FORCE_SHORT_TS.store(
+        cfg.appearance.message_layout == MessageLayout::Messenger,
+        Ordering::Relaxed,
+    );
+}
+
+fn format_local_time_from_ms(
+    ms: u64,
+    short: bool,
+    mode: TimeFormat,
+    offset_secs: i64,
+    sys_is_24h: bool,
+) -> String {
+    let local_secs = (ms / 1000) as i64 + offset_secs;
+    let day_secs = local_secs.rem_euclid(86_400);
+    let h24 = (day_secs / 3_600) as u32;
+    let m = ((day_secs % 3_600) / 60) as u32;
+    let s = (day_secs % 60) as u32;
+    let use_24h = match mode {
+        TimeFormat::H24 => true,
+        TimeFormat::H12 => false,
+        TimeFormat::System => sys_is_24h,
+    };
+    if use_24h {
+        if short {
+            format!("{h24:02}:{m:02}")
+        } else {
+            format!("{h24:02}:{m:02}:{s:02}")
+        }
+    } else {
+        let is_pm = h24 >= 12;
+        let h12 = match h24 % 12 {
+            0 => 12,
+            v => v,
+        };
+        let suffix = if is_pm { "p. m." } else { "a. m." };
+        if short {
+            format!("{h12}:{m:02} {suffix}")
+        } else {
+            format!("{h12}:{m:02}:{s:02} {suffix}")
+        }
+    }
+}
+
+fn format_full_datetime_from_ms(
+    ms: u64,
+    mode: TimeFormat,
+    offset_secs: i64,
+    sys_is_24h: bool,
+) -> String {
+    let local_secs = (ms / 1000) as i64 + offset_secs;
+    let local_day = local_secs.div_euclid(86_400);
+    let (y, mo, d) = civil_from_days(local_day);
+    let t = format_local_time_from_ms(ms, true, mode, offset_secs, sys_is_24h);
+    format!("{d:02}/{mo:02}/{y:04} {t}")
+}
+
+fn format_ts_from_ms(ms: u64, short: bool) -> String {
+    let mode = time_format_from_code(TIME_FORMAT_MODE.load(Ordering::Relaxed));
+    let offset = LOCAL_UTC_OFFSET_SECS.load(Ordering::Relaxed);
+    let sys_24h = SYS_IS_24H_TIME.load(Ordering::Relaxed);
+    let eff_short = short || FORCE_SHORT_TS.load(Ordering::Relaxed);
+    format_local_time_from_ms(ms, eff_short, mode, offset, sys_24h)
+}
+
+fn format_full_datetime_local(ms: u64) -> String {
+    let mode = time_format_from_code(TIME_FORMAT_MODE.load(Ordering::Relaxed));
+    let offset = LOCAL_UTC_OFFSET_SECS.load(Ordering::Relaxed);
+    let sys_24h = SYS_IS_24H_TIME.load(Ordering::Relaxed);
+    format_full_datetime_from_ms(ms, mode, offset, sys_24h)
 }
 
 fn format_hms_from_ms(ms: u64) -> String {
     format_ts_from_ms(ms, false)
+}
+
+fn author_color_rgb(key: &str) -> (u8, u8, u8) {
+    const PALETTE: &[(u8, u8, u8)] = &[
+        (0x0E, 0xA5, 0xE9), // Celeste
+        (0x10, 0xB9, 0x81), // Esmeralda
+        (0x8B, 0x5C, 0xF6), // Violeta
+        (0xF5, 0x9E, 0x0B), // Ámbar
+        (0xF4, 0x3F, 0x5E), // Coral
+        (0x14, 0xB8, 0xA6), // Turquesa
+        (0xEC, 0x48, 0x99), // Rosa
+        (0x63, 0x66, 0xF1), // Índigo
+        (0x84, 0xCC, 0x16), // Lima
+        (0xEA, 0x58, 0x0C), // Naranja
+    ];
+    let mut hash: u32 = 2_166_136_261;
+    for b in key.as_bytes() {
+        hash ^= u32::from(b.to_ascii_lowercase());
+        hash = hash.wrapping_mul(16_777_619);
+    }
+    PALETTE[(hash as usize) % PALETTE.len()]
+}
+
+fn slint_rgb(c: (u8, u8, u8)) -> slint::Color {
+    slint::Color::from_rgb_u8(c.0, c.1, c.2)
+}
+
+fn relative_luminance(c: (u8, u8, u8)) -> f32 {
+    let ch = |v: u8| -> f32 {
+        let s = f32::from(v) / 255.0;
+        if s <= 0.03928 {
+            s / 12.92
+        } else {
+            ((s + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * ch(c.0) + 0.7152 * ch(c.1) + 0.0722 * ch(c.2)
+}
+
+fn mix_rgb(a: (u8, u8, u8), b: (u8, u8, u8), t: f32) -> (u8, u8, u8) {
+    let k = t.clamp(0.0, 1.0);
+    let blend = |x: u8, y: u8| -> u8 {
+        (f32::from(x) * (1.0 - k) + f32::from(y) * k)
+            .round()
+            .clamp(0.0, 255.0) as u8
+    };
+    (blend(a.0, b.0), blend(a.1, b.1), blend(a.2, b.2))
+}
+
+/// Deriva variantes de alto contraste para texto/borde y relleno en modo claro y oscuro.
+fn compute_accent_variants(
+    base: (u8, u8, u8),
+) -> ((u8, u8, u8), (u8, u8, u8), (u8, u8, u8), (u8, u8, u8), (u8, u8, u8)) {
+    let lum = relative_luminance(base);
+    let ink_light = if lum > 0.32 {
+        mix_rgb(base, (0, 0, 0), ((lum - 0.18) * 1.15).clamp(0.25, 0.62))
+    } else if lum > 0.18 {
+        mix_rgb(base, (0, 0, 0), 0.16)
+    } else {
+        base
+    };
+    let ink_dark = if lum < 0.28 {
+        mix_rgb(base, (255, 255, 255), ((0.46 - lum) * 1.05).clamp(0.25, 0.60))
+    } else if lum < 0.42 {
+        mix_rgb(base, (255, 255, 255), 0.20)
+    } else {
+        base
+    };
+    let base_light = if relative_luminance(base) > 0.28 {
+        mix_rgb(base, (0, 0, 0), 0.24)
+    } else {
+        base
+    };
+    let base_dark = if relative_luminance(base) < 0.14 {
+        mix_rgb(base, (255, 255, 255), 0.22)
+    } else {
+        base
+    };
+    (base, ink_light, ink_dark, base_light, base_dark)
+}
+
+fn apply_system_accent_to_ui(ui: &MainWindow, rgb: (u8, u8, u8)) {
+    let (base, ink_light, ink_dark, base_light, base_dark) = compute_accent_variants(rgb);
+    ui.invoke_set_system_accent(
+        slint_rgb(base),
+        slint_rgb(ink_light),
+        slint_rgb(ink_dark),
+        slint_rgb(base_light),
+        slint_rgb(base_dark),
+    );
+}
+
+fn parse_full_ts_day_and_minutes(ts: &str) -> Option<((u32, u32, u32), i32)> {
+    let mut parts = ts.split_whitespace();
+    let date_part = parts.next()?;
+    let time_part = parts.next()?;
+    let mer_1 = parts.next().unwrap_or("");
+    let mer_2 = parts.next().unwrap_or("");
+    let mut d_it = date_part.split('/');
+    let day = d_it.next()?.parse::<u32>().ok()?;
+    let month = d_it.next()?.parse::<u32>().ok()?;
+    let year = d_it.next()?.parse::<u32>().ok()?;
+    let mut t_it = time_part.split(':');
+    let mut hour = t_it.next()?.parse::<i32>().ok()?;
+    let minute = t_it.next()?.parse::<i32>().ok()?;
+    let is_pm = mer_1.starts_with('p') || mer_1.starts_with('P') || mer_2.starts_with('p');
+    let is_am = mer_1.starts_with('a') || mer_1.starts_with('A') || mer_2.starts_with('a');
+    if is_pm && hour < 12 {
+        hour += 12;
+    } else if is_am && hour == 12 {
+        hour = 0;
+    }
+    Some(((year, month, day), hour * 60 + minute))
+}
+
+fn same_author_row(a: &ChatMessageItem, b: &ChatMessageItem) -> bool {
+    if a.is_own != b.is_own {
+        return false;
+    }
+    if !a.sender_id.is_empty() && !b.sender_id.is_empty() {
+        a.sender_id == b.sender_id
+    } else {
+        a.sender == b.sender
+    }
+}
+
+fn can_group_adjacent(prev: &ChatMessageItem, cur: &ChatMessageItem) -> bool {
+    if prev.is_system || cur.is_system || prev.is_deleted || cur.is_deleted {
+        return false;
+    }
+    if !cur.date_label.is_empty() || !same_author_row(prev, cur) {
+        return false;
+    }
+    match (
+        parse_full_ts_day_and_minutes(prev.full_timestamp.as_str()),
+        parse_full_ts_day_and_minutes(cur.full_timestamp.as_str()),
+    ) {
+        (Some((d1, m1)), Some((d2, m2))) => d1 == d2 && (0..=5).contains(&(m2 - m1)),
+        _ => false,
+    }
+}
+
+fn normalize_quote_needle(s: &str) -> String {
+    s.trim()
+        .trim_end_matches('…')
+        .trim_end_matches("...")
+        .trim()
+        .to_lowercase()
+}
+
+fn recompute_message_groups(model: &VecModel<ChatMessageItem>, is_channel: bool, own_nick: &str) {
+    let count = model.row_count();
+    if count == 0 {
+        return;
+    }
+    let mut rows: Vec<ChatMessageItem> = (0..count).filter_map(|i| model.row_data(i)).collect();
+    let len = rows.len();
+    let mut author_keys: HashMap<String, String> = HashMap::new();
+    for r in &rows {
+        if !r.is_system && !r.sender.is_empty() {
+            let key = if !r.sender_id.is_empty() {
+                r.sender_id.to_string()
+            } else {
+                r.sender.to_string()
+            };
+            author_keys.entry(r.sender.to_string()).or_insert(key);
+        }
+    }
+
+    let mut updates: Vec<(usize, ChatMessageItem)> = Vec::new();
+    for i in 0..len {
+        let same_as_prev = i > 0 && can_group_adjacent(&rows[i - 1], &rows[i]);
+        let same_as_next = i + 1 < len && can_group_adjacent(&rows[i], &rows[i + 1]);
+        let is_group_first = !same_as_prev;
+        let is_group_last = !same_as_next;
+
+        let akey = if !rows[i].sender_id.is_empty() {
+            rows[i].sender_id.as_str()
+        } else {
+            rows[i].sender.as_str()
+        };
+        let acolor = slint_rgb(author_color_rgb(akey));
+
+        let mut rcolor = slint_rgb(author_color_rgb(rows[i].reply_sender.as_str()));
+        let mut rtarget: i32 = 0;
+        if !rows[i].reply_sender.is_empty() {
+            if let Some(mapped) = author_keys.get(rows[i].reply_sender.as_str()) {
+                rcolor = slint_rgb(author_color_rgb(mapped));
+            }
+            let needle = normalize_quote_needle(rows[i].reply_text.as_str());
+            if !needle.is_empty() {
+                for j in (0..i).rev() {
+                    let cand = &rows[j];
+                    if cand.is_system || cand.is_deleted {
+                        continue;
+                    }
+                    if cand.sender != rows[i].reply_sender {
+                        continue;
+                    }
+                    let hay = cand.text.to_lowercase();
+                    if hay.starts_with(&needle) || hay.contains(&needle) {
+                        rtarget = if cand.db_id > 0 {
+                            cand.db_id
+                        } else {
+                            cand.msg_id
+                        };
+                        let ckey = if !cand.sender_id.is_empty() {
+                            cand.sender_id.as_str()
+                        } else {
+                            cand.sender.as_str()
+                        };
+                        rcolor = slint_rgb(author_color_rgb(ckey));
+                        break;
+                    }
+                }
+            }
+        }
+
+        let has_mention = !rows[i].is_system
+            && !rows[i].is_own
+            && !rows[i].is_deleted
+            && text_mentions_nick(rows[i].text.as_str(), own_nick);
+
+        let cur = &rows[i];
+        let changed = cur.is_group_first != is_group_first
+            || cur.is_group_last != is_group_last
+            || cur.is_channel_scope != is_channel
+            || cur.author_color != acolor
+            || cur.reply_author_color != rcolor
+            || cur.reply_target_id != rtarget
+            || cur.has_mention != has_mention;
+        if changed {
+            let mut next = cur.clone();
+            next.is_group_first = is_group_first;
+            next.is_group_last = is_group_last;
+            next.is_channel_scope = is_channel;
+            next.author_color = acolor;
+            next.reply_author_color = rcolor;
+            next.reply_target_id = rtarget;
+            next.has_mention = has_mention;
+            updates.push((i, next));
+        }
+    }
+    for (idx, item) in updates {
+        model.set_row_data(idx, item);
+    }
+}
+
+fn recompute_message_groups_for_ui(ui: &MainWindow) {
+    let is_channel = ui.get_private_target_id().is_empty();
+    let own_nick = ui.get_nickname().to_string();
+    if let Some(model) = ui
+        .get_messages()
+        .as_any()
+        .downcast_ref::<VecModel<ChatMessageItem>>()
+    {
+        recompute_message_groups(model, is_channel, &own_nick);
+    }
+}
+
+fn sync_emoji_recents_model(ui: &MainWindow, recents: &[String]) {
+    let items: Vec<EmojiItem> = recents
+        .iter()
+        .take(24)
+        .map(|em| {
+            let label = EMOJI_CATALOG
+                .iter()
+                .find(|spec| spec.emoji == em.as_str())
+                .and_then(|spec| spec.keywords.split_whitespace().next())
+                .unwrap_or(em.as_str());
+            EmojiItem {
+                emoji: em.clone().into(),
+                label: label.into(),
+            }
+        })
+        .collect();
+    ui.set_emoji_recents(ModelRc::new(VecModel::from(items)));
+}
+
+fn sync_emoji_results_model(ui: &MainWindow, query: &str) {
+    let items: Vec<EmojiItem> = filter_emojis(query, None)
+        .into_iter()
+        .take(84)
+        .map(|spec| EmojiItem {
+            emoji: spec.emoji.into(),
+            label: spec
+                .keywords
+                .split_whitespace()
+                .next()
+                .unwrap_or("")
+                .into(),
+        })
+        .collect();
+    ui.set_emoji_results(ModelRc::new(VecModel::from(items)));
 }
 
 const DEFAULT_MAIN_TOPIC: &str = "Conversación general de la red";
@@ -153,17 +533,29 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
     (y, m as u32, d as u32)
 }
 
-fn format_day_label(ts_ms: u64, now_ms: u64) -> String {
-    let msg_day = (ts_ms / 1000) / 86_400;
-    let now_day = (now_ms / 1000) / 86_400;
+fn format_day_label_with_offset(ts_ms: u64, now_ms: u64, offset_secs: i64) -> String {
+    let msg_day = ((ts_ms / 1000) as i64 + offset_secs).div_euclid(86_400);
+    let now_day = ((now_ms / 1000) as i64 + offset_secs).div_euclid(86_400);
     if msg_day == now_day {
         "Hoy".to_string()
-    } else if now_day == msg_day.saturating_add(1) {
+    } else if now_day == msg_day + 1 {
         "Ayer".to_string()
     } else {
-        let (y, m, d) = civil_from_days(msg_day as i64);
+        let (y, m, d) = civil_from_days(msg_day);
         format!("{d:02}/{m:02}/{y:04}")
     }
+}
+
+fn format_day_label(ts_ms: u64, now_ms: u64) -> String {
+    format_day_label_with_offset(ts_ms, now_ms, 0)
+}
+
+fn format_day_label_local(ts_ms: u64, now_ms: u64) -> String {
+    format_day_label_with_offset(
+        ts_ms,
+        now_ms,
+        LOCAL_UTC_OFFSET_SECS.load(Ordering::Relaxed),
+    )
 }
 
 struct PeerNoticeTracker {
@@ -241,6 +633,7 @@ fn post_channel_leave_notice(
             is_edited: false,
             is_deleted: false,
             is_pinned: false,
+            is_starred: false,
             delivery_status: DELIVERY_SENT,
         });
     }
@@ -435,8 +828,17 @@ fn empty_chat_message_item() -> ChatMessageItem {
         is_deleted: false,
         is_selected: false,
         is_pinned: false,
+        is_starred: false,
         is_search_match: false,
         is_search_active: false,
+        is_group_first: true,
+        is_group_last: true,
+        is_channel_scope: true,
+        author_color: slint_rgb(author_color_rgb("")),
+        reply_author_color: slint_rgb(author_color_rgb("")),
+        reply_target_id: 0,
+        has_mention: false,
+        full_timestamp: "".into(),
         delivery_status: i32::from(DELIVERY_SENT),
         has_code_block: false,
         code_lang: "".into(),
@@ -454,6 +856,8 @@ fn empty_chat_message_item() -> ChatMessageItem {
         react_3_emoji: "".into(),
         react_3_count: 0,
         react_3_mine: false,
+        react_more_count: 0,
+        react_summary_text: "".into(),
         has_poll: false,
         poll_id: "".into(),
         poll_question: "".into(),
@@ -512,6 +916,19 @@ fn apply_reactions_to_item(item: &mut ChatMessageItem, list: &[ReactionSummary])
         item.react_3_count = r.count as i32;
         item.react_3_mine = r.includes_self;
     }
+    item.react_more_count = list.len().saturating_sub(4) as i32;
+    item.react_summary_text = list
+        .iter()
+        .map(|r| {
+            if r.includes_self {
+                format!("{} {} (tú)", r.emoji, r.count)
+            } else {
+                format!("{} {}", r.emoji, r.count)
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("  ·  ")
+        .into();
 }
 
 fn apply_poll_to_item(item: &mut ChatMessageItem, poll: &PollRecord) {
@@ -779,6 +1196,13 @@ fn build_chat_item(
     item.is_system = is_system;
     item.is_own = is_own;
     item.is_edited = is_edited;
+    let akey = if !sender_id.is_empty() {
+        sender_id
+    } else {
+        sender
+    };
+    item.author_color = slint_rgb(author_color_rgb(akey));
+    item.reply_author_color = slint_rgb(author_color_rgb(item.reply_sender.as_str()));
 
     if !is_system && let Some(poll_id) = parse_poll_body(inner_body) {
         item.has_poll = true;
@@ -991,6 +1415,7 @@ fn dispatch_outbound_paths(
             is_edited: false,
             is_deleted: false,
             is_pinned: false,
+            is_starred: false,
             delivery_status: DELIVERY_SENT,
         }) {
             Ok(id) => id as i32,
@@ -1204,22 +1629,28 @@ fn apply_saved_appearance(ui: &MainWindow, cfg: &AppConfig, window_title: &str) 
         ThemeMode::Light => false,
         ThemeMode::System => os_dark,
     };
+    sync_clock_prefs(cfg);
     let layout_idx = match cfg.appearance.message_layout {
         MessageLayout::Compact => 0,
         MessageLayout::Bubbles => 1,
         MessageLayout::Cards => 2,
         MessageLayout::Irc => 3,
-        MessageLayout::WhatsApp => 4,
-        MessageLayout::Telegram => 5,
+        MessageLayout::Messenger => 4,
+    };
+    let accent_source_idx = match cfg.appearance.accent_source {
+        AccentSource::System => 0,
+        AccentSource::Preset => 1,
     };
     let theme_idx = match cfg.appearance.theme {
         ThemeMode::System => 0,
         ThemeMode::Light => 1,
         ThemeMode::Dark => 2,
     };
+    apply_system_accent_to_ui(ui, windows_accent_color_rgb());
     ui.invoke_set_os_dark_mode(os_dark);
     ui.invoke_apply_theme_mode(theme_idx);
     ui.invoke_apply_appearance(
+        accent_source_idx,
         i32::from(cfg.appearance.accent_index),
         layout_idx,
         cfg.appearance.show_avatars_in_chat,
@@ -1337,13 +1768,17 @@ fn to_settings_data(
         font_size: cfg.appearance.chat_font_size.to_string().into(),
         show_timestamps: cfg.appearance.show_timestamps,
         short_timestamps: cfg.appearance.short_timestamps,
+        time_format_index: i32::from(time_format_to_code(cfg.appearance.time_format)),
         layout_index: match cfg.appearance.message_layout {
             MessageLayout::Compact => 0,
             MessageLayout::Bubbles => 1,
             MessageLayout::Cards => 2,
             MessageLayout::Irc => 3,
-            MessageLayout::WhatsApp => 4,
-            MessageLayout::Telegram => 5,
+            MessageLayout::Messenger => 4,
+        },
+        accent_source_index: match cfg.appearance.accent_source {
+            AccentSource::System => 0,
+            AccentSource::Preset => 1,
         },
         accent_index: i32::from(cfg.appearance.accent_index),
         show_avatars_in_chat: cfg.appearance.show_avatars_in_chat,
@@ -1442,12 +1877,20 @@ fn ensure_row_selectable_id(item: &mut ChatMessageItem) {
 
 fn push_chat_item(ui: &MainWindow, mut item: ChatMessageItem) {
     ensure_row_selectable_id(&mut item);
+    if item.full_timestamp.is_empty() {
+        item.full_timestamp = format_full_datetime_local(now_unix_ms()).into();
+    }
     if let Some(model) = ui
         .get_messages()
         .as_any()
         .downcast_ref::<VecModel<ChatMessageItem>>()
     {
         model.push(item);
+        recompute_message_groups(
+            model,
+            ui.get_private_target_id().is_empty(),
+            ui.get_nickname().as_str(),
+        );
         scroll_chat_to_bottom(ui);
     }
 }
@@ -1457,6 +1900,7 @@ fn system_chat(ui: &MainWindow, sender: &str, text: String) {
     let mut item = empty_chat_message_item();
     item.sender = sender.into();
     item.timestamp = format_hms_from_ms(now_unix_ms()).into();
+    item.full_timestamp = format_full_datetime_local(now_unix_ms()).into();
     item.display_text = soft_wrap_long_tokens(&text).into();
     item.text = text.into();
     item.link_url = url.into();
@@ -1686,7 +2130,7 @@ fn load_scope_messages_with_target(
                     } else {
                         String::new()
                     };
-                    let day_lbl = format_day_label(m.timestamp_unix_ms, now_ms);
+                    let day_lbl = format_day_label_local(m.timestamp_unix_ms, now_ms);
                     let row_date_label = if day_lbl != prev_day_label {
                         prev_day_label = day_lbl.clone();
                         day_lbl
@@ -1725,6 +2169,11 @@ fn load_scope_messages_with_target(
                         item.link_url = "".into();
                     }
                     item.is_pinned = m.is_pinned && !m.is_deleted;
+                item.is_starred = m.is_starred && !m.is_deleted;
+                item.full_timestamp = format_full_datetime_local(m.timestamp_unix_ms).into();
+                    item.is_starred = m.is_starred && !m.is_deleted;
+                    item.full_timestamp =
+                        format_full_datetime_local(m.timestamp_unix_ms).into();
                     item.delivery_status = i32::from(m.delivery_status);
                     if target_db_id == Some(m.id) {
                         item.is_search_match = true;
@@ -1763,6 +2212,7 @@ fn load_scope_messages_with_target(
             }
         }
     }
+    recompute_message_groups_for_ui(ui);
     refresh_pinned_banner(ui, hist, scope_type, scope_name);
     refresh_offline_queue_count(ui, hist, scope_type, scope_name);
     if let Some(idx) = target_idx {
@@ -2087,15 +2537,20 @@ fn run() -> Result<()> {
         ThemeMode::Light => false,
         ThemeMode::System => init_os_dark,
     };
+    sync_clock_prefs(&config);
+    apply_system_accent_to_ui(&main_window, windows_accent_color_rgb());
     main_window.invoke_apply_appearance(
+        match config.appearance.accent_source {
+            AccentSource::System => 0,
+            AccentSource::Preset => 1,
+        },
         i32::from(config.appearance.accent_index),
         match config.appearance.message_layout {
             MessageLayout::Compact => 0,
             MessageLayout::Bubbles => 1,
             MessageLayout::Cards => 2,
             MessageLayout::Irc => 3,
-            MessageLayout::WhatsApp => 4,
-            MessageLayout::Telegram => 5,
+            MessageLayout::Messenger => 4,
         },
         config.appearance.show_avatars_in_chat,
         i32::from(config.appearance.message_density),
@@ -2176,7 +2631,7 @@ fn run() -> Result<()> {
                 } else {
                     String::new()
                 };
-                let day_lbl = format_day_label(m.timestamp_unix_ms, now_ms);
+                let day_lbl = format_day_label_local(m.timestamp_unix_ms, now_ms);
                 let row_date_label = if day_lbl != prev_day_label {
                     prev_day_label = day_lbl.clone();
                     day_lbl
@@ -2251,6 +2706,11 @@ fn run() -> Result<()> {
         }
     }
 
+    recompute_message_groups(
+        &messages_model,
+        true,
+        config.general.nickname.as_str(),
+    );
     main_window.set_channels(ModelRc::from(channels_model));
     main_window.set_chat_tabs(ModelRc::from(chat_tabs_model));
     main_window.set_peers(ModelRc::from(peers_model));
@@ -2258,6 +2718,8 @@ fn run() -> Result<()> {
     main_window.set_transfers(ModelRc::from(transfers_model));
     main_window.set_dropzone_items(ModelRc::from(dropzone_model));
     main_window.set_search_results(ModelRc::from(search_results_model));
+    sync_emoji_recents_model(&main_window, &config.appearance.recent_emojis);
+    sync_emoji_results_model(&main_window, "");
     refresh_pinned_banner(&main_window, &history, "channel", "#Main");
     {
         let ui_weak_scroll = main_window.as_weak();
@@ -2634,6 +3096,9 @@ fn run() -> Result<()> {
         rt.spawn(async move {
             let mut auto_away_active = false;
             let mut last_os_dark = is_windows_dark_mode();
+            let mut last_os_accent = windows_accent_color_rgb();
+            let mut last_os_24h = is_windows_24h_time();
+            let mut last_utc_offset = local_utc_offset_secs();
             let mut last_reduced_motion = is_windows_reduced_motion();
             let mut last_auto_dnd = false;
             let mut sub_ticks: u32 = 0;
@@ -2642,6 +3107,9 @@ fn run() -> Result<()> {
                 tick.tick().await;
                 sub_ticks = sub_ticks.wrapping_add(1);
                 let cur_os_dark = is_windows_dark_mode();
+                let cur_os_accent = windows_accent_color_rgb();
+                let cur_os_24h = is_windows_24h_time();
+                let cur_utc_offset = local_utc_offset_secs();
                 let cur_reduced_motion = is_windows_reduced_motion();
                 let (theme_mode, win_material, cur_auto_dnd) = cfg_away
                     .lock()
@@ -2685,6 +3153,21 @@ fn run() -> Result<()> {
                             }
                         });
                     }
+                }
+                if cur_os_accent != last_os_accent {
+                    last_os_accent = cur_os_accent;
+                    let ui_w = ui_weak_away.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = ui_w.upgrade() {
+                            apply_system_accent_to_ui(&ui, cur_os_accent);
+                        }
+                    });
+                }
+                if cur_os_24h != last_os_24h || cur_utc_offset != last_utc_offset {
+                    last_os_24h = cur_os_24h;
+                    last_utc_offset = cur_utc_offset;
+                    SYS_IS_24H_TIME.store(cur_os_24h, Ordering::Relaxed);
+                    LOCAL_UTC_OFFSET_SECS.store(cur_utc_offset, Ordering::Relaxed);
                 }
                 if cur_reduced_motion != last_reduced_motion {
                     last_reduced_motion = cur_reduced_motion;
@@ -2762,6 +3245,167 @@ fn run() -> Result<()> {
                         });
                     }
                 }
+            }
+        });
+    }
+
+    {
+        let ui_weak = main_window.as_weak();
+        let hist = history.clone();
+        let cfg_s = shared_config.clone();
+        let dir_s = peer_directory.clone();
+        let local_peer_s = identity.peer_id();
+        let ts_s = toast_seq.clone();
+        main_window.on_star_message_clicked(move |db_id, wire_id_str, starred| {
+            let Some(ui) = ui_weak.upgrade() else {
+                return;
+            };
+            let (stype, sname) = active_scope_tuple(&ui);
+            let wire_str = wire_id_str.trim().to_string();
+            let wire_id = wire_str.parse::<u64>().unwrap_or(0);
+            let (target_sender_full, target_sender_short, _) =
+                resolve_row_sender_peer_id(&ui, &dir_s, local_peer_s, db_id, &wire_str);
+            if db_id > 0 {
+                let _ = hist.set_message_starred(i64::from(db_id), starred);
+            } else if wire_id > 0 {
+                let _ = hist.set_message_starred_by_wire(
+                    stype,
+                    &sname,
+                    &target_sender_full,
+                    &target_sender_short,
+                    wire_id,
+                    starred,
+                );
+            }
+            if let Some(model) = ui
+                .get_messages()
+                .as_any()
+                .downcast_ref::<VecModel<ChatMessageItem>>()
+            {
+                for i in 0..model.row_count() {
+                    if let Some(mut row) = model.row_data(i) {
+                        let matches_db = db_id > 0 && row.db_id == db_id;
+                        let matches_wire = !wire_str.is_empty()
+                            && row.wire_id.as_str() == wire_str
+                            && row_matches_sender(&row, &target_sender_full, &target_sender_short);
+                        if matches_db || matches_wire {
+                            row.is_starred = starred;
+                            model.set_row_data(i, row);
+                            break;
+                        }
+                    }
+                }
+            }
+            play_ui_action_sound(&cfg_s);
+            show_ui_toast(
+                &ui,
+                &ts_s,
+                if starred {
+                    "Mensaje destacado."
+                } else {
+                    "Se quitó de destacados."
+                },
+            );
+        });
+    }
+
+    {
+        let ui_weak = main_window.as_weak();
+        let ts_qj = toast_seq.clone();
+        main_window.on_quote_jump_requested(move |target_id, sender| {
+            let Some(ui) = ui_weak.upgrade() else {
+                return;
+            };
+            let mut found_idx: Option<i32> = None;
+            if let Some(model) = ui
+                .get_messages()
+                .as_any()
+                .downcast_ref::<VecModel<ChatMessageItem>>()
+            {
+                for i in 0..model.row_count() {
+                    if let Some(row) = model.row_data(i) {
+                        let id_match = target_id > 0
+                            && (row.db_id == target_id || row.msg_id == target_id);
+                        if id_match && !row.is_deleted {
+                            found_idx = Some(i as i32);
+                            break;
+                        }
+                    }
+                }
+                if found_idx.is_none() && !sender.is_empty() {
+                    for i in (0..model.row_count()).rev() {
+                        if let Some(row) = model.row_data(i)
+                            && !row.is_system
+                            && !row.is_deleted
+                            && row.sender == sender
+                        {
+                            found_idx = Some(i as i32);
+                            break;
+                        }
+                    }
+                }
+            }
+            if let Some(idx) = found_idx {
+                let gen = JUMP_HIGHLIGHT_GEN.fetch_add(1, Ordering::SeqCst).wrapping_add(1);
+                ui.set_quote_highlight_index(idx);
+                jump_chat_to_search_target(&ui);
+                let ui_clear = ui.as_weak();
+                slint::Timer::single_shot(Duration::from_millis(2000), move || {
+                    if JUMP_HIGHLIGHT_GEN.load(Ordering::SeqCst) == gen
+                        && let Some(u) = ui_clear.upgrade()
+                    {
+                        u.set_quote_highlight_index(-1);
+                    }
+                });
+            } else {
+                show_ui_toast(
+                    &ui,
+                    &ts_qj,
+                    "El mensaje original no está visible en el historial actual.",
+                );
+            }
+        });
+    }
+
+    {
+        let cfg_em = shared_config.clone();
+        let cfg_path_em = paths.config_path.clone();
+        let ui_weak = main_window.as_weak();
+        main_window.on_emoji_used(move |emoji| {
+            let em = emoji.trim().to_string();
+            if em.is_empty() {
+                return;
+            }
+            let recents = if let Ok(mut cfg) = cfg_em.lock() {
+                cfg.appearance.recent_emojis.retain(|x| x != &em);
+                cfg.appearance.recent_emojis.insert(0, em);
+                cfg.appearance.recent_emojis.truncate(24);
+                let _ = cfg.save(&cfg_path_em);
+                cfg.appearance.recent_emojis.clone()
+            } else {
+                Vec::new()
+            };
+            if let Some(ui) = ui_weak.upgrade() {
+                sync_emoji_recents_model(&ui, &recents);
+            }
+        });
+    }
+
+    {
+        let ui_weak = main_window.as_weak();
+        main_window.on_emoji_search_changed(move |query| {
+            if let Some(ui) = ui_weak.upgrade() {
+                sync_emoji_results_model(&ui, query.as_str());
+            }
+        });
+    }
+
+    {
+        let ui_weak = main_window.as_weak();
+        let ts_nt = toast_seq.clone();
+        main_window.on_notify_toast_requested(move |msg| {
+            if let Some(ui) = ui_weak.upgrade() {
+                show_ui_toast(&ui, &ts_nt, msg.as_str());
             }
         });
     }
@@ -3028,7 +3672,11 @@ fn run() -> Result<()> {
         let log_path = debug_log_path.clone();
         main_window.on_open_debug_log_clicked(move || {
             if let Err(err) = open_local_file(&log_path) {
-                error!(path = %log_path.display(), error = %err, "No se pudo abrir laneco-debug.log");
+                error!(
+                    path = %log_path.display(),
+                    error = %err,
+                    "No se pudo abrir laneco-debug.log"
+                );
                 if let Some(ui) = ui_weak.upgrade() {
                     system_chat(
                         &ui,
@@ -3063,7 +3711,11 @@ fn run() -> Result<()> {
                     }
                 }
                 Err(err) => {
-                    error!(dest = %dest.display(), error = %err, "Error exportando log de depuración");
+                    error!(
+                        dest = %dest.display(),
+                        error = %err,
+                        "Error exportando log de depuración"
+                    );
                     if let Some(ui) = ui_weak.upgrade() {
                         system_chat(&ui, "Depuración", format!("Error exportando log: {err}"));
                     }
@@ -3079,6 +3731,7 @@ fn run() -> Result<()> {
         let last_t = last_typing_sent.clone();
         let ui_weak = main_window.as_weak();
         let dir_t = peer_directory.clone();
+        let local_short_t = identity.peer_id().short_hex();
         main_window.on_typing_edited(move |val| {
             let Some(ui) = ui_weak.upgrade() else {
                 return;
@@ -3104,6 +3757,64 @@ fn run() -> Result<()> {
                 }
                 ui.set_slash_suggestions(ModelRc::new(VecModel::from(items)));
                 ui.set_show_slash_suggestions(true);
+            }
+            if let Some(mq) = extract_active_mention_query(&val) {
+                let q_low = mq.to_lowercase();
+                let own_nick_low = ui.get_nickname().to_lowercase();
+                let peers_rc = ui.get_peers();
+                let mut suggestions: Vec<MentionSuggestionItem> = Vec::new();
+                let mut seen: Vec<String> = Vec::new();
+                for i in 0..peers_rc.row_count() {
+                    if let Some(peer) = peers_rc.row_data(i) {
+                        let pid = peer.peer_id.as_str();
+                        let nick = peer.nickname.as_str().trim();
+                        if nick.is_empty()
+                            || pid == local_short_t
+                            || nick.to_lowercase() == own_nick_low
+                        {
+                            continue;
+                        }
+                        if !q_low.is_empty() && !nick.to_lowercase().contains(&q_low) {
+                            continue;
+                        }
+                        if seen.iter().any(|s| s == nick) {
+                            continue;
+                        }
+                        seen.push(nick.to_string());
+                        suggestions.push(MentionSuggestionItem {
+                            nickname: nick.into(),
+                            peer_id: pid.into(),
+                            status: peer.status.clone(),
+                        });
+                    }
+                }
+                suggestions.sort_by(|a, b| {
+                    a.nickname
+                        .to_lowercase()
+                        .cmp(&b.nickname.to_lowercase())
+                });
+                suggestions.truncate(8);
+                if suggestions.is_empty() {
+                    ui.set_show_mention_suggestions(false);
+                    ui.set_mention_suggestions(ModelRc::new(
+                        VecModel::<MentionSuggestionItem>::default(),
+                    ));
+                    ui.set_selected_mention_index(0);
+                } else {
+                    let count = suggestions.len();
+                    let prev_idx = ui.get_selected_mention_index();
+                    if prev_idx < 0 || (prev_idx as usize) >= count {
+                        ui.set_selected_mention_index(0);
+                    }
+                    ui.set_mention_suggestions(ModelRc::new(VecModel::from(suggestions)));
+                    ui.set_show_mention_suggestions(true);
+                }
+            } else {
+                ui.set_show_mention_suggestions(false);
+                ui.set_mention_suggestions(ModelRc::new(
+                    VecModel::<MentionSuggestionItem>::default(),
+                ));
+                ui.set_selected_mention_index(0);
             }
             if val.starts_with('/') {
                 return;
@@ -3159,6 +3870,19 @@ fn run() -> Result<()> {
                 ui.set_draft_text(completed.into());
                 ui.set_show_slash_suggestions(false);
                 ui.set_selected_slash_index(0);
+            }
+        });
+    }
+
+    {
+        let ui_weak = main_window.as_weak();
+        main_window.on_mention_suggestion_selected(move |nick| {
+            if let Some(ui) = ui_weak.upgrade() {
+                let draft = ui.get_draft_text().to_string();
+                let completed = complete_mention_in_draft(&draft, nick.as_str());
+                ui.set_draft_text(completed.into());
+                ui.set_show_mention_suggestions(false);
+                ui.set_selected_mention_index(0);
             }
         });
     }
@@ -3628,6 +4352,7 @@ fn run() -> Result<()> {
                         is_edited: false,
                         is_deleted: false,
                         is_pinned: false,
+                        is_starred: false,
                         delivery_status: DELIVERY_SENT,
                     })
                     .unwrap_or(0) as i32;
@@ -3733,6 +4458,7 @@ fn run() -> Result<()> {
                     is_edited: false,
                     is_deleted: false,
                     is_pinned: false,
+                    is_starred: false,
                     delivery_status: DELIVERY_SENT,
                 })
                 .unwrap_or(0) as i32;
@@ -4226,6 +4952,11 @@ fn run() -> Result<()> {
                     && row_idx < model.row_count()
                 {
                     model.remove(row_idx);
+                    recompute_message_groups(
+                        model,
+                        ctx.ui.get_private_target_id().is_empty(),
+                        ctx.ui.get_nickname().as_str(),
+                    );
                 }
             }
 
@@ -4913,6 +5644,10 @@ fn run() -> Result<()> {
         let ts_save = toast_seq.clone();
         let dnd_auto_save = dnd_auto_active.clone();
         let title_save = window_title.clone();
+        let hist_save = history.clone();
+        let local_short_save = identity.peer_id().short_hex();
+        let prof_dir_save = paths.profile_dir.clone();
+        let playing_save = playing_audio_path.clone();
 
         main_window.on_save_settings(move |s| {
             if let Ok(mut cfg) = cfg_save.lock() {
@@ -5035,13 +5770,19 @@ fn run() -> Result<()> {
                 }
                 cfg.appearance.show_timestamps = s.show_timestamps;
                 cfg.appearance.short_timestamps = s.short_timestamps;
+                cfg.appearance.time_format =
+                    time_format_from_code(s.time_format_index.clamp(0, 2) as u8);
                 cfg.appearance.message_layout = match s.layout_index {
                     0 => MessageLayout::Compact,
                     2 => MessageLayout::Cards,
                     3 => MessageLayout::Irc,
-                    4 => MessageLayout::WhatsApp,
-                    5 => MessageLayout::Telegram,
+                    4 => MessageLayout::Messenger,
                     _ => MessageLayout::Bubbles,
+                };
+                cfg.appearance.accent_source = if s.accent_source_index == 0 {
+                    AccentSource::System
+                } else {
+                    AccentSource::Preset
                 };
                 cfg.appearance.accent_index = s.accent_index.clamp(0, 4) as u8;
                 cfg.appearance.show_avatars_in_chat = s.show_avatars_in_chat;
@@ -5124,6 +5865,17 @@ fn run() -> Result<()> {
                     ui.set_nickname(new_nick.clone().into());
                     ui.set_chat_font_px(font_px);
                     apply_saved_appearance(&ui, &cfg, &title_save);
+                    let (stype, sname) = active_scope_tuple(&ui);
+                    let cur_play = playing_save.lock().map(|g| g.clone()).unwrap_or_default();
+                    load_scope_messages(
+                        &ui,
+                        &hist_save,
+                        &local_short_save,
+                        Some(&prof_dir_save),
+                        stype,
+                        &sname,
+                        &cur_play,
+                    );
                     show_ui_toast(&ui, &ts_save, "Configuración guardada.");
                     status_msg = ui.get_status_message().to_string();
                 }
@@ -5520,6 +6272,7 @@ fn run() -> Result<()> {
                                 is_edited: false,
                                 is_deleted: false,
                                 is_pinned: false,
+                                is_starred: false,
                                 delivery_status: DELIVERY_SENT,
                             }) {
                                 Ok(id) => id as i32,
@@ -5580,6 +6333,7 @@ fn run() -> Result<()> {
                                 is_edited: false,
                                 is_deleted: false,
                                 is_pinned: false,
+                                is_starred: false,
                                 delivery_status: DELIVERY_QUEUED,
                             }) {
                                 Ok(id) => id as i32,
@@ -5640,6 +6394,7 @@ fn run() -> Result<()> {
                         is_edited: false,
                         is_deleted: false,
                         is_pinned: false,
+                        is_starred: false,
                         delivery_status: DELIVERY_SENT,
                     }) {
                         Ok(id) => id as i32,
@@ -5740,6 +6495,7 @@ fn run() -> Result<()> {
                                     is_edited: false,
                                     is_deleted: false,
                                     is_pinned: false,
+                                    is_starred: false,
                                     delivery_status: DELIVERY_SENT,
                                 })
                                 .unwrap_or(0) as i32;
@@ -5793,7 +6549,11 @@ fn run() -> Result<()> {
                                     .await;
                             });
                         } else {
-                            system_chat(&ui, "Error", format!("Contacto '{target}' no encontrado."));
+                            system_chat(
+                                &ui,
+                                "Error",
+                                format!("Contacto '{target}' no encontrado."),
+                            );
                         }
                     }
                     IrcCommand::Connect { addr } => {
@@ -5998,6 +6758,7 @@ fn run() -> Result<()> {
                                 is_edited: false,
                                 is_deleted: false,
                                 is_pinned: false,
+                                is_starred: false,
                                 delivery_status: DELIVERY_SENT,
                             })
                             .unwrap_or(0) as i32;
@@ -6136,7 +6897,8 @@ fn run() -> Result<()> {
                                 system_chat(
                                     &ui,
                                     "Llamada",
-                                    "Abre un chat privado o selecciona un usuario antes de usar /call."
+                                    "Abre un chat privado o selecciona un usuario antes de \
+                                     usar /call."
                                         .to_string(),
                                 );
                             } else {
@@ -7024,6 +7786,7 @@ fn run() -> Result<()> {
                     is_edited: false,
                     is_deleted: false,
                     is_pinned: false,
+                    is_starred: false,
                     delivery_status: DELIVERY_SENT,
                 })
                 .unwrap_or(0) as i32;
@@ -7317,6 +8080,7 @@ fn run() -> Result<()> {
                     is_edited: false,
                     is_deleted: false,
                     is_pinned: false,
+                    is_starred: false,
                     delivery_status: DELIVERY_SENT,
                 });
                 if (sc_type == "private" && ui.get_private_target_id().as_str() == sc_name)
@@ -7400,6 +8164,7 @@ fn run() -> Result<()> {
                     is_edited: false,
                     is_deleted: false,
                     is_pinned: false,
+                    is_starred: false,
                     delivery_status: DELIVERY_SENT,
                 });
                 if (sc_type == "private" && ui.get_private_target_id().as_str() == sc_name)
@@ -7821,6 +8586,7 @@ fn run() -> Result<()> {
                     is_edited: false,
                     is_deleted: false,
                     is_pinned: false,
+                    is_starred: false,
                     delivery_status: DELIVERY_SENT,
                 }) {
                     Ok(id) => id as i32,
@@ -7856,6 +8622,7 @@ fn run() -> Result<()> {
                     is_edited: false,
                     is_deleted: false,
                     is_pinned: false,
+                    is_starred: false,
                     delivery_status: DELIVERY_SENT,
                 }) {
                     Ok(id) => id as i32,
@@ -7908,6 +8675,7 @@ fn run() -> Result<()> {
                     is_edited: false,
                     is_deleted: false,
                     is_pinned: false,
+                    is_starred: false,
                     delivery_status: DELIVERY_SENT,
                 }) {
                     Ok(id) => id as i32,
@@ -7959,6 +8727,7 @@ fn run() -> Result<()> {
                         is_edited: false,
                         is_deleted: false,
                         is_pinned: false,
+                        is_starred: false,
                         delivery_status: DELIVERY_SENT,
                     })
                     .unwrap_or(0) as i32
@@ -8121,7 +8890,11 @@ fn run() -> Result<()> {
                     let short = peer_id.short_hex();
                     let av_dir = prof_dir_events.join("peer_avatars");
                     if let Err(err) = std::fs::create_dir_all(&av_dir) {
-                        warn!(path = %av_dir.display(), error = %err, "No se pudo crear directorio peer_avatars");
+                        warn!(
+                            path = %av_dir.display(),
+                            error = %err,
+                            "No se pudo crear directorio peer_avatars"
+                        );
                     }
                     for old_ext in ["png", "jpg", "jpeg", "gif", "bmp", "webp"] {
                         let old_p = av_dir.join(format!("{short}.{old_ext}"));
@@ -8135,7 +8908,11 @@ fn run() -> Result<()> {
                         match std::fs::write(&p, image_bytes) {
                             Ok(()) => Some(p),
                             Err(err) => {
-                                warn!(path = %p.display(), error = %err, "Error guardando avatar de par");
+                                warn!(
+                                    path = %p.display(),
+                                    error = %err,
+                                    "Error guardando avatar de par"
+                                );
                                 None
                             }
                         }
@@ -8238,17 +9015,27 @@ fn run() -> Result<()> {
                             text,
                             ..
                         } => {
-                            if !cfg.notifications.is_channel_muted(channel) {
+                            let is_mention = text_mentions_nick(text, &cfg.general.nickname);
+                            if !cfg.notifications.is_channel_muted(channel) || is_mention {
                                 play_sound_for_event(&cfg.notifications, SoundEvent::PublicMessage);
-                                if cfg.notifications.enable_toast && !vis_events.load(Ordering::SeqCst)
+                                if cfg.notifications.enable_toast
+                                    && !vis_events.load(Ordering::SeqCst)
                                 {
-                                    let title = if cfg.notifications.toast_show_channel {
+                                    let title = if is_mention {
+                                        if cfg.notifications.toast_show_channel {
+                                            format!("Mención · {from_nick} en {channel}")
+                                        } else {
+                                            format!("Mención · {from_nick}")
+                                        }
+                                    } else if cfg.notifications.toast_show_channel {
                                         format!("{from_nick} en {channel}")
                                     } else {
                                         from_nick.clone()
                                     };
                                     let body = if cfg.notifications.toast_show_preview {
                                         text.as_str()
+                                    } else if is_mention {
+                                        "Te mencionaron en un mensaje"
                                     } else {
                                         "Nuevo mensaje recibido"
                                     };
@@ -9472,7 +10259,8 @@ fn run() -> Result<()> {
                                     ui.set_voice_call_ptt_held(false);
 
                                     if prev_st == 2 && !t_short.is_empty() {
-                                        let miss_txt = format!("Llamada de voz perdida de {t_nick}");
+                                        let miss_txt =
+                                            format!("Llamada de voz perdida de {t_nick}");
                                         let (sc_type, sc_name) = match c_scope {
                                             Some(ChatScope::Channel(ref ch)) => {
                                                 ("channel", ch.as_str())
@@ -9493,6 +10281,7 @@ fn run() -> Result<()> {
                                             is_edited: false,
                                             is_deleted: false,
                                             is_pinned: false,
+                                            is_starred: false,
                                             delivery_status: DELIVERY_SENT,
                                         });
                                         if (sc_type == "private"
@@ -9524,6 +10313,7 @@ fn run() -> Result<()> {
                                             is_edited: false,
                                             is_deleted: false,
                                             is_pinned: false,
+                                            is_starred: false,
                                             delivery_status: DELIVERY_SENT,
                                         });
                                         if (sc_type == "private"
@@ -9599,7 +10389,13 @@ fn main() {
 
 #[cfg(test)]
 mod ui_regression_tests {
-    use super::{PEER_NOTICE_COOLDOWN_SECS, PeerNoticeTracker, format_day_label};
+    use super::{
+        PEER_NOTICE_COOLDOWN_SECS, PeerNoticeTracker, author_color_rgb, compute_accent_variants,
+        format_day_label, format_full_datetime_from_ms, format_local_time_from_ms,
+        parse_full_ts_day_and_minutes, recompute_message_groups,
+    };
+    use crate::core::config::TimeFormat;
+    use slint::Model;
     use std::time::{Duration, Instant};
 
     fn extract_quoted_literals(src: &str) -> Vec<String> {
@@ -9770,6 +10566,10 @@ mod ui_regression_tests {
         assert!(!app_slint.contains("sidebar-overlay-width-index"));
         assert!(!app_slint.contains("set-sidebar-overlay-width"));
         assert!(app_slint.contains("Material Icons de Google"));
+        assert!(
+            app_slint.contains("LANECO_BUILD_LABEL")
+                || include_str!("../build.rs").contains("LANECO_BUILD_LABEL")
+        );
     }
 
     #[test]
@@ -9777,5 +10577,121 @@ mod ui_regression_tests {
         let chat_view = include_str!("../ui/ChatView.slint");
         assert!(chat_view.contains("if root.chat-tabs.length <= 1: Text {"));
         assert!(chat_view.contains("if root.chat-tabs.length > 1: Rectangle {"));
+    }
+
+    #[test]
+    fn chat_redesign_controls_and_overflow_cleanup_are_present() {
+        let app_slint = include_str!("../ui/app.slint");
+        let chat_view = include_str!("../ui/ChatView.slint");
+        let bubble = include_str!("../ui/MessageBubble.slint");
+        let theme = include_str!("../ui/theme.slint");
+        assert!(!app_slint.contains("ov-gsearch"));
+        assert!(!app_slint.contains("Buscar en todo (Ctrl+K)"));
+        assert!(app_slint.contains("Mensajería (WA/TG)"));
+        assert!(app_slint.contains("Formato de hora"));
+        assert!(app_slint.contains("Seguir sistema"));
+        assert!(app_slint.contains("Sistema (Windows)"));
+        assert!(app_slint.contains("public function set-system-accent"));
+        assert!(app_slint.contains("Info. del mensaje"));
+        assert!(app_slint.contains("show-msg-info"));
+        assert!(app_slint.contains("Quitar destacado"));
+        assert!(app_slint.contains("open-full-react-picker"));
+        assert!(app_slint.contains("reply-to-color"));
+        assert!(app_slint.contains("Theme.accent-ink"));
+        assert!(!bubble.contains("layout-style == 5"));
+        assert!(!bubble.contains("is-wa"));
+        assert!(!bubble.contains("is-tg"));
+        assert!(!chat_view.contains("layout-style == 5"));
+        assert!(!theme.contains("wa-accent"));
+        assert!(!theme.contains("tg-accent"));
+        assert!(bubble.contains("is-messenger"));
+        assert!(bubble.contains("react-more-count"));
+        assert!(bubble.contains("quote-jump-requested"));
+        assert!(bubble.contains("has-mention"));
+        assert!(chat_view.contains("Portapapeles"));
+        assert!(chat_view.contains("emoji-results"));
+        assert!(chat_view.contains("emoji-recents"));
+        assert!(chat_view.contains("emoji-reaction-mode"));
+        assert!(chat_view.contains("mention-suggestions"));
+        assert!(chat_view.contains("Mencionar a alguien"));
+    }
+
+    #[test]
+    fn local_time_formats_24h_12h_and_full_datetime() {
+        // 2024-01-02 15:04:05 UTC
+        let ms = 1_704_207_845_000_u64;
+        assert_eq!(
+            format_local_time_from_ms(ms, true, TimeFormat::H24, 0, true),
+            "15:04"
+        );
+        assert_eq!(
+            format_local_time_from_ms(ms, false, TimeFormat::H24, 0, true),
+            "15:04:05"
+        );
+        assert_eq!(
+            format_local_time_from_ms(ms, true, TimeFormat::H12, 0, true),
+            "3:04 p. m."
+        );
+        assert_eq!(
+            format_local_time_from_ms(ms, true, TimeFormat::System, -3_600 * 5, false),
+            "10:04 a. m."
+        );
+        let full = format_full_datetime_from_ms(ms, TimeFormat::H24, 0, true);
+        assert_eq!(full, "02/01/2024 15:04");
+        assert_eq!(parse_full_ts_day_and_minutes(&full), Some(((2024, 1, 2), 904)));
+        let full_12 = format_full_datetime_from_ms(ms, TimeFormat::H12, 0, false);
+        assert_eq!(full_12, "02/01/2024 3:04 p. m.");
+        assert_eq!(
+            parse_full_ts_day_and_minutes(&full_12),
+            Some(((2024, 1, 2), 904))
+        );
+    }
+
+    #[test]
+    fn author_color_and_accent_variants_are_deterministic_and_balanced() {
+        assert_eq!(author_color_rgb("peer-a"), author_color_rgb("PEER-A"));
+        let (_, light_ink, dark_ink, _, _) = compute_accent_variants((255, 250, 120));
+        assert!(light_ink.0 < 255 || light_ink.1 < 250);
+        assert_eq!(dark_ink, (255, 250, 120));
+        let (_, _, dark_from_navy, _, _) = compute_accent_variants((10, 20, 80));
+        assert!(dark_from_navy.0 > 10 && dark_from_navy.2 > 80);
+    }
+
+    #[test]
+    fn recompute_message_groups_merges_streaks_and_links_quotes() {
+        let mut m1 = super::empty_chat_message_item();
+        m1.db_id = 10;
+        m1.sender_id = "peer1".into();
+        m1.sender = "Ana".into();
+        m1.text = "Hola equipo".into();
+        m1.full_timestamp = "02/01/2024 10:00".into();
+
+        let mut m2 = super::empty_chat_message_item();
+        m2.db_id = 11;
+        m2.sender_id = "peer1".into();
+        m2.sender = "Ana".into();
+        m2.text = "Segundo mensaje".into();
+        m2.full_timestamp = "02/01/2024 10:03".into();
+
+        let mut m3 = super::empty_chat_message_item();
+        m3.db_id = 12;
+        m3.sender_id = "peer2".into();
+        m3.sender = "Luis".into();
+        m3.text = "Hola @Yo".into();
+        m3.reply_sender = "Ana".into();
+        m3.reply_text = "Hola equipo".into();
+        m3.full_timestamp = "02/01/2024 10:04".into();
+
+        let model = slint::VecModel::from(vec![m1, m2, m3]);
+        recompute_message_groups(&model, true, "Yo");
+        let r0 = model.row_data(0).unwrap();
+        let r1 = model.row_data(1).unwrap();
+        let r2 = model.row_data(2).unwrap();
+        assert!(r0.is_group_first && !r0.is_group_last);
+        assert!(!r1.is_group_first && r1.is_group_last);
+        assert!(r2.is_group_first && r2.is_group_last);
+        assert_eq!(r2.reply_target_id, 10);
+        assert_eq!(r2.reply_author_color, r0.author_color);
+        assert!(r2.has_mention);
     }
 }

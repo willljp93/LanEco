@@ -40,10 +40,19 @@ export struct ChatMessageItem {
     is-own: bool,
     is-edited: bool,
     is-pinned: bool,
+    is-starred: bool,
     is-deleted: bool,
     is-selected: bool,
     is-search-match: bool,
     is-search-active: bool,
+    is-group-first: bool,
+    is-group-last: bool,
+    is-channel-scope: bool,
+    author-color: color,
+    reply-author-color: color,
+    reply-target-id: int,
+    has-mention: bool,
+    full-timestamp: string,
     delivery-status: int, // 0=QueuedOffline, 1=Sent, 2=DeliveredAck
     has-code-block: bool,
     code-lang: string,
@@ -61,6 +70,8 @@ export struct ChatMessageItem {
     react-3-emoji: string,
     react-3-count: int,
     react-3-mine: bool,
+    react-more-count: int,
+    react-summary-text: string,
     has-poll: bool,
     poll-id: string,
     poll-question: string,
@@ -180,7 +191,9 @@ export struct SettingsData {
     font-size: string,
     show-timestamps: bool,
     short-timestamps: bool,
+    time-format-index: int,
     layout-index: int,
+    accent-source-index: int,
     accent-index: int,
     show-avatars-in-chat: bool,
     message-density: int,
@@ -207,6 +220,17 @@ export struct SlashCommandItem {
     name: string,
     usage: string,
     desc: string,
+}
+
+export struct EmojiItem {
+    emoji: string,
+    label: string,
+}
+
+export struct MentionSuggestionItem {
+    nickname: string,
+    peer-id: string,
+    status: string,
 }
 
 export global TooltipBar {
@@ -236,6 +260,12 @@ export global TooltipBar {
 }
 
 export global Theme {
+    in-out property <bool> use-system-accent: true;
+    in-out property <color> system-accent: #0078D4;
+    in-out property <color> system-accent-ink-light: #0067C0;
+    in-out property <color> system-accent-ink-dark: #60CDFF;
+    in-out property <color> system-accent-base-light: #0067C0;
+    in-out property <color> system-accent-base-dark: #0078D4;
     in-out property <int> accent-index: 0; // 0=Azul, 1=Esmeralda, 2=Violeta, 3=Ámbar, 4=Coral
     in-out property <bool> system-is-dark: false;
     in-out property <int> window-material: 1; // 0=Sólido, 1=Mica, 2=Acrylic, 3=Mica Alt
@@ -251,8 +281,9 @@ export global Theme {
         Palette.color-scheme == ColorScheme.dark ||
         (Palette.color-scheme == ColorScheme.unknown && root.system-is-dark);
 
-    // Acentos Fluent 2 + Expressive calibrados para contraste óptimo en Claro y Oscuro
+    // Acento dinámico (Sistema de Windows o preestablecido Fluent 2) calibrado para Claro y Oscuro
     out property <color> custom-accent:
+        root.use-system-accent ? root.system-accent :
         root.accent-index == 1 ? #10B981 :
         root.accent-index == 2 ? #8B5CF6 :
         root.accent-index == 3 ? #F59E0B :
@@ -260,6 +291,7 @@ export global Theme {
         #0078D4;
 
     out property <color> accent-ink:
+        root.use-system-accent ? (root.is-dark ? root.system-accent-ink-dark : root.system-accent-ink-light) :
         root.accent-index == 1 ? (root.is-dark ? #34D399 : #059669) :
         root.accent-index == 2 ? (root.is-dark ? #A78BFA : #7C3AED) :
         root.accent-index == 3 ? (root.is-dark ? #FBBF24 : #D97706) :
@@ -267,6 +299,7 @@ export global Theme {
         (root.is-dark ? #60CDFF : #0067C0);
 
     out property <color> accent:
+        root.use-system-accent ? (root.is-dark ? root.system-accent-base-dark : root.system-accent-base-light) :
         root.accent-index == 1 ? (root.is-dark ? #10B981 : #059669) :
         root.accent-index == 2 ? (root.is-dark ? #8B5CF6 : #7C3AED) :
         root.accent-index == 3 ? (root.is-dark ? #D97706 : #B45309) :
@@ -375,31 +408,15 @@ export global Theme {
     out property <color> private-accent: root.is-dark ? #C084FC : #9333EA;
     out property <color> private-tint: #A855F7.transparentize(root.is-dark ? 0.84 : 0.88);
 
-    // Paletas WhatsApp y Telegram sincronizadas con Claro / Oscuro
-    out property <color> wa-chat-bg: root.is-dark ? #0B141A : #EFEAE2;
-    out property <color> wa-own-bg: root.is-dark ? #005C4B : #D9FDD3;
-    out property <color> wa-own-border: root.is-dark ? #027A66 : #B8E7B0;
-    out property <color> wa-peer-bg: root.is-dark ? #202C33 : #FFFFFF;
-    out property <color> wa-peer-border: root.is-dark ? #2A3942 : #E2E8F0;
-    out property <color> wa-quote-bg: root.is-dark ? #000000.transparentize(0.74) : #000000.transparentize(0.94);
-    out property <color> wa-text: root.is-dark ? #E9EDEF : #111B21;
-    out property <color> wa-muted: root.is-dark ? #8696A0 : #667781;
-    out property <color> wa-accent: #00A884;
-    out property <color> wa-peer-sender: root.is-dark ? #34B7F1 : #0284C7;
-    out property <color> wa-reply-own: #06CF9C;
-    out property <color> wa-reply-peer: #E91E63;
-    out property <color> wa-check: root.is-dark ? #53BDEB : #0284C7;
-
-    out property <color> tg-chat-bg: root.is-dark ? #0E1621 : #E7EBF0;
-    out property <color> tg-own-bg: root.is-dark ? #2B5278 : #EFFDDE;
-    out property <color> tg-own-border: root.is-dark ? #3A6A98 : #CBE9B4;
-    out property <color> tg-peer-bg: root.is-dark ? #182533 : #FFFFFF;
-    out property <color> tg-peer-border: root.is-dark ? #223244 : #DCE3EA;
-    out property <color> tg-quote-bg: root.is-dark ? #FFFFFF.transparentize(0.91) : #000000.transparentize(0.94);
-    out property <color> tg-text: root.is-dark ? #F5F5F5 : #111827;
-    out property <color> tg-muted: root.is-dark ? #7F91A4 : #708499;
-    out property <color> tg-accent: #3390EC;
-    out property <color> tg-peer-sender: root.is-dark ? #64B5F6 : #2563EB;
+    // Paleta unificada Mensajería (WA/TG) sincronizada con Claro / Oscuro
+    out property <color> msg-messenger-chat-bg: root.is-dark ? #0B141A : #EFEAE2;
+    out property <color> msg-messenger-own-bg: root.is-dark ? #005C4B : #D9FDD3;
+    out property <color> msg-messenger-own-border: root.is-dark ? #027A66 : #B8E7B0;
+    out property <color> msg-messenger-peer-bg: root.is-dark ? #202C33 : #FFFFFF;
+    out property <color> msg-messenger-peer-border: root.is-dark ? #2A3942 : #E2E8F0;
+    out property <color> msg-messenger-quote-bg: root.is-dark ? #000000.transparentize(0.74) : #000000.transparentize(0.94);
+    out property <color> msg-messenger-text: root.is-dark ? #E9EDEF : #111B21;
+    out property <color> msg-messenger-muted: root.is-dark ? #8696A0 : #667781;
 
     // Bloques de código y tipografía monoespaciada
     out property <color> code-bg: root.is-dark ? #111318 : #F6F8FA;
@@ -512,6 +529,8 @@ export component FluentIcon inherits Path {
         root.icon-name == "download" ? "M5 20h14v-2H5v2zM19 9h-4V3H9v6H5l7 7 7-7z" :
         root.icon-name == "select-check" ? "M19 3H5c-1.11 0-2 .9-2 2v14c0 1.1.89 2 2 2h14c1.11 0 2-.9 2-2V5c0-1.1-.89-2-2-2zm-9 14l-5-5 1.41-1.41L10 14.17l7.59-7.59L19 8l-9 9z" :
         root.icon-name == "ban" ? "M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.42 0-8-3.58-8-8 0-1.85.63-3.55 1.69-4.9L16.9 18.31C15.55 19.37 13.85 20 12 20zm6.31-3.1L7.1 5.69C8.45 4.63 10.15 4 12 4c4.42 0 8 3.58 8 8 0 1.85-.63 3.55-1.69 4.9z" :
+        root.icon-name == "star" ? "M12 17.27L18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21z" :
+        root.icon-name == "star-outline" ? "M22 9.24l-7.19-.62L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21 12 17.27 18.18 21l-1.63-7.03L22 9.24zM12 15.4l-3.76 2.27 1-4.28-3.32-2.88 4.38-.38L12 6.1l1.71 4.04 4.38.38-3.32 2.88 1 4.28L12 15.4z" :
         "M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-6h2v6zm0-8h-2V7h2v2z";
 }
 

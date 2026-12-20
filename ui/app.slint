@@ -24,8 +24,21 @@ import {
     SettingsCard,
     TooltipBar,
     SlashCommandItem,
+    EmojiItem,
+    MentionSuggestionItem,
 } from "./theme.slint";
-export { PeerItem, ChatMessageItem, ChatTabItem, TransferItem, SettingsData, DropzoneItem, SearchResultItem, SlashCommandItem }
+export {
+    PeerItem,
+    ChatMessageItem,
+    ChatTabItem,
+    TransferItem,
+    SettingsData,
+    DropzoneItem,
+    SearchResultItem,
+    SlashCommandItem,
+    EmojiItem,
+    MentionSuggestionItem,
+}
 import { Sidebar } from "./Sidebar.slint";
 import { ChatView } from "./ChatView.slint";
 import { TransferPanel } from "./TransferPanel.slint";
@@ -48,9 +61,11 @@ export component MainWindow inherits Window {
     in-out property <string> private-target-nick: "";
     in-out property <int> reply-to-id: 0;
     in-out property <string> reply-to-preview: "";
+    in-out property <color> reply-to-color: Theme.accent-ink;
     in-out property <int> editing-db-id: 0;
     in-out property <string> editing-wire-id: "";
     in-out property <string> editing-preview: "";
+    in-out property <int> quote-highlight-index: -1;
     in property <bool> is-recording: false;
     in property <string> recording-duration: "0:00";
     in property <string> typing-hint: "";
@@ -121,6 +136,15 @@ export component MainWindow inherits Window {
     in property <[SlashCommandItem]> slash-suggestions: [];
     in-out property <bool> show-slash-suggestions: false;
     in-out property <int> selected-slash-index: 0;
+    in property <[MentionSuggestionItem]> mention-suggestions: [];
+    in-out property <bool> show-mention-suggestions: false;
+    in-out property <int> selected-mention-index: 0;
+    in property <[EmojiItem]> emoji-results: [];
+    in property <[EmojiItem]> emoji-recents: [];
+    in-out property <string> emoji-search-query: "";
+    in-out property <bool> emoji-reaction-mode: false;
+    in-out property <int> emoji-react-db-id: 0;
+    in-out property <string> emoji-react-wire-id: "";
     in-out property <bool> is-nudge-shaking: false;
     in-out property <bool> show-header-overflow: false;
     in-out property <string> context-channel: "";
@@ -196,6 +220,12 @@ export component MainWindow inherits Window {
     callback in-chat-search-next();
     callback react-message-clicked(int, string, string);
     callback pin-message-clicked(int, string, bool);
+    callback star-message-clicked(int, string, bool);
+    callback quote-jump-requested(int, string);
+    callback emoji-used(string);
+    callback emoji-search-changed(string);
+    callback mention-suggestion-selected(string);
+    callback notify-toast-requested(string);
     callback jump-to-pinned-clicked(int, string);
     callback create-poll-clicked(string, string, string, string, bool);
     callback vote-poll-clicked(string, int);
@@ -279,7 +309,22 @@ export component MainWindow inherits Window {
         }
     }
 
+    public function set-system-accent(
+        base: color,
+        ink-light: color,
+        ink-dark: color,
+        base-light: color,
+        base-dark: color,
+    ) {
+        Theme.system-accent = base;
+        Theme.system-accent-ink-light = ink-light;
+        Theme.system-accent-ink-dark = ink-dark;
+        Theme.system-accent-base-light = base-light;
+        Theme.system-accent-base-dark = base-dark;
+    }
+
     public function apply-appearance(
+        accent-source: int,
         accent: int,
         layout: int,
         show-avatars: bool,
@@ -288,6 +333,7 @@ export component MainWindow inherits Window {
         bg-preset: int,
         bg-custom: color,
     ) {
+        Theme.use-system-accent = accent-source == 0;
         Theme.accent-index = accent;
         root.layout-style = layout;
         root.show-avatars-in-chat = show-avatars;
@@ -349,7 +395,17 @@ export component MainWindow inherits Window {
     property <bool> context-msg-is-own: false;
     property <bool> context-msg-has-att: false;
     property <bool> context-msg-is-pinned: false;
+    property <bool> context-msg-is-starred: false;
+    property <bool> context-msg-is-edited: false;
     property <bool> context-msg-is-deleted: false;
+    property <string> context-msg-full-ts: "";
+    property <int> context-msg-delivery: 2;
+    property <string> context-msg-file-meta: "";
+    property <string> context-msg-react-summary: "";
+    property <color> context-msg-author-color: Theme.accent-ink;
+    property <length> context-msg-x: 0px;
+    property <length> context-msg-y: 0px;
+    property <bool> show-msg-info: false;
     property <bool> show-forward-modal: false;
     property <bool> forward-is-batch: false;
     property <string> forward-text: "";
@@ -390,6 +446,10 @@ export component MainWindow inherits Window {
     }
 
     changed show-msg-context => {
+        TooltipBar.clear();
+    }
+
+    changed show-msg-info => {
         TooltipBar.clear();
     }
 
@@ -512,6 +572,10 @@ export component MainWindow inherits Window {
                     root.forward-is-batch = false;
                     return EventResult.accept;
                 }
+                if (root.show-msg-info) {
+                    root.show-msg-info = false;
+                    return EventResult.accept;
+                }
                 if (root.show-msg-context) {
                     root.show-msg-context = false;
                     return EventResult.accept;
@@ -531,10 +595,15 @@ export component MainWindow inherits Window {
                 }
                 if (root.show-emoji-picker) {
                     root.show-emoji-picker = false;
+                    root.emoji-reaction-mode = false;
                     return EventResult.accept;
                 }
                 if (root.show-slash-suggestions) {
                     root.show-slash-suggestions = false;
+                    return EventResult.accept;
+                }
+                if (root.show-mention-suggestions) {
+                    root.show-mention-suggestions = false;
                     return EventResult.accept;
                 }
                 if (root.show-settings) {
@@ -582,6 +651,18 @@ export component MainWindow inherits Window {
                 }
                 if (root.selection-mode || root.selected-count > 0) {
                     root.clear-selection();
+                    return EventResult.accept;
+                }
+                if (root.editing-db-id > 0 || root.editing-wire-id != "") {
+                    root.editing-db-id = 0;
+                    root.editing-wire-id = "";
+                    root.editing-preview = "";
+                    root.draft-text = "";
+                    return EventResult.accept;
+                }
+                if (root.reply-to-id > 0 || root.reply-to-preview != "") {
+                    root.reply-to-id = 0;
+                    root.reply-to-preview = "";
                     return EventResult.accept;
                 }
                 return EventResult.accept;
@@ -636,9 +717,11 @@ export component MainWindow inherits Window {
                 transfers-count: root.transfers.length;
                 reply-to-id <=> root.reply-to-id;
                 reply-to-preview <=> root.reply-to-preview;
+                reply-to-color <=> root.reply-to-color;
                 editing-db-id <=> root.editing-db-id;
                 editing-wire-id <=> root.editing-wire-id;
                 editing-preview <=> root.editing-preview;
+                quote-highlight-index: root.quote-highlight-index;
                 scroll-seq: root.scroll-seq;
                 jump-seq: root.jump-seq;
                 active-search-index: root.active-search-index;
@@ -669,6 +752,15 @@ export component MainWindow inherits Window {
                 slash-suggestions: root.slash-suggestions;
                 show-slash-suggestions <=> root.show-slash-suggestions;
                 selected-slash-index <=> root.selected-slash-index;
+                mention-suggestions: root.mention-suggestions;
+                show-mention-suggestions <=> root.show-mention-suggestions;
+                selected-mention-index <=> root.selected-mention-index;
+                emoji-results: root.emoji-results;
+                emoji-recents: root.emoji-recents;
+                emoji-search-query <=> root.emoji-search-query;
+                emoji-reaction-mode <=> root.emoji-reaction-mode;
+                emoji-react-db-id <=> root.emoji-react-db-id;
+                emoji-react-wire-id <=> root.emoji-react-wire-id;
                 is-nudge-shaking: root.is-nudge-shaking;
                 show-attach-menu <=> root.show-attach-menu;
                 show-emoji-picker <=> root.show-emoji-picker;
@@ -760,6 +852,25 @@ export component MainWindow inherits Window {
                 set-voice-ptt-held(h) => { root.set-voice-ptt-held(h); }
                 react-message-clicked(did, wid, em) => { root.react-message-clicked(did, wid, em); }
                 pin-message-clicked(did, wid, pin) => { root.pin-message-clicked(did, wid, pin); }
+                star-message-clicked(did, wid, starred) => { root.star-message-clicked(did, wid, starred); }
+                quote-jump-requested(rid, sender) => { root.quote-jump-requested(rid, sender); }
+                emoji-used(em) => { root.emoji-used(em); }
+                emoji-search-changed(q) => { root.emoji-search-changed(q); }
+                mention-suggestion-selected(nick) => { root.mention-suggestion-selected(nick); }
+                notify-toast-requested(msg) => { root.notify-toast-requested(msg); }
+                open-msg-info(snd, txt, full-ts, dlv, is-own, is-ed, is-pin, is-star, fmeta, rsum) => {
+                    root.context-msg-sender = snd;
+                    root.context-msg-text = txt;
+                    root.context-msg-full-ts = full-ts;
+                    root.context-msg-delivery = dlv;
+                    root.context-msg-is-own = is-own;
+                    root.context-msg-is-edited = is-ed;
+                    root.context-msg-is-pinned = is-pin;
+                    root.context-msg-is-starred = is-star;
+                    root.context-msg-file-meta = fmeta;
+                    root.context-msg-react-summary = rsum;
+                    root.show-msg-info = true;
+                }
                 create-poll-clicked(q, o1, o2, o3, multi) => { root.create-poll-clicked(q, o1, o2, o3, multi); }
                 vote-poll-clicked(pid, oidx) => { root.vote-poll-clicked(pid, oidx); }
                 share-clipboard-clicked => { root.share-clipboard-clicked(); }
@@ -774,7 +885,11 @@ export component MainWindow inherits Window {
                 stop-voice-record => { root.stop-voice-record(); }
                 cancel-voice-record => { root.cancel-voice-record(); }
                 toggle-audio-clicked(path) => { root.toggle-audio-clicked(path); }
-                message-context-requested(mid, did, wid, snd, txt, url, is-own, has-att, is-pinned, is-deleted) => {
+                message-context-requested(
+                    mid, did, wid, snd, txt, url,
+                    is-own, has-att, is-pinned, is-starred, is-edited, is-deleted,
+                    full-ts, dlv, fmeta, rsum, acol, px, py,
+                ) => {
                     root.context-msg-id = mid;
                     root.context-msg-db-id = did;
                     root.context-msg-wire-id = wid;
@@ -784,7 +899,16 @@ export component MainWindow inherits Window {
                     root.context-msg-is-own = is-own;
                     root.context-msg-has-att = has-att;
                     root.context-msg-is-pinned = is-pinned;
+                    root.context-msg-is-starred = is-starred;
+                    root.context-msg-is-edited = is-edited;
                     root.context-msg-is-deleted = is-deleted;
+                    root.context-msg-full-ts = full-ts;
+                    root.context-msg-delivery = dlv;
+                    root.context-msg-file-meta = fmeta;
+                    root.context-msg-react-summary = rsum;
+                    root.context-msg-author-color = acol;
+                    root.context-msg-x = px;
+                    root.context-msg-y = py;
                     root.show-msg-context = true;
                 }
                 fix-firewall-clicked => { root.fix-firewall-clicked(); }
@@ -1403,7 +1527,7 @@ export component MainWindow inherits Window {
         }
     }
 
-    // Menú contextual clic derecho sobre un mensaje del chat
+    // Menú contextual clic derecho estilo WhatsApp (barra de emojis arriba + opciones con icono)
     if !root.show-settings && root.show-msg-context: Rectangle {
         width: 100%;
         height: 100%;
@@ -1414,9 +1538,9 @@ export component MainWindow inherits Window {
         }
 
         Rectangle {
-            x: Math.max(12px, (root.width - 236px) / 2);
-            y: Math.max(60px, (root.height - msg-ctx-col.preferred-height) / 2);
-            width: 236px;
+            x: Math.max(10px, Math.min(root.width - 256px, root.context-msg-x));
+            y: Math.max(10px, Math.min(root.height - msg-ctx-col.preferred-height - 10px, root.context-msg-y));
+            width: 244px;
             height: msg-ctx-col.preferred-height;
             clip: true;
             border-radius: Theme.radius-lg;
@@ -1428,27 +1552,302 @@ export component MainWindow inherits Window {
             drop-shadow-blur: 20px;
             drop-shadow-offset-y: 6px;
 
+            TouchArea {}
+
             msg-ctx-col := VerticalLayout {
                 width: 100%;
                 alignment: start;
                 padding: 8px;
-                spacing: 4px;
+                spacing: 3px;
 
-                HorizontalLayout {
-                    height: 24px;
-                    padding-left: 8px;
-                    padding-right: 8px;
-                    Text {
-                        text: root.context-msg-sender + (root.context-msg-text != "" ? (" · " + root.context-msg-text) : "");
-                        color: Theme.text-muted;
-                        font-size: 11px;
-                        font-weight: 700;
-                        overflow: elide;
-                        vertical-alignment: center;
+                if !root.context-msg-is-deleted && (root.context-msg-db-id > 0 || root.context-msg-wire-id != ""): HorizontalLayout {
+                    spacing: 3px;
+                    padding-left: 2px;
+                    padding-right: 2px;
+                    padding-top: 2px;
+                    padding-bottom: 4px;
+
+                    for em in ["👍", "❤️", "😂", "😮", "😢", "🙏"]: Rectangle {
+                        width: 28px;
+                        height: 28px;
+                        border-radius: 14px;
+                        background: mc-qr-t.has-hover ? Theme.bg-selected : transparent;
+                        border-width: mc-qr-t.has-hover ? 1px : 0px;
+                        border-color: Theme.accent-ink;
+                        Text {
+                            text: em;
+                            font-size: 14px;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                        mc-qr-t := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.react-message-clicked(root.context-msg-db-id, root.context-msg-wire-id, em);
+                                root.emoji-used(em);
+                                root.show-msg-context = false;
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        width: 28px;
+                        height: 28px;
+                        border-radius: 14px;
+                        background: mc-qr-more.has-hover ? Theme.bg-hover : Theme.surface-med;
+                        border-width: 1px;
+                        border-color: Theme.border-subtle;
+                        FluentIcon {
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            width: 14px;
+                            height: 14px;
+                            icon-name: "plus";
+                            icon-color: Theme.text-secondary;
+                        }
+                        mc-qr-more := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.emoji-reaction-mode = true;
+                                root.emoji-react-db-id = root.context-msg-db-id;
+                                root.emoji-react-wire-id = root.context-msg-wire-id;
+                                root.emoji-search-query = "";
+                                root.emoji-search-changed("");
+                                root.show-attach-menu = false;
+                                root.show-slash-suggestions = false;
+                                root.show-mention-suggestions = false;
+                                root.show-msg-context = false;
+                                root.show-emoji-picker = true;
+                            }
+                        }
                     }
                 }
 
-                Rectangle { height: 1px; background: Theme.divider; }
+                if !root.context-msg-is-deleted && (root.context-msg-db-id > 0 || root.context-msg-wire-id != ""): Rectangle {
+                    height: 1px;
+                    background: Theme.divider;
+                }
+
+                Rectangle {
+                    width: 100%;
+                    height: 32px;
+                    border-radius: Theme.radius-sm;
+                    background: mc-info.has-hover ? Theme.bg-hover : transparent;
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        spacing: 8px;
+                        VerticalLayout {
+                            alignment: center;
+                            FluentIcon { width: 15px; height: 15px; icon-name: "info"; icon-color: Theme.text-primary; }
+                        }
+                        Text { text: "Info. del mensaje"; color: Theme.text-primary; font-size: 12px; vertical-alignment: center; }
+                    }
+                    mc-info := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.show-msg-context = false;
+                            root.show-msg-info = true;
+                        }
+                    }
+                }
+
+                if !root.context-msg-is-deleted && (root.context-msg-id > 0 || root.context-msg-db-id > 0): Rectangle {
+                    width: 100%;
+                    height: 32px;
+                    border-radius: Theme.radius-sm;
+                    background: mc-rep.has-hover ? Theme.bg-hover : transparent;
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        spacing: 8px;
+                        VerticalLayout {
+                            alignment: center;
+                            FluentIcon { width: 15px; height: 15px; icon-name: "reply"; icon-color: Theme.accent-ink; }
+                        }
+                        Text { text: "Responder"; color: Theme.text-primary; font-size: 12px; vertical-alignment: center; }
+                    }
+                    mc-rep := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.editing-db-id = 0;
+                            root.editing-wire-id = "";
+                            root.editing-preview = "";
+                            root.reply-to-id = root.context-msg-id > 0 ? root.context-msg-id : root.context-msg-db-id;
+                            root.reply-to-preview = root.context-msg-sender + ": " + (root.context-msg-text != "" ? root.context-msg-text : "Adjunto");
+                            root.reply-to-color = root.context-msg-author-color;
+                            root.show-msg-context = false;
+                        }
+                    }
+                }
+
+                if !root.context-msg-is-deleted && (root.context-msg-text != "" || root.context-msg-url != ""): Rectangle {
+                    width: 100%;
+                    height: 32px;
+                    border-radius: Theme.radius-sm;
+                    background: mc-cpy.has-hover ? Theme.bg-hover : transparent;
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        spacing: 8px;
+                        VerticalLayout {
+                            alignment: center;
+                            FluentIcon { width: 15px; height: 15px; icon-name: "copy"; icon-color: Theme.text-primary; }
+                        }
+                        Text { text: "Copiar"; color: Theme.text-primary; font-size: 12px; vertical-alignment: center; }
+                    }
+                    mc-cpy := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.copy-message-clicked(root.context-msg-text != "" ? root.context-msg-text : root.context-msg-url);
+                            root.show-msg-context = false;
+                        }
+                    }
+                }
+
+                if !root.context-msg-is-deleted: Rectangle {
+                    width: 100%;
+                    height: 32px;
+                    border-radius: Theme.radius-sm;
+                    background: mc-fwd.has-hover ? Theme.bg-hover : transparent;
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        spacing: 8px;
+                        VerticalLayout {
+                            alignment: center;
+                            FluentIcon { width: 15px; height: 15px; icon-name: "forward"; icon-color: Theme.text-primary; }
+                        }
+                        Text { text: "Reenviar"; color: Theme.text-primary; font-size: 12px; vertical-alignment: center; }
+                    }
+                    mc-fwd := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.forward-is-batch = false;
+                            root.forward-text = root.context-msg-text;
+                            root.forward-sender = root.context-msg-sender;
+                            root.forward-link-url = root.context-msg-url;
+                            root.show-msg-context = false;
+                            root.show-forward-modal = true;
+                        }
+                    }
+                }
+
+                if !root.context-msg-is-deleted && (root.context-msg-db-id > 0 || root.context-msg-wire-id != ""): Rectangle {
+                    width: 100%;
+                    height: 32px;
+                    border-radius: Theme.radius-sm;
+                    background: mc-pin.has-hover ? Theme.bg-hover : transparent;
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        spacing: 8px;
+                        VerticalLayout {
+                            alignment: center;
+                            FluentIcon { width: 15px; height: 15px; icon-name: "pin"; icon-color: Theme.accent-ink; }
+                        }
+                        Text {
+                            text: root.context-msg-is-pinned ? "Desfijar" : "Fijar";
+                            color: Theme.text-primary;
+                            font-size: 12px;
+                            vertical-alignment: center;
+                        }
+                    }
+                    mc-pin := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.pin-message-clicked(root.context-msg-db-id, root.context-msg-wire-id, !root.context-msg-is-pinned);
+                            root.show-msg-context = false;
+                        }
+                    }
+                }
+
+                if !root.context-msg-is-deleted && (root.context-msg-db-id > 0 || root.context-msg-wire-id != ""): Rectangle {
+                    width: 100%;
+                    height: 32px;
+                    border-radius: Theme.radius-sm;
+                    background: mc-star.has-hover ? Theme.bg-hover : transparent;
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        spacing: 8px;
+                        VerticalLayout {
+                            alignment: center;
+                            FluentIcon {
+                                width: 15px;
+                                height: 15px;
+                                icon-name: root.context-msg-is-starred ? "star" : "star-outline";
+                                icon-color: Theme.warning-fg;
+                            }
+                        }
+                        Text {
+                            text: root.context-msg-is-starred ? "Quitar destacado" : "Destacar";
+                            color: Theme.text-primary;
+                            font-size: 12px;
+                            vertical-alignment: center;
+                        }
+                    }
+                    mc-star := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.star-message-clicked(root.context-msg-db-id, root.context-msg-wire-id, !root.context-msg-is-starred);
+                            root.show-msg-context = false;
+                        }
+                    }
+                }
+
+                if root.context-msg-id > 0 || root.context-msg-db-id > 0 || root.context-msg-wire-id != "": Rectangle {
+                    width: 100%;
+                    height: 32px;
+                    border-radius: Theme.radius-sm;
+                    background: mc-sel.has-hover ? Theme.bg-hover : transparent;
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        spacing: 8px;
+                        VerticalLayout {
+                            alignment: center;
+                            FluentIcon { width: 15px; height: 15px; icon-name: "select-check"; icon-color: Theme.accent-ink; }
+                        }
+                        Text { text: "Seleccionar"; color: Theme.text-primary; font-size: 12px; vertical-alignment: center; }
+                    }
+                    mc-sel := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.toggle-select-message(root.context-msg-id, root.context-msg-db-id, root.context-msg-wire-id);
+                            root.show-msg-context = false;
+                        }
+                    }
+                }
+
+                if !root.context-msg-is-deleted && root.context-msg-is-own && !root.context-msg-has-att && root.context-msg-text != "": Rectangle {
+                    width: 100%;
+                    height: 32px;
+                    border-radius: Theme.radius-sm;
+                    background: mc-edt.has-hover ? Theme.bg-hover : transparent;
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        spacing: 8px;
+                        VerticalLayout {
+                            alignment: center;
+                            FluentIcon { width: 15px; height: 15px; icon-name: "edit"; icon-color: Theme.text-primary; }
+                        }
+                        Text { text: "Editar mensaje"; color: Theme.text-primary; font-size: 12px; vertical-alignment: center; }
+                    }
+                    mc-edt := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.reply-to-id = 0;
+                            root.reply-to-preview = "";
+                            root.editing-db-id = root.context-msg-db-id;
+                            root.editing-wire-id = root.context-msg-wire-id;
+                            root.editing-preview = root.context-msg-text;
+                            root.draft-text = root.context-msg-text;
+                            root.show-msg-context = false;
+                        }
+                    }
+                }
 
                 if !root.context-msg-is-deleted && root.context-msg-url != "": Rectangle {
                     width: 100%;
@@ -1498,166 +1897,9 @@ export component MainWindow inherits Window {
                     }
                 }
 
-                if root.context-msg-id > 0 || root.context-msg-db-id > 0 || root.context-msg-wire-id != "": Rectangle {
-                    width: 100%;
-                    height: 32px;
-                    border-radius: Theme.radius-sm;
-                    background: mc-sel.has-hover ? Theme.bg-hover : transparent;
-                    HorizontalLayout {
-                        padding-left: 8px;
-                        padding-right: 8px;
-                        spacing: 8px;
-                        VerticalLayout {
-                            alignment: center;
-                            FluentIcon { width: 15px; height: 15px; icon-name: "select-check"; icon-color: Theme.accent-ink; }
-                        }
-                        Text { text: "Seleccionar mensaje"; color: Theme.text-primary; font-size: 12px; vertical-alignment: center; }
-                    }
-                    mc-sel := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => {
-                            root.toggle-select-message(root.context-msg-id, root.context-msg-db-id, root.context-msg-wire-id);
-                            root.show-msg-context = false;
-                        }
-                    }
-                }
-
-                if !root.context-msg-is-deleted && (root.context-msg-id > 0 || root.context-msg-db-id > 0): Rectangle {
-                    width: 100%;
-                    height: 32px;
-                    border-radius: Theme.radius-sm;
-                    background: mc-rep.has-hover ? Theme.bg-hover : transparent;
-                    HorizontalLayout {
-                        padding-left: 8px;
-                        padding-right: 8px;
-                        spacing: 8px;
-                        VerticalLayout {
-                            alignment: center;
-                            FluentIcon { width: 15px; height: 15px; icon-name: "reply"; icon-color: Theme.accent-ink; }
-                        }
-                        Text { text: "Responder citando"; color: Theme.text-primary; font-size: 12px; vertical-alignment: center; }
-                    }
-                    mc-rep := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => {
-                            root.editing-db-id = 0;
-                            root.editing-wire-id = "";
-                            root.editing-preview = "";
-                            root.reply-to-id = root.context-msg-id > 0 ? root.context-msg-id : root.context-msg-db-id;
-                            root.reply-to-preview = root.context-msg-sender + ": " + (root.context-msg-text != "" ? root.context-msg-text : "Adjunto");
-                            root.show-msg-context = false;
-                        }
-                    }
-                }
-
-                if !root.context-msg-is-deleted && (root.context-msg-text != "" || root.context-msg-url != ""): Rectangle {
-                    width: 100%;
-                    height: 32px;
-                    border-radius: Theme.radius-sm;
-                    background: mc-cpy.has-hover ? Theme.bg-hover : transparent;
-                    HorizontalLayout {
-                        padding-left: 8px;
-                        padding-right: 8px;
-                        spacing: 8px;
-                        VerticalLayout {
-                            alignment: center;
-                            FluentIcon { width: 15px; height: 15px; icon-name: "copy"; icon-color: Theme.text-primary; }
-                        }
-                        Text { text: "Copiar texto"; color: Theme.text-primary; font-size: 12px; vertical-alignment: center; }
-                    }
-                    mc-cpy := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => {
-                            root.copy-message-clicked(root.context-msg-text != "" ? root.context-msg-text : root.context-msg-url);
-                            root.show-msg-context = false;
-                        }
-                    }
-                }
-
-                if !root.context-msg-is-deleted: Rectangle {
-                    width: 100%;
-                    height: 32px;
-                    border-radius: Theme.radius-sm;
-                    background: mc-fwd.has-hover ? Theme.bg-hover : transparent;
-                    HorizontalLayout {
-                        padding-left: 8px;
-                        padding-right: 8px;
-                        spacing: 8px;
-                        VerticalLayout {
-                            alignment: center;
-                            FluentIcon { width: 15px; height: 15px; icon-name: "forward"; icon-color: Theme.text-primary; }
-                        }
-                        Text { text: "Reenviar mensaje"; color: Theme.text-primary; font-size: 12px; vertical-alignment: center; }
-                    }
-                    mc-fwd := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => {
-                            root.forward-is-batch = false;
-                            root.forward-text = root.context-msg-text;
-                            root.forward-sender = root.context-msg-sender;
-                            root.forward-link-url = root.context-msg-url;
-                            root.show-msg-context = false;
-                            root.show-forward-modal = true;
-                        }
-                    }
-                }
-
-                if !root.context-msg-is-deleted && root.context-msg-is-own && !root.context-msg-has-att && root.context-msg-text != "": Rectangle {
-                    width: 100%;
-                    height: 32px;
-                    border-radius: Theme.radius-sm;
-                    background: mc-edt.has-hover ? Theme.bg-hover : transparent;
-                    HorizontalLayout {
-                        padding-left: 8px;
-                        padding-right: 8px;
-                        spacing: 8px;
-                        VerticalLayout {
-                            alignment: center;
-                            FluentIcon { width: 15px; height: 15px; icon-name: "edit"; icon-color: Theme.text-primary; }
-                        }
-                        Text { text: "Editar mensaje"; color: Theme.text-primary; font-size: 12px; vertical-alignment: center; }
-                    }
-                    mc-edt := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => {
-                            root.reply-to-id = 0;
-                            root.reply-to-preview = "";
-                            root.editing-db-id = root.context-msg-db-id;
-                            root.editing-wire-id = root.context-msg-wire-id;
-                            root.editing-preview = root.context-msg-text;
-                            root.draft-text = root.context-msg-text;
-                            root.show-msg-context = false;
-                        }
-                    }
-                }
-
-                if !root.context-msg-is-deleted && (root.context-msg-db-id > 0 || root.context-msg-wire-id != ""): Rectangle {
-                    width: 100%;
-                    height: 32px;
-                    border-radius: Theme.radius-sm;
-                    background: mc-pin.has-hover ? Theme.bg-hover : transparent;
-                    HorizontalLayout {
-                        padding-left: 8px;
-                        padding-right: 8px;
-                        spacing: 8px;
-                        VerticalLayout {
-                            alignment: center;
-                            FluentIcon { width: 15px; height: 15px; icon-name: "pin"; icon-color: Theme.accent-ink; }
-                        }
-                        Text {
-                            text: root.context-msg-is-pinned ? "Desfijar mensaje" : "Fijar mensaje";
-                            color: Theme.text-primary;
-                            font-size: 12px;
-                            vertical-alignment: center;
-                        }
-                    }
-                    mc-pin := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => {
-                            root.pin-message-clicked(root.context-msg-db-id, root.context-msg-wire-id, !root.context-msg-is-pinned);
-                            root.show-msg-context = false;
-                        }
-                    }
+                if root.context-msg-db-id > 0 || root.context-msg-wire-id != "": Rectangle {
+                    height: 1px;
+                    background: Theme.divider;
                 }
 
                 if root.context-msg-db-id > 0 || root.context-msg-wire-id != "": Rectangle {
@@ -1681,6 +1923,157 @@ export component MainWindow inherits Window {
                             root.delete-message-clicked(root.context-msg-db-id, root.context-msg-wire-id, root.context-msg-is-own);
                             root.show-msg-context = false;
                         }
+                    }
+                }
+            }
+        }
+    }
+
+    // Modal compacto de Info. del mensaje
+    if !root.show-settings && root.show-msg-info: Rectangle {
+        width: 100%;
+        height: 100%;
+        background: Theme.modal-scrim;
+
+        TouchArea { clicked => { root.show-msg-info = false; } }
+
+        Rectangle {
+            width: Math.min(410px, root.width - 32px);
+            height: msg-info-col.preferred-height;
+            x: (root.width - self.width) / 2;
+            y: (root.height - self.height) / 2;
+            clip: true;
+            border-radius: Theme.radius-lg;
+            background: Theme.glass-base;
+            backdrop-blur: Theme.blur-md;
+            border-width: 1px;
+            border-color: Theme.glass-border;
+            drop-shadow-color: Theme.glass-shadow;
+            drop-shadow-blur: 24px;
+            drop-shadow-offset-y: 8px;
+
+            TouchArea {}
+
+            msg-info-col := VerticalLayout {
+                padding: Theme.space-4;
+                spacing: Theme.space-3;
+
+                HorizontalLayout {
+                    spacing: Theme.space-2;
+                    VerticalLayout {
+                        alignment: center;
+                        FluentIcon { width: 17px; height: 17px; icon-name: "info"; icon-color: Theme.accent-ink; }
+                    }
+                    Text {
+                        text: "Info. del mensaje";
+                        color: Theme.text-primary;
+                        font-size: 16px;
+                        font-weight: 700;
+                        horizontal-stretch: 1;
+                        vertical-alignment: center;
+                    }
+                    IconButton {
+                        width: 28px;
+                        height: 28px;
+                        icon-size: 14px;
+                        icon-name: "close";
+                        tooltip: "Cerrar información del mensaje";
+                        clicked => { root.show-msg-info = false; }
+                    }
+                }
+
+                Rectangle {
+                    border-radius: Theme.radius-md;
+                    background: Theme.surface-low;
+                    border-width: 1px;
+                    border-color: Theme.border-subtle;
+                    VerticalLayout {
+                        padding: Theme.space-3;
+                        spacing: 4px;
+                        Text {
+                            text: root.context-msg-sender;
+                            color: Theme.accent-ink;
+                            font-size: Theme.type-secondary;
+                            font-weight: 700;
+                        }
+                        if root.context-msg-text != "": Text {
+                            text: root.context-msg-text;
+                            color: Theme.text-primary;
+                            font-size: Theme.type-body;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+
+                VerticalLayout {
+                    spacing: 6px;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Text { text: "Hora local:"; color: Theme.text-muted; font-size: Theme.type-secondary; font-weight: 600; }
+                        Text {
+                            text: root.context-msg-full-ts != "" ? root.context-msg-full-ts : "No disponible";
+                            color: Theme.text-primary;
+                            font-size: Theme.type-secondary;
+                            horizontal-stretch: 1;
+                            overflow: elide;
+                        }
+                    }
+                    if root.context-msg-is-own: HorizontalLayout {
+                        spacing: 8px;
+                        Text { text: "Estado:"; color: Theme.text-muted; font-size: Theme.type-secondary; font-weight: 600; }
+                        Text {
+                            text: root.context-msg-delivery == 0 ? "Pendiente de envío" :
+                                root.context-msg-delivery == 1 ? "Enviado" : "Entregado";
+                            color: root.context-msg-delivery >= 2 ? Theme.accent-ink : Theme.text-primary;
+                            font-size: Theme.type-secondary;
+                            font-weight: 600;
+                            horizontal-stretch: 1;
+                        }
+                    }
+                    if root.context-msg-file-meta != "": HorizontalLayout {
+                        spacing: 8px;
+                        Text { text: "Adjunto:"; color: Theme.text-muted; font-size: Theme.type-secondary; font-weight: 600; }
+                        Text {
+                            text: root.context-msg-file-meta;
+                            color: Theme.text-primary;
+                            font-size: Theme.type-secondary;
+                            horizontal-stretch: 1;
+                            wrap: word-wrap;
+                        }
+                    }
+                    if root.context-msg-is-edited || root.context-msg-is-pinned || root.context-msg-is-starred: HorizontalLayout {
+                        spacing: 8px;
+                        Text { text: "Marcas:"; color: Theme.text-muted; font-size: Theme.type-secondary; font-weight: 600; }
+                        Text {
+                            text: (root.context-msg-is-pinned ? "Fijado" : "")
+                                + (root.context-msg-is-pinned && root.context-msg-is-starred ? " · " : "")
+                                + (root.context-msg-is-starred ? "Destacado" : "")
+                                + ((root.context-msg-is-pinned || root.context-msg-is-starred) && root.context-msg-is-edited ? " · " : "")
+                                + (root.context-msg-is-edited ? "Editado" : "");
+                            color: Theme.text-primary;
+                            font-size: Theme.type-secondary;
+                            horizontal-stretch: 1;
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Text { text: "Reacciones:"; color: Theme.text-muted; font-size: Theme.type-secondary; font-weight: 600; }
+                        Text {
+                            text: root.context-msg-react-summary != "" ? root.context-msg-react-summary : "Sin reacciones todavía";
+                            color: Theme.text-primary;
+                            font-size: Theme.type-secondary;
+                            horizontal-stretch: 1;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    Rectangle { horizontal-stretch: 1; }
+                    Button {
+                        text: "Cerrar";
+                        primary: true;
+                        clicked => { root.show-msg-info = false; }
                     }
                 }
             }
@@ -2319,28 +2712,6 @@ export component MainWindow inherits Window {
                     }
                 }
 
-                Rectangle {
-                    width: 100%;
-                    height: 32px;
-                    border-radius: Theme.radius-sm;
-                    background: ov-gsearch.has-hover ? Theme.bg-hover : transparent;
-                    HorizontalLayout {
-                        padding-left: 8px;
-                        padding-right: 8px;
-                        spacing: 8px;
-                        VerticalLayout { alignment: center; FluentIcon { width: 15px; height: 15px; icon-name: "search"; icon-color: Theme.text-primary; } }
-                        Text { text: "Buscar en todo (Ctrl+K)"; color: Theme.text-primary; font-size: 12px; vertical-alignment: center; }
-                    }
-                    ov-gsearch := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => {
-                            root.show-header-overflow = false;
-                            root.show-global-search = true;
-                            root.global-search-changed(root.global-search-query);
-                        }
-                    }
-                }
-
                 if root.private-target-id == "" && root.active-channel != "#Main": Rectangle {
                     width: 100%;
                     height: 32px;
@@ -2462,6 +2833,7 @@ export component MainWindow inherits Window {
             root.save-settings(root.settings);
             root.apply-theme-mode(root.settings.theme-index);
             root.apply-appearance(
+                root.settings.accent-source-index,
                 root.settings.accent-index,
                 root.settings.layout-index,
                 root.settings.show-avatars-in-chat,
@@ -3866,19 +4238,52 @@ export component MainWindow inherits Window {
                                         HorizontalLayout {
                                             spacing: 6px;
                                             alignment: start;
-                                            for preset[pidx] in [
-                                                { name: "Azul", c: #0078D4 },
-                                                { name: "Esmeralda", c: #10B981 },
-                                                { name: "Violeta", c: #8B5CF6 },
-                                                { name: "Ámbar", c: #F59E0B },
-                                                { name: "Coral", c: #F43F5E },
+
+                                            Rectangle {
+                                                height: 30px;
+                                                width: acc-sys-lbl.preferred-width + 30px;
+                                                border-radius: Theme.radius-sm;
+                                                background: root.settings.accent-source-index == 0 ? Theme.bg-selected : Theme.surface-low;
+                                                border-width: 1px;
+                                                border-color: root.settings.accent-source-index == 0 ? Theme.accent-ink : Theme.border-subtle;
+                                                animate background, border-color { duration: Theme.dur-fast; }
+
+                                                Rectangle {
+                                                    x: 8px;
+                                                    y: (parent.height - self.height) / 2;
+                                                    width: 11px;
+                                                    height: 11px;
+                                                    border-radius: 6px;
+                                                    background: Theme.system-accent;
+                                                }
+                                                acc-sys-lbl := Text {
+                                                    x: 24px;
+                                                    y: (parent.height - self.height) / 2;
+                                                    text: "Sistema (Windows)";
+                                                    color: Theme.text-primary;
+                                                    font-size: Theme.type-caption;
+                                                    font-weight: 600;
+                                                }
+                                                TouchArea {
+                                                    mouse-cursor: pointer;
+                                                    clicked => {
+                                                        root.settings.accent-source-index = 0;
+                                                        Theme.use-system-accent = true;
+                                                        root.settings-dirty = true;
+                                                    }
+                                                }
+                                            }
+
+                                            for preset in [
+                                                { idx: 0, name: "Azul", c: #0078D4 },
+                                                { idx: 1, name: "Esmeralda", c: #10B981 },
                                             ]: Rectangle {
                                                 height: 30px;
-                                                width: acc-chip-lbl.preferred-width + 30px;
+                                                width: acc-r1-lbl.preferred-width + 30px;
                                                 border-radius: Theme.radius-sm;
-                                                background: root.settings.accent-index == pidx ? Theme.bg-selected : Theme.surface-low;
+                                                background: root.settings.accent-source-index == 1 && root.settings.accent-index == preset.idx ? Theme.bg-selected : Theme.surface-low;
                                                 border-width: 1px;
-                                                border-color: root.settings.accent-index == pidx ? Theme.accent-ink : Theme.border-subtle;
+                                                border-color: root.settings.accent-source-index == 1 && root.settings.accent-index == preset.idx ? Theme.accent-ink : Theme.border-subtle;
                                                 animate background, border-color { duration: Theme.dur-fast; }
 
                                                 Rectangle {
@@ -3889,7 +4294,7 @@ export component MainWindow inherits Window {
                                                     border-radius: 6px;
                                                     background: preset.c;
                                                 }
-                                                acc-chip-lbl := Text {
+                                                acc-r1-lbl := Text {
                                                     x: 24px;
                                                     y: (parent.height - self.height) / 2;
                                                     text: preset.name;
@@ -3900,8 +4305,56 @@ export component MainWindow inherits Window {
                                                 TouchArea {
                                                     mouse-cursor: pointer;
                                                     clicked => {
-                                                        root.settings.accent-index = pidx;
-                                                        Theme.accent-index = pidx;
+                                                        root.settings.accent-source-index = 1;
+                                                        root.settings.accent-index = preset.idx;
+                                                        Theme.use-system-accent = false;
+                                                        Theme.accent-index = preset.idx;
+                                                        root.settings-dirty = true;
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        HorizontalLayout {
+                                            spacing: 6px;
+                                            alignment: start;
+
+                                            for preset in [
+                                                { idx: 2, name: "Violeta", c: #8B5CF6 },
+                                                { idx: 3, name: "Ámbar", c: #F59E0B },
+                                                { idx: 4, name: "Coral", c: #F43F5E },
+                                            ]: Rectangle {
+                                                height: 30px;
+                                                width: acc-r2-lbl.preferred-width + 30px;
+                                                border-radius: Theme.radius-sm;
+                                                background: root.settings.accent-source-index == 1 && root.settings.accent-index == preset.idx ? Theme.bg-selected : Theme.surface-low;
+                                                border-width: 1px;
+                                                border-color: root.settings.accent-source-index == 1 && root.settings.accent-index == preset.idx ? Theme.accent-ink : Theme.border-subtle;
+                                                animate background, border-color { duration: Theme.dur-fast; }
+
+                                                Rectangle {
+                                                    x: 8px;
+                                                    y: (parent.height - self.height) / 2;
+                                                    width: 11px;
+                                                    height: 11px;
+                                                    border-radius: 6px;
+                                                    background: preset.c;
+                                                }
+                                                acc-r2-lbl := Text {
+                                                    x: 24px;
+                                                    y: (parent.height - self.height) / 2;
+                                                    text: preset.name;
+                                                    color: Theme.text-primary;
+                                                    font-size: Theme.type-caption;
+                                                    font-weight: 600;
+                                                }
+                                                TouchArea {
+                                                    mouse-cursor: pointer;
+                                                    clicked => {
+                                                        root.settings.accent-source-index = 1;
+                                                        root.settings.accent-index = preset.idx;
+                                                        Theme.use-system-accent = false;
+                                                        Theme.accent-index = preset.idx;
                                                         root.settings-dirty = true;
                                                     }
                                                 }
@@ -3924,7 +4377,7 @@ export component MainWindow inherits Window {
                                         ComboBox {
                                             min-width: 0px;
                                             horizontal-stretch: 1;
-                                            model: ["Compacto", "Burbujas", "Tarjetas modernas", "IRC / Clásico", "WhatsApp", "Telegram"];
+                                            model: ["Compacto", "Burbujas", "Tarjetas modernas", "IRC / Clásico", "Mensajería (WA/TG)"];
                                             current-index <=> root.settings.layout-index;
                                             selected => {
                                                 root.layout-style = self.current-index;
@@ -3970,6 +4423,26 @@ export component MainWindow inherits Window {
                                             current-index <=> root.settings.bubble-radius;
                                             selected => {
                                                 root.bubble-radius = self.current-index;
+                                                root.settings-dirty = true;
+                                            }
+                                        }
+                                    }
+                                    HorizontalLayout {
+                                        spacing: Theme.space-3;
+                                        Text {
+                                            text: "Formato de hora";
+                                            color: Theme.text-primary;
+                                            font-size: Theme.type-body;
+                                            font-weight: 600;
+                                            width: settings-view.compact-rows ? 156px : settings-view.label-col-w;
+                                            vertical-alignment: center;
+                                        }
+                                        ComboBox {
+                                            min-width: 0px;
+                                            horizontal-stretch: 1;
+                                            model: ["Seguir sistema", "24 horas", "12 horas"];
+                                            current-index <=> root.settings.time-format-index;
+                                            selected => {
                                                 root.settings-dirty = true;
                                             }
                                         }
@@ -4317,7 +4790,7 @@ export component MainWindow inherits Window {
         background: Theme.glass-tooltip-bg;
         backdrop-blur: Theme.blur-sm;
         border-width: 1px;
-        border-color: Theme.glass-border;
+        border-color: Theme.accent-ink.transparentize(0.45);
         drop-shadow-color: Theme.glass-shadow;
         drop-shadow-blur: 14px;
         drop-shadow-offset-y: 3px;
@@ -4357,7 +4830,7 @@ export component MainWindow inherits Window {
         background: Theme.glass-tooltip-bg;
         backdrop-blur: Theme.blur-md;
         border-width: 1px;
-        border-color: Theme.success-fg;
+        border-color: Theme.accent-ink;
         drop-shadow-color: Theme.glass-shadow;
         drop-shadow-blur: 16px;
         drop-shadow-offset-y: 4px;
@@ -4372,7 +4845,7 @@ export component MainWindow inherits Window {
                     width: 15px;
                     height: 15px;
                     icon-name: "check";
-                    icon-color: Theme.success-fg;
+                    icon-color: Theme.accent-ink;
                 }
             }
             Text {

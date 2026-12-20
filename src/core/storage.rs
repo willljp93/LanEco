@@ -23,6 +23,7 @@ pub struct StoredMessage {
     pub is_system: bool,
     pub is_edited: bool,
     pub is_pinned: bool,
+    pub is_starred: bool,
     pub is_deleted: bool,
     pub delivery_status: u8,
     pub timestamp_unix_ms: u64,
@@ -152,7 +153,8 @@ impl HistoryStore {
                 is_pinned INTEGER NOT NULL DEFAULT 0,
                 is_deleted INTEGER NOT NULL DEFAULT 0,
                 delivery_status INTEGER NOT NULL DEFAULT 1,
-                sender_peer_full TEXT NOT NULL DEFAULT ''
+                sender_peer_full TEXT NOT NULL DEFAULT '',
+                is_starred INTEGER NOT NULL DEFAULT 0
             );
             CREATE INDEX IF NOT EXISTS idx_messages_scope
                 ON messages (scope_type, scope_name, id);
@@ -214,6 +216,7 @@ impl HistoryStore {
         let mut has_deleted = false;
         let mut has_delivery = false;
         let mut has_sender_full = false;
+        let mut has_starred = false;
         {
             let mut stmt = conn.prepare("PRAGMA table_info(messages)")?;
             let cols = stmt.query_map([], |row| row.get::<_, String>(1))?;
@@ -225,6 +228,7 @@ impl HistoryStore {
                     "is_deleted" => has_deleted = true,
                     "delivery_status" => has_delivery = true,
                     "sender_peer_full" => has_sender_full = true,
+                    "is_starred" => has_starred = true,
                     _ => {}
                 }
             }
@@ -262,6 +266,12 @@ impl HistoryStore {
         if !has_sender_full {
             conn.execute(
                 "ALTER TABLE messages ADD COLUMN sender_peer_full TEXT NOT NULL DEFAULT ''",
+                [],
+            )?;
+        }
+        if !has_starred {
+            conn.execute(
+                "ALTER TABLE messages ADD COLUMN is_starred INTEGER NOT NULL DEFAULT 0",
                 [],
             )?;
         }
@@ -334,6 +344,7 @@ impl HistoryStore {
         let delivery: i32 = row.get(11)?;
         let deleted: i32 = row.get(12)?;
         let sender_peer_full: String = row.get(13)?;
+        let starred: i32 = row.get(14)?;
         Ok(StoredMessage {
             id: row.get(0)?,
             scope_type: row.get(1)?,
@@ -347,6 +358,7 @@ impl HistoryStore {
             wire_msg_id: wire.max(0) as u64,
             is_edited: edited != 0,
             is_pinned: pinned != 0,
+            is_starred: starred != 0,
             is_deleted: deleted != 0,
             delivery_status: delivery.clamp(0, 2) as u8,
         })
@@ -364,8 +376,8 @@ impl HistoryStore {
             "INSERT INTO messages (
                 scope_type, scope_name, sender_peer_id, sender_nick,
                 body, is_system, timestamp_unix_ms, wire_msg_id, is_edited,
-                is_pinned, delivery_status, is_deleted, sender_peer_full
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                is_pinned, delivery_status, is_deleted, sender_peer_full, is_starred
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
             params![
                 msg.scope_type,
                 msg.scope_name,
@@ -380,6 +392,7 @@ impl HistoryStore {
                 i32::from(msg.delivery_status),
                 i32::from(msg.is_deleted),
                 msg.sender_peer_full,
+                i32::from(msg.is_starred),
             ],
         )?;
         let row_id = guard.last_insert_rowid();
@@ -443,7 +456,7 @@ impl HistoryStore {
         let mut stmt = guard.prepare(
             "SELECT id, scope_type, scope_name, sender_peer_id, sender_nick,
                     body, is_system, timestamp_unix_ms, wire_msg_id, is_edited,
-                    is_pinned, delivery_status, is_deleted, sender_peer_full
+                    is_pinned, delivery_status, is_deleted, sender_peer_full, is_starred
              FROM (
                  SELECT * FROM messages
                  WHERE scope_type = ?1 AND scope_name = ?2
@@ -517,7 +530,7 @@ impl HistoryStore {
             let mut stmt = guard.prepare(
                 "SELECT id, scope_type, scope_name, sender_peer_id, sender_nick,
                         body, is_system, timestamp_unix_ms, wire_msg_id, is_edited,
-                        is_pinned, delivery_status, is_deleted, sender_peer_full
+                        is_pinned, delivery_status, is_deleted, sender_peer_full, is_starred
                  FROM messages
                  WHERE scope_type = ?1 AND scope_name = ?2 AND is_system = 0 AND is_deleted = 0
                    AND (LOWER(body) LIKE ?3 OR LOWER(sender_nick) LIKE ?3)
@@ -533,7 +546,7 @@ impl HistoryStore {
             let mut stmt = guard.prepare(
                 "SELECT id, scope_type, scope_name, sender_peer_id, sender_nick,
                         body, is_system, timestamp_unix_ms, wire_msg_id, is_edited,
-                        is_pinned, delivery_status, is_deleted, sender_peer_full
+                        is_pinned, delivery_status, is_deleted, sender_peer_full, is_starred
                  FROM messages
                  WHERE is_system = 0 AND is_deleted = 0
                    AND (LOWER(body) LIKE ?1 OR LOWER(sender_nick) LIKE ?1 OR LOWER(scope_name) LIKE ?1)
@@ -558,7 +571,7 @@ impl HistoryStore {
         let mut stmt = guard.prepare(
             "SELECT id, scope_type, scope_name, sender_peer_id, sender_nick,
                     body, is_system, timestamp_unix_ms, wire_msg_id, is_edited,
-                    is_pinned, delivery_status, is_deleted, sender_peer_full
+                    is_pinned, delivery_status, is_deleted, sender_peer_full, is_starred
              FROM messages
              WHERE is_system = 0 AND is_deleted = 0
              ORDER BY id DESC
@@ -620,6 +633,54 @@ impl HistoryStore {
         Ok(())
     }
 
+    pub fn set_message_starred(&self, id: i64, starred: bool) -> Result<()> {
+        let Some(ref mutex) = self.conn else {
+            return Ok(());
+        };
+        let guard = mutex
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Mutex de SQLite envenenado"))?;
+        guard.execute(
+            "UPDATE messages SET is_starred = ?1 WHERE id = ?2",
+            params![i32::from(starred), id],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_message_starred_by_wire(
+        &self,
+        scope_type: &str,
+        scope_name: &str,
+        target_sender_peer_full: &str,
+        target_sender_short: &str,
+        wire_msg_id: u64,
+        starred: bool,
+    ) -> Result<()> {
+        let Some(ref mutex) = self.conn else {
+            return Ok(());
+        };
+        let guard = mutex
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Mutex de SQLite envenenado"))?;
+        guard.execute(
+            "UPDATE messages SET is_starred = ?1
+             WHERE scope_type = ?2 AND scope_name = ?3 AND wire_msg_id = ?4
+               AND (
+                   (?5 != '' AND (sender_peer_full = ?5 OR (sender_peer_full = '' AND sender_peer_id = ?6)))
+                   OR (?5 = '' AND (?6 = '' OR sender_peer_id = ?6))
+               )",
+            params![
+                i32::from(starred),
+                scope_type,
+                scope_name,
+                wire_msg_id as i64,
+                target_sender_peer_full,
+                target_sender_short,
+            ],
+        )?;
+        Ok(())
+    }
+
     pub fn load_pinned(&self, scope_type: &str, scope_name: &str) -> Result<Vec<StoredMessage>> {
         let Some(ref mutex) = self.conn else {
             return Ok(Vec::new());
@@ -630,7 +691,7 @@ impl HistoryStore {
         let mut stmt = guard.prepare(
             "SELECT id, scope_type, scope_name, sender_peer_id, sender_nick,
                     body, is_system, timestamp_unix_ms, wire_msg_id, is_edited,
-                    is_pinned, delivery_status, is_deleted, sender_peer_full
+                    is_pinned, delivery_status, is_deleted, sender_peer_full, is_starred
              FROM messages
              WHERE scope_type = ?1 AND scope_name = ?2 AND is_pinned = 1 AND is_deleted = 0
              ORDER BY id DESC
@@ -1132,7 +1193,7 @@ impl HistoryStore {
         }
         guard.execute(
             "UPDATE messages
-             SET body = ?1, is_deleted = 1, is_pinned = 0, is_edited = 0
+             SET body = ?1, is_deleted = 1, is_pinned = 0, is_starred = 0, is_edited = 0
              WHERE id = ?2",
             params![placeholder_body, id],
         )?;
@@ -1160,7 +1221,7 @@ impl HistoryStore {
         );
         guard.execute(
             "UPDATE messages
-             SET body = ?1, is_deleted = 1, is_pinned = 0, is_edited = 0
+             SET body = ?1, is_deleted = 1, is_pinned = 0, is_starred = 0, is_edited = 0
              WHERE wire_msg_id = ?2
                AND (
                    (?3 != '' AND (sender_peer_full = ?3 OR (sender_peer_full = '' AND sender_peer_id = ?4)))
@@ -1335,6 +1396,7 @@ mod tests {
                     is_system: false,
                     is_edited: false,
                     is_pinned: false,
+                    is_starred: false,
                     is_deleted: false,
                     delivery_status: DELIVERY_SENT,
                     timestamp_unix_ms: i,
@@ -1470,6 +1532,7 @@ mod tests {
                     wire_msg_id: 900 + idx,
                     is_edited: false,
                     is_pinned: false,
+                    is_starred: false,
                     is_deleted: false,
                     delivery_status: 1,
                 })
@@ -1679,5 +1742,16 @@ mod tests {
                 .map(|r| r.emoji.as_str()),
             Some("🎉")
         );
+        assert!(!msgs[0].is_starred);
+        store
+            .set_message_starred(msgs[0].id, true)
+            .expect("star legacy msg");
+        let reloaded = store.load_recent("channel", "#Main", 10).expect("reload");
+        assert!(reloaded[0].is_starred);
+        store
+            .set_message_starred_by_wire("channel", "#Main", "", "legacy01", 77, false)
+            .expect("unstar by wire");
+        let reloaded2 = store.load_recent("channel", "#Main", 10).expect("reload 2");
+        assert!(!reloaded2[0].is_starred);
     }
 }

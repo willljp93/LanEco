@@ -178,6 +178,56 @@ pub struct WindowPlacementSnapshot {
     pub is_normal_rect: bool,
 }
 
+pub const DEFAULT_ACCENT_RGB: (u8, u8, u8) = (0x00, 0x78, 0xD4);
+
+/// Convierte DWORD `0xAABBGGRR` de `HKCU\Software\Microsoft\Windows\DWM\AccentColor` a `(R, G, B)`.
+pub fn parse_dwm_abgr_to_rgb(dword: u32) -> (u8, u8, u8) {
+    let r = (dword & 0xFF) as u8;
+    let g = ((dword >> 8) & 0xFF) as u8;
+    let b = ((dword >> 16) & 0xFF) as u8;
+    (r, g, b)
+}
+
+/// Convierte DWORD `0xAARRGGBB` de `ColorizationColor` a `(R, G, B)`.
+pub fn parse_dwm_colorization_to_rgb(dword: u32) -> (u8, u8, u8) {
+    let r = ((dword >> 16) & 0xFF) as u8;
+    let g = ((dword >> 8) & 0xFF) as u8;
+    let b = (dword & 0xFF) as u8;
+    (r, g, b)
+}
+
+/// Detecta si la configuración regional de Windows usa reloj de 24 h (`true`) o 12 h (`false`).
+pub fn parse_windows_is_24h(i_time: Option<&str>, s_time_format: Option<&str>) -> Option<bool> {
+    if let Some(fmt) = s_time_format {
+        let trimmed = fmt.trim();
+        if !trimmed.is_empty() {
+            if trimmed.contains('H') {
+                return Some(true);
+            }
+            if trimmed.contains('h') {
+                return Some(false);
+            }
+        }
+    }
+    match i_time.map(str::trim) {
+        Some("1") => Some(true),
+        Some("0") => Some(false),
+        _ => None,
+    }
+}
+
+/// Algoritmo de Howard Hinnant para convertir fecha gregoriana a días desde época Unix.
+pub fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = (y - era * 400) as u64;
+    let m = u64::from(month);
+    let d = u64::from(day);
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe as i64 - 719_468
+}
+
 #[cfg(windows)]
 mod win32_impl {
     use super::{BackdropReport, WinSystemEvent, WindowPlacementSnapshot};
@@ -319,6 +369,107 @@ mod win32_impl {
         };
         let _ = unsafe { RegCloseKey(hkey) };
         query_res == ERROR_SUCCESS && value_type == REG_DWORD && data_len == 4 && data == 0
+    }
+
+    pub fn windows_accent_color_rgb() -> (u8, u8, u8) {
+        let subkey = w!("Software\\Microsoft\\Windows\\DWM");
+        let mut hkey = HKEY::default();
+        let status =
+            unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, subkey, Some(0), KEY_READ, &mut hkey) };
+        if status != ERROR_SUCCESS {
+            return super::DEFAULT_ACCENT_RGB;
+        }
+        let read_dword = |name: PCWSTR| -> Option<u32> {
+            let mut value_type = REG_VALUE_TYPE::default();
+            let mut data: u32 = 0;
+            let mut data_len = size_of::<u32>() as u32;
+            let res = unsafe {
+                RegQueryValueExW(
+                    hkey,
+                    name,
+                    None,
+                    Some(&mut value_type),
+                    Some((&mut data as *mut u32).cast::<u8>()),
+                    Some(&mut data_len),
+                )
+            };
+            if res == ERROR_SUCCESS && value_type == REG_DWORD && data_len == 4 {
+                Some(data)
+            } else {
+                None
+            }
+        };
+        let accent = read_dword(w!("AccentColor"))
+            .filter(|v| (*v & 0x00FF_FFFF) != 0)
+            .map(super::parse_dwm_abgr_to_rgb)
+            .or_else(|| {
+                read_dword(w!("ColorizationColor"))
+                    .filter(|v| (*v & 0x00FF_FFFF) != 0)
+                    .map(super::parse_dwm_colorization_to_rgb)
+            })
+            .unwrap_or(super::DEFAULT_ACCENT_RGB);
+        let _ = unsafe { RegCloseKey(hkey) };
+        accent
+    }
+
+    fn read_hkcu_sz(subkey: PCWSTR, name: PCWSTR) -> Option<String> {
+        let mut hkey = HKEY::default();
+        let status =
+            unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, subkey, Some(0), KEY_READ, &mut hkey) };
+        if status != ERROR_SUCCESS {
+            return None;
+        }
+        let mut value_type = REG_VALUE_TYPE::default();
+        let mut buf = [0u16; 64];
+        let mut data_len = (buf.len() * size_of::<u16>()) as u32;
+        let res = unsafe {
+            RegQueryValueExW(
+                hkey,
+                name,
+                None,
+                Some(&mut value_type),
+                Some(buf.as_mut_ptr().cast::<u8>()),
+                Some(&mut data_len),
+            )
+        };
+        let _ = unsafe { RegCloseKey(hkey) };
+        if res == ERROR_SUCCESS && value_type == REG_SZ && data_len >= 2 {
+            let u16_len = (data_len as usize / 2).min(buf.len());
+            let end = buf[..u16_len]
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(u16_len);
+            Some(String::from_utf16_lossy(&buf[..end]))
+        } else {
+            None
+        }
+    }
+
+    pub fn is_windows_24h_time() -> bool {
+        let subkey = w!("Control Panel\\International");
+        let s_fmt = read_hkcu_sz(subkey, w!("sTimeFormat"));
+        let i_time = read_hkcu_sz(subkey, w!("iTime"));
+        super::parse_windows_is_24h(i_time.as_deref(), s_fmt.as_deref()).unwrap_or(true)
+    }
+
+    pub fn local_utc_offset_secs() -> i64 {
+        let st = unsafe { GetLocalTime() };
+        let days = super::days_from_civil(
+            i64::from(st.wYear),
+            u32::from(st.wMonth),
+            u32::from(st.wDay),
+        );
+        let local_secs = days * 86_400
+            + i64::from(st.wHour) * 3_600
+            + i64::from(st.wMinute) * 60
+            + i64::from(st.wSecond);
+        let utc_secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(local_secs);
+        let raw_diff = local_secs - utc_secs;
+        let rounded_min = ((raw_diff as f64) / 60.0).round() as i64;
+        (rounded_min * 60).clamp(-14 * 3_600, 14 * 3_600)
     }
 
     pub fn is_windows_reduced_motion() -> bool {
@@ -1835,6 +1986,15 @@ mod win32_impl {
     pub fn is_windows_dark_mode() -> bool {
         false
     }
+    pub fn windows_accent_color_rgb() -> (u8, u8, u8) {
+        super::DEFAULT_ACCENT_RGB
+    }
+    pub fn is_windows_24h_time() -> bool {
+        true
+    }
+    pub fn local_utc_offset_secs() -> i64 {
+        0
+    }
     pub fn is_windows_reduced_motion() -> bool {
         false
     }
@@ -1928,10 +2088,46 @@ pub use win32_impl::{
     cancel_voice_recording, dpapi_protect, dpapi_unprotect, enable_drag_drop_by_title,
     enumerate_monitor_work_areas, flash_taskbar_by_title, get_window_placement_by_title,
     idle_seconds, is_firewall_rule_present, is_fullscreen_app_active, is_ptt_hotkey_pressed,
-    is_windows_dark_mode, is_windows_reduced_motion, local_hour_24, open_external_url,
-    open_local_file, open_native_emoji_picker, register_windows_toast_identity,
-    request_firewall_rule_uac, restrict_profile_dir_acl, reveal_in_explorer,
-    set_window_appearance_by_title, set_windows_startup, shake_window_by_title,
-    show_toast_notification, start_system_event_listener, start_voice_recording,
-    stop_and_save_voice_recording,
+    is_windows_24h_time, is_windows_dark_mode, is_windows_reduced_motion, local_hour_24,
+    local_utc_offset_secs, open_external_url, open_local_file, open_native_emoji_picker,
+    register_windows_toast_identity, request_firewall_rule_uac, restrict_profile_dir_acl,
+    reveal_in_explorer, set_window_appearance_by_title, set_windows_startup,
+    shake_window_by_title, show_toast_notification, start_system_event_listener,
+    start_voice_recording, stop_and_save_voice_recording, windows_accent_color_rgb,
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_dwm_abgr_and_colorization_rgb() {
+        // 0xAABBGGRR -> R=0xD4, G=0x78, B=0x00
+        assert_eq!(parse_dwm_abgr_to_rgb(0xFF00_78D4), (0xD4, 0x78, 0x00));
+        // #0078D4 en ABGR es 0xFFD47800
+        assert_eq!(parse_dwm_abgr_to_rgb(0xFFD4_7800), (0x00, 0x78, 0xD4));
+        // ColorizationColor es 0xAARRGGBB
+        assert_eq!(
+            parse_dwm_colorization_to_rgb(0xC400_78D4),
+            (0x00, 0x78, 0xD4)
+        );
+    }
+
+    #[test]
+    fn detects_windows_time_format_12h_and_24h() {
+        assert_eq!(parse_windows_is_24h(Some("1"), Some("HH:mm")), Some(true));
+        assert_eq!(
+            parse_windows_is_24h(Some("0"), Some("h:mm tt")),
+            Some(false)
+        );
+        assert_eq!(parse_windows_is_24h(Some("1"), None), Some(true));
+        assert_eq!(parse_windows_is_24h(Some("0"), None), Some(false));
+        assert_eq!(parse_windows_is_24h(None, None), None);
+    }
+
+    #[test]
+    fn computes_days_from_civil_correctly() {
+        assert_eq!(days_from_civil(1970, 1, 1), 0);
+        assert_eq!(days_from_civil(2022, 1, 8), 19_000);
+    }
+}
