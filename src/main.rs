@@ -383,7 +383,7 @@ fn recompute_message_groups(model: &VecModel<ChatMessageItem>, is_channel: bool,
     if count == 0 {
         return;
     }
-    let mut rows: Vec<ChatMessageItem> = (0..count).filter_map(|i| model.row_data(i)).collect();
+    let rows: Vec<ChatMessageItem> = (0..count).filter_map(|i| model.row_data(i)).collect();
     let len = rows.len();
     let mut author_keys: HashMap<String, String> = HashMap::new();
     for r in &rows {
@@ -558,6 +558,7 @@ fn format_day_label_with_offset(ts_ms: u64, now_ms: u64, offset_secs: i64) -> St
     }
 }
 
+#[cfg(test)]
 fn format_day_label(ts_ms: u64, now_ms: u64) -> String {
     format_day_label_with_offset(ts_ms, now_ms, 0)
 }
@@ -3791,8 +3792,7 @@ fn run() -> Result<()> {
                         });
                     }
                 }
-                suggestions
-                    .sort_by(|a, b| a.nickname.to_lowercase().cmp(&b.nickname.to_lowercase()));
+                suggestions.sort_by_key(|a| a.nickname.to_lowercase());
                 suggestions.truncate(8);
                 if suggestions.is_empty() {
                     ui.set_show_mention_suggestions(false);
