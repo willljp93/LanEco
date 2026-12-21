@@ -291,21 +291,20 @@ mod impl_os {
         SetStretchBltMode, StretchBlt,
     };
     use windows::Win32::Media::MediaFoundation::{
-        ICodecAPI, IMF2DBuffer, IMFActivate, IMFMediaBuffer, IMFMediaEvent, IMFMediaEventGenerator,
-        IMFMediaType, IMFSample, IMFTransform, MEDIA_EVENT_GENERATOR_GET_EVENT_FLAGS,
-        METransformHaveOutput, METransformNeedInput, MF_E_NO_EVENTS_AVAILABLE,
-        MF_E_TRANSFORM_NEED_MORE_INPUT, MF_E_TRANSFORM_STREAM_CHANGE, MF_MT_AVG_BITRATE,
-        MF_MT_DEFAULT_STRIDE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE,
-        MF_MT_MAJOR_TYPE, MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE, MF_TRANSFORM_ASYNC,
-        MF_TRANSFORM_ASYNC_UNLOCK, MF_VERSION, MFCreateMediaType, MFCreateMemoryBuffer,
-        MFCreateSample, MFMediaType_Video, MFSTARTUP_NOSOCKET, MFSampleExtension_CleanPoint,
-        MFShutdown, MFStartup, MFT_CATEGORY_VIDEO_DECODER, MFT_CATEGORY_VIDEO_ENCODER,
-        MFT_ENUM_FLAG_ASYNCMFT, MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_LOCALMFT,
-        MFT_ENUM_FLAG_SORTANDFILTER, MFT_ENUM_FLAG_SYNCMFT, MFT_MESSAGE_COMMAND_FLUSH,
-        MFT_MESSAGE_COMMAND_START_OF_STREAM, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
-        MFT_OUTPUT_DATA_BUFFER, MFT_OUTPUT_STREAM_PROVIDES_SAMPLES, MFT_REGISTER_TYPE_INFO,
-        MFTEnumEx, MFVideoFormat_AV1, MFVideoFormat_H264, MFVideoFormat_HEVC, MFVideoFormat_NV12,
-        MFVideoInterlace_Progressive,
+        ICodecAPI, IMF2DBuffer, IMFActivate, IMFMediaEvent, IMFMediaEventGenerator, IMFMediaType,
+        IMFSample, IMFTransform, MEDIA_EVENT_GENERATOR_GET_EVENT_FLAGS, METransformHaveOutput,
+        METransformNeedInput, MF_E_NO_EVENTS_AVAILABLE, MF_E_TRANSFORM_NEED_MORE_INPUT,
+        MF_E_TRANSFORM_STREAM_CHANGE, MF_MT_AVG_BITRATE, MF_MT_DEFAULT_STRIDE, MF_MT_FRAME_RATE,
+        MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_PIXEL_ASPECT_RATIO,
+        MF_MT_SUBTYPE, MF_TRANSFORM_ASYNC, MF_TRANSFORM_ASYNC_UNLOCK, MF_VERSION, MFCreateMediaType,
+        MFCreateMemoryBuffer, MFCreateSample, MFMediaType_Video, MFSTARTUP_NOSOCKET,
+        MFSampleExtension_CleanPoint, MFShutdown, MFStartup, MFT_CATEGORY_VIDEO_DECODER,
+        MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG, MFT_ENUM_FLAG_ASYNCMFT, MFT_ENUM_FLAG_HARDWARE,
+        MFT_ENUM_FLAG_LOCALMFT, MFT_ENUM_FLAG_SORTANDFILTER, MFT_ENUM_FLAG_SYNCMFT,
+        MFT_MESSAGE_COMMAND_FLUSH, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
+        MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_OUTPUT_DATA_BUFFER,
+        MFT_OUTPUT_STREAM_PROVIDES_SAMPLES, MFT_REGISTER_TYPE_INFO, MFTEnumEx, MFVideoFormat_AV1,
+        MFVideoFormat_H264, MFVideoFormat_HEVC, MFVideoFormat_NV12, MFVideoInterlace_Progressive,
     };
     use windows::Win32::System::Com::{
         COINIT_MULTITHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize,
@@ -375,6 +374,7 @@ mod impl_os {
         let mut count: u32 = 0;
         let in_ptr = input_type.map(|t| t as *const MFT_REGISTER_TYPE_INFO);
         let out_ptr = output_type.map(|t| t as *const MFT_REGISTER_TYPE_INFO);
+        let flags = MFT_ENUM_FLAG(flags);
         // SAFETY: MFTEnumEx asigna un array COM liberado con CoTaskMemFree debajo.
         let hr = unsafe { MFTEnumEx(category, flags, in_ptr, out_ptr, &mut ptr, &mut count) };
         if hr.is_err() || ptr.is_null() || count == 0 {
@@ -1129,7 +1129,7 @@ mod impl_os {
             pEvents: ManuallyDrop::new(None),
         };
         let mut status: u32 = 0;
-        let res = unsafe { mft.ProcessOutput(0, 1, &mut out_buf, &mut status) };
+        let res = unsafe { mft.ProcessOutput(0, std::slice::from_mut(&mut out_buf), &mut status) };
         let sample_opt = unsafe { ManuallyDrop::take(&mut out_buf.pSample) };
         let _events = unsafe { ManuallyDrop::take(&mut out_buf.pEvents) };
         res?;
@@ -1298,7 +1298,7 @@ mod impl_os {
 
             unsafe {
                 let _ = mft.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0);
-                let _ = mft.ProcessMessage(MFT_MESSAGE_COMMAND_START_OF_STREAM, 0);
+                let _ = mft.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0);
             }
 
             let info = unsafe { mft.GetOutputStreamInfo(out_id) }
@@ -1347,7 +1347,8 @@ mod impl_os {
             let dur = 10_000_000i64 / (self.fps.max(1) as i64);
             let sample = alloc_sample_from_bytes(&nv12, pts_100ns, dur)?;
 
-            if let Some(ref event_gen_ref) = self.event_gen {
+            let event_gen = self.event_gen.clone();
+            if let Some(event_gen_ref) = event_gen {
                 let mut guard_iters = 0usize;
                 while self.async_need_input == 0 && guard_iters < 32 {
                     guard_iters += 1;
@@ -1547,7 +1548,7 @@ mod impl_os {
                     .ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0);
                 let _ = dec
                     .mft
-                    .ProcessMessage(MFT_MESSAGE_COMMAND_START_OF_STREAM, 0);
+                    .ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0);
             }
             Ok(dec)
         }
@@ -1624,7 +1625,8 @@ mod impl_os {
             pts_100ns: i64,
         ) -> Result<Option<(u32, u32, Vec<u8>)>> {
             let sample = alloc_sample_from_bytes(payload, pts_100ns, 333_333)?;
-            if let Some(ref event_gen_ref) = self.event_gen {
+            let event_gen = self.event_gen.clone();
+            if let Some(event_gen_ref) = event_gen {
                 let mut iters = 0usize;
                 while self.async_need_input == 0 && iters < 32 {
                     iters += 1;
@@ -1966,6 +1968,18 @@ mod impl_os {
             }
         }
     }
+
+    // SAFETY: Cada sesión DXGI y pipeline Media Foundation se usa en un único hilo dedicado o
+    // bajo `Mutex`, y `MfGuard` inicializa COM en modo multihilo (`COINIT_MULTITHREADED`).
+    unsafe impl Send for DxgiCaptureSession {}
+    // SAFETY: Mft encoder usado exclusivamente desde el hilo propietario o protegido por `Mutex`.
+    unsafe impl Send for MfVideoEncoder {}
+    // SAFETY: Mft decoder usado exclusivamente bajo `Mutex` con COM MTA inicializado.
+    unsafe impl Send for MfVideoDecoder {}
+    // SAFETY: Pipeline de captura movible al hilo dedicado de captura remota.
+    unsafe impl Send for RemoteCapturePipeline {}
+    // SAFETY: Pipeline decodificador protegido por `Arc<Mutex<Option<RemoteDecoderPipeline>>>`.
+    unsafe impl Send for RemoteDecoderPipeline {}
 }
 
 #[cfg(not(windows))]

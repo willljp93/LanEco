@@ -3309,8 +3309,9 @@ fn run() -> Result<()> {
     let voice_state = Arc::new(Mutex::new(VoiceCallSession::default()));
     let live_voice_playback: Arc<Mutex<Option<LiveVoicePlayback>>> = Arc::new(Mutex::new(None));
     let remote_state = Arc::new(Mutex::new(RemoteShared::default()));
-    let remote_viewer_owner: Rc<RefCell<Option<RemoteViewerWindow>>> = Rc::new(RefCell::new(None));
-    let remote_pill_owner: Rc<RefCell<Option<RemoteSharePill>>> = Rc::new(RefCell::new(None));
+    let remote_viewer_owner: Rc<RefCell<Option<Rc<RemoteViewerWindow>>>> =
+        Rc::new(RefCell::new(None));
+    let remote_pill_owner: Rc<RefCell<Option<Rc<RemoteSharePill>>>> = Rc::new(RefCell::new(None));
     let current_status = Arc::new(Mutex::new(init_status));
     {
         let h_init = p2p_handle.clone();
@@ -9284,11 +9285,12 @@ fn run() -> Result<()> {
             let ui_weak_vw = main_window.as_weak();
             let p2p_vw = p2p_handle.clone();
             let rt_vw = rt.handle().clone();
-            Rc::new(move || -> RemoteViewerWindow {
+            Rc::new(move || -> Rc<RemoteViewerWindow> {
                 if let Some(existing) = viewer_owner.borrow().clone() {
                     return existing;
                 }
                 let win = RemoteViewerWindow::new().expect("crear RemoteViewerWindow");
+                let win = Rc::new(win);
                 if let Ok(mut rs) = remote_vw.lock() {
                     rs.viewer_weak = Some(win.as_weak());
                 }
@@ -9405,11 +9407,12 @@ fn run() -> Result<()> {
             let ui_weak_pl = main_window.as_weak();
             let p2p_pl = p2p_handle.clone();
             let rt_pl = rt.handle().clone();
-            Rc::new(move || -> RemoteSharePill {
+            Rc::new(move || -> Rc<RemoteSharePill> {
                 if let Some(existing) = pill_owner.borrow().clone() {
                     return existing;
                 }
                 let pill = RemoteSharePill::new().expect("crear RemoteSharePill");
+                let pill = Rc::new(pill);
                 if let Ok(mut rs) = remote_pl.lock() {
                     rs.pill_weak = Some(pill.as_weak());
                 }
