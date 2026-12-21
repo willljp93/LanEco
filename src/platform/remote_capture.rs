@@ -223,13 +223,13 @@ pub fn nv12_to_rgba(nv12: &[u8], stride: usize, width: u32, height: u32) -> Resu
 fn bgra_crop_scale_into(
     src: &[u8],
     src_pitch: usize,
-    src_w: u32,
-    src_h: u32,
+    src_size: (u32, u32),
     crop: (u32, u32, u32, u32),
-    dst_w: u32,
-    dst_h: u32,
+    dst_size: (u32, u32),
     out_bgra: &mut Vec<u8>,
 ) -> bool {
+    let (src_w, src_h) = src_size;
+    let (dst_w, dst_h) = dst_size;
     let (cx, cy, cw, ch) = crop;
     let cw = cw.min(src_w.saturating_sub(cx)).max(1);
     let ch = ch.min(src_h.saturating_sub(cy)).max(1);
@@ -286,7 +286,7 @@ mod impl_os {
     };
     use windows::Win32::Graphics::Gdi::{
         BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC,
-        DIB_RGB_COLORS, DeleteDC, DeleteObject, EnumDisplayMonitors, GetDIBits, GetDC,
+        DIB_RGB_COLORS, DeleteDC, DeleteObject, EnumDisplayMonitors, GetDC, GetDIBits,
         GetMonitorInfoW, HALFTONE, HDC, HMONITOR, MONITORINFO, ReleaseDC, SRCCOPY, SelectObject,
         SetStretchBltMode, StretchBlt,
     };
@@ -806,11 +806,9 @@ mod impl_os {
             let all_black = bgra_crop_scale_into(
                 src_slice,
                 row_pitch,
-                desc.Width,
-                desc.Height,
+                (desc.Width, desc.Height),
                 (cx, cy, cw, ch),
-                dst_w,
-                dst_h,
+                (dst_w, dst_h),
                 bgra_scratch,
             );
             unsafe { self.context.Unmap(staging_tex, 0) };
@@ -1359,12 +1357,12 @@ mod impl_os {
             let dur = 10_000_000i64 / (self.fps.max(1) as i64);
             let sample = alloc_sample_from_bytes(&nv12, pts_100ns, dur)?;
 
-            if let Some(ref gen) = self.event_gen {
+            if let Some(ref event_gen_ref) = self.event_gen {
                 let mut guard_iters = 0usize;
                 while self.async_need_input == 0 && guard_iters < 32 {
                     guard_iters += 1;
                     let ev: IMFMediaEvent = unsafe {
-                        gen.GetEvent(MEDIA_EVENT_GENERATOR_GET_EVENT_FLAGS(0))
+                        event_gen_ref.GetEvent(MEDIA_EVENT_GENERATOR_GET_EVENT_FLAGS(0))
                     }
                     .map_err(|e| anyhow!("Error esperando METransformNeedInput: {e}"))?;
                     let et = unsafe { ev.GetType() }.unwrap_or(0);
@@ -1393,7 +1391,7 @@ mod impl_os {
                     } else {
                         MEDIA_EVENT_GENERATOR_GET_EVENT_FLAGS(1)
                     };
-                    let ev = match unsafe { gen.GetEvent(flags) } {
+                    let ev = match unsafe { event_gen_ref.GetEvent(flags) } {
                         Ok(ev) => ev,
                         Err(e) if e.code() == MF_E_NO_EVENTS_AVAILABLE => break,
                         Err(e) => return Err(anyhow!("GetEvent salida encoder falló: {e}")),
@@ -1633,12 +1631,14 @@ mod impl_os {
             pts_100ns: i64,
         ) -> Result<Option<(u32, u32, Vec<u8>)>> {
             let sample = alloc_sample_from_bytes(payload, pts_100ns, 333_333)?;
-            if let Some(ref gen) = self.event_gen {
+            if let Some(ref event_gen_ref) = self.event_gen {
                 let mut iters = 0usize;
                 while self.async_need_input == 0 && iters < 32 {
                     iters += 1;
-                    let ev = unsafe { gen.GetEvent(MEDIA_EVENT_GENERATOR_GET_EVENT_FLAGS(0)) }
-                        .map_err(|e| anyhow!("Error esperando entrada decoder: {e}"))?;
+                    let ev = unsafe {
+                        event_gen_ref.GetEvent(MEDIA_EVENT_GENERATOR_GET_EVENT_FLAGS(0))
+                    }
+                    .map_err(|e| anyhow!("Error esperando entrada decoder: {e}"))?;
                     let et = unsafe { ev.GetType() }.unwrap_or(0);
                     if et == METransformNeedInput.0 as u32 {
                         self.async_need_input += 1;
@@ -1660,7 +1660,7 @@ mod impl_os {
                     } else {
                         MEDIA_EVENT_GENERATOR_GET_EVENT_FLAGS(1)
                     };
-                    let ev = match unsafe { gen.GetEvent(flags) } {
+                    let ev = match unsafe { event_gen_ref.GetEvent(flags) } {
                         Ok(ev) => ev,
                         Err(e) if e.code() == MF_E_NO_EVENTS_AVAILABLE => break,
                         Err(e) => return Err(anyhow!("GetEvent salida decoder falló: {e}")),
@@ -2138,11 +2138,9 @@ mod tests {
         let all_black = bgra_crop_scale_into(
             &bgra,
             (w * 4) as usize,
-            w,
-            h,
+            (w, h),
             (0, 0, w, h),
-            4,
-            2,
+            (4, 2),
             &mut scaled,
         );
         assert!(!all_black);

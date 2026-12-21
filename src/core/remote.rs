@@ -160,9 +160,9 @@ impl RemoteQuality {
             Self::SlowWifi => (854, 480, 10, 1_200),
             Self::Smooth => (1024, 576, 15, 2_000),
             Self::Sharp => (
-                base.target_width.max(1280).min(1920),
-                base.target_height.max(720).min(1080),
-                base.target_fps.max(20).min(30),
+                base.target_width.clamp(1280, 1920),
+                base.target_height.clamp(720, 1080),
+                base.target_fps.clamp(20, 30),
                 if both_hw { 8_000 } else { 3_500 },
             ),
             Self::Auto => (
@@ -679,6 +679,7 @@ impl RemoteSessionController {
         Ok(session_id)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn receive_incoming(
         &mut self,
         enabled: bool,
