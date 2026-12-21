@@ -708,6 +708,8 @@ fn sync_selection_counter(ui: &MainWindow) {
 
 fn apply_tombstone_to_item(row: &mut ChatMessageItem, placeholder: &str) {
     row.is_deleted = true;
+    row.is_forwarded = false;
+    row.forward_sender = "".into();
     row.is_selected = false;
     row.is_edited = false;
     row.is_pinned = false;
@@ -835,6 +837,8 @@ fn empty_chat_message_item() -> ChatMessageItem {
         is_own: false,
         is_edited: false,
         is_deleted: false,
+        is_forwarded: false,
+        forward_sender: "".into(),
         is_selected: false,
         is_pinned: false,
         is_starred: false,
@@ -1001,7 +1005,8 @@ fn active_scope_tuple(ui: &MainWindow) -> (&'static str, String) {
 }
 
 fn format_pinned_banner_snippet(msg: &StoredMessage) -> String {
-    let (_, _, clean) = extract_quote_prefix(&msg.body);
+    let (_, _, unfwd) = extract_forward_prefix(&msg.body);
+    let (_, _, clean) = extract_quote_prefix(unfwd);
     if parse_poll_body(clean).is_some() {
         "Encuesta fijada".to_string()
     } else {
@@ -1183,10 +1188,15 @@ fn build_chat_item(
     has_avatar: bool,
     playing_audio_path: &str,
 ) -> ChatMessageItem {
-    let (reply_sender, reply_text, inner_body) = if is_system {
-        (String::new(), String::new(), body)
+    let (is_forwarded, forward_sender, unfwd_body) = if is_system {
+        (false, String::new(), body)
     } else {
-        extract_quote_prefix(body)
+        extract_forward_prefix(body)
+    };
+    let (reply_sender, reply_text, inner_body) = if is_system {
+        (String::new(), String::new(), unfwd_body)
+    } else {
+        extract_quote_prefix(unfwd_body)
     };
 
     let mut item = empty_chat_message_item();
@@ -1205,6 +1215,8 @@ fn build_chat_item(
     item.is_system = is_system;
     item.is_own = is_own;
     item.is_edited = is_edited;
+    item.is_forwarded = is_forwarded;
+    item.forward_sender = forward_sender.into();
     let akey = if !sender_id.is_empty() {
         sender_id
     } else {
@@ -4433,12 +4445,18 @@ fn run() -> Result<()> {
                 return Ok(false);
             }
 
-            let fwd_text = if base_content.starts_with("[Reenviado") {
-                base_content
-            } else if sender_str.is_empty() {
-                format!("[Reenviado] {base_content}")
+            let (_, existing_fwd_sender, stripped_content) = extract_forward_prefix(&base_content);
+            let fwd_sender = if !existing_fwd_sender.is_empty() {
+                existing_fwd_sender
             } else {
-                format!("[Reenviado de {sender_str}] {base_content}")
+                sender_str
+            };
+            let fwd_text = if stripped_content.trim().is_empty() {
+                return Ok(false);
+            } else if fwd_sender.is_empty() {
+                format!("[Reenviado] {stripped_content}")
+            } else {
+                format!("[Reenviado de {fwd_sender}] {stripped_content}")
             };
 
             let wire_id = random_wire_id();
@@ -4581,9 +4599,14 @@ fn run() -> Result<()> {
                         && !row.is_system
                         && !row.is_deleted
                     {
+                        let orig_sender = if row.is_forwarded {
+                            row.forward_sender.to_string()
+                        } else {
+                            row.sender.to_string()
+                        };
                         items.push(ForwardItemInput {
                             raw_text: row.text.to_string(),
-                            orig_sender: row.sender.to_string(),
+                            orig_sender,
                             link_url: row.link_url.to_string(),
                             code_lang: row.code_lang.to_string(),
                             code_body: row.code_body.to_string(),
@@ -7211,7 +7234,8 @@ fn run() -> Result<()> {
                             };
                             (k, m.scope_name.clone())
                         };
-                        let (_, _, clean) = extract_quote_prefix(&m.body);
+                        let (_, _, unfwd) = extract_forward_prefix(&m.body);
+                        let (_, _, clean) = extract_quote_prefix(unfwd);
                         let snippet: String = clean.replace('\n', " ").chars().take(120).collect();
                         let ts = if show_ts {
                             format_ts_from_ms(m.timestamp_unix_ms, short_ts)
@@ -10574,10 +10598,14 @@ mod ui_regression_tests {
         let app_slint = include_str!("../ui/app.slint");
         let chat_view = include_str!("../ui/ChatView.slint");
         let bubble = include_str!("../ui/MessageBubble.slint");
+        let sidebar = include_str!("../ui/Sidebar.slint");
         let theme = include_str!("../ui/theme.slint");
         assert!(!app_slint.contains("ov-gsearch"));
         assert!(!app_slint.contains("Buscar en todo (Ctrl+K)"));
-        assert!(app_slint.contains("Mensajería (WA/TG)"));
+        assert!(app_slint.contains("\"Mensajería\""));
+        assert!(!app_slint.contains("Mensajería (WA/TG)"));
+        assert!(!theme.contains("Mensajería (WA/TG)"));
+        assert!(!bubble.contains("Mensajería (WA/TG)"));
         assert!(app_slint.contains("Formato de hora"));
         assert!(app_slint.contains("Seguir sistema"));
         assert!(app_slint.contains("Sistema (Windows)"));
@@ -10587,6 +10615,16 @@ mod ui_regression_tests {
         assert!(app_slint.contains("Quitar destacado"));
         assert!(app_slint.contains("reply-to-color"));
         assert!(app_slint.contains("Theme.accent-ink"));
+        assert!(theme.contains("export global DropdownState"));
+        assert!(theme.contains("export component AppComboBox"));
+        assert!(theme.contains("scroll-event(event) =>"));
+        assert!(!app_slint.contains(" ComboBox,"));
+        assert!(!app_slint.contains("    ComboBox {"));
+        assert!(!sidebar.contains(" ComboBox,"));
+        assert!(!sidebar.contains(" ComboBox "));
+        assert!(!sidebar.contains(" ComboBox {"));
+        assert!(sidebar.contains("AppComboBox {"));
+        assert!(!sidebar.contains("ch == \"#Main\" ? Theme.border-strong"));
         assert!(!bubble.contains("layout-style == 5"));
         assert!(!bubble.contains("is-wa"));
         assert!(!bubble.contains("is-tg"));
@@ -10594,6 +10632,8 @@ mod ui_regression_tests {
         assert!(!theme.contains("wa-accent"));
         assert!(!theme.contains("tg-accent"));
         assert!(bubble.contains("is-messenger"));
+        assert!(bubble.contains("is-forwarded"));
+        assert!(bubble.contains("Reenviado de "));
         assert!(bubble.contains("react-more-count"));
         assert!(bubble.contains("quote-jump-requested"));
         assert!(bubble.contains("has-mention"));
@@ -10604,6 +10644,54 @@ mod ui_regression_tests {
         assert!(chat_view.contains("emoji-reaction-mode"));
         assert!(chat_view.contains("mention-suggestions"));
         assert!(chat_view.contains("Mencionar a alguien"));
+    }
+
+    #[test]
+    fn forwarded_messages_separate_origin_without_polluting_body() {
+        let item = super::build_chat_item(
+            1,
+            10,
+            "10",
+            "peer1",
+            "peer1full",
+            "Carlos",
+            "10:15".to_string(),
+            "[Reenviado de Lucía] Revisa este enlace https://laneco.local/guia",
+            false,
+            false,
+            false,
+            slint::Image::default(),
+            false,
+            "",
+        );
+        assert!(item.is_forwarded);
+        assert_eq!(item.forward_sender.as_str(), "Lucía");
+        assert_eq!(
+            item.text.as_str(),
+            "Revisa este enlace https://laneco.local/guia"
+        );
+        assert!(!item.text.as_str().contains("[Reenviado"));
+        assert_eq!(item.link_url.as_str(), "https://laneco.local/guia");
+
+        let legacy_anon = super::build_chat_item(
+            2,
+            11,
+            "11",
+            "peer2",
+            "peer2full",
+            "Marta",
+            "10:16".to_string(),
+            "[Reenviado] Texto original sin autor",
+            false,
+            false,
+            false,
+            slint::Image::default(),
+            false,
+            "",
+        );
+        assert!(legacy_anon.is_forwarded);
+        assert_eq!(legacy_anon.forward_sender.as_str(), "");
+        assert_eq!(legacy_anon.text.as_str(), "Texto original sin autor");
     }
 
     #[test]

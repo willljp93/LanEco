@@ -2,7 +2,6 @@ import {
     AboutSlint,
     LineEdit,
     Button,
-    ComboBox,
     ScrollView,
     Palette,
 } from "std-widgets.slint";
@@ -23,9 +22,11 @@ import {
     SteppedPercentSlider,
     SettingsCard,
     TooltipBar,
+    DropdownState,
     SlashCommandItem,
     EmojiItem,
     MentionSuggestionItem,
+    AppComboBox
 } from "./theme.slint";
 export {
     PeerItem,
@@ -397,14 +398,8 @@ export component MainWindow inherits Window {
     property <bool> context-msg-is-pinned: false;
     property <bool> context-msg-is-starred: false;
     property <bool> context-msg-is-edited: false;
-    property <bool> context-msg-is-deleted: false;
-    property <string> context-msg-full-ts: "";
-    property <int> context-msg-delivery: 2;
-    property <string> context-msg-file-meta: "";
-    property <string> context-msg-react-summary: "";
-    property <color> context-msg-author-color: Theme.accent-ink;
-    property <length> context-msg-x: 0px;
-    property <length> context-msg-y: 0px;
+    property <bool> context-msg-is-forwarded: false;
+    property <string> context-msg-fwd-sender: "";
     property <bool> show-msg-info: false;
     property <bool> show-forward-modal: false;
     property <bool> forward-is-batch: false;
@@ -425,6 +420,7 @@ export component MainWindow inherits Window {
     property <length> active-details-width: root.right-is-overlay ? Math.min(300px, Math.max(244px, root.width - 56px)) : (root.width < 1180px ? 268px : 296px);
 
     changed show-settings => {
+        DropdownState.close();
         TooltipBar.clear();
         root.show-header-overflow = false;
         root.context-channel = "";
@@ -462,14 +458,17 @@ export component MainWindow inherits Window {
     }
 
     changed active-channel => {
+        DropdownState.close();
         TooltipBar.clear();
     }
 
     changed private-target-id => {
+        DropdownState.close();
         TooltipBar.clear();
     }
 
     changed width => {
+        DropdownState.close();
         if (self.narrow-left) {
             if (self.width >= self.left-overlay-breakpoint + 24px) {
                 self.narrow-left = false;
@@ -537,6 +536,10 @@ export component MainWindow inherits Window {
                 return EventResult.accept;
             }
             if (ev.text == Key.Escape) {
+                if (DropdownState.active-key != "") {
+                    DropdownState.close();
+                    return EventResult.accept;
+                }
                 if (root.show-discard-confirm) {
                     root.show-discard-confirm = false;
                     root.exit-settings-after-discard = false;
@@ -858,7 +861,7 @@ export component MainWindow inherits Window {
                 emoji-search-changed(q) => { root.emoji-search-changed(q); }
                 mention-suggestion-selected(nick) => { root.mention-suggestion-selected(nick); }
                 notify-toast-requested(msg) => { root.notify-toast-requested(msg); }
-                open-msg-info(snd, txt, full-ts, dlv, is-own, is-ed, is-pin, is-star, fmeta, rsum) => {
+                open-msg-info(snd, txt, full-ts, dlv, is-own, is-ed, is-pin, is-star, is-fwd, fwd-snd, fmeta, rsum) => {
                     root.context-msg-sender = snd;
                     root.context-msg-text = txt;
                     root.context-msg-full-ts = full-ts;
@@ -867,6 +870,8 @@ export component MainWindow inherits Window {
                     root.context-msg-is-edited = is-ed;
                     root.context-msg-is-pinned = is-pin;
                     root.context-msg-is-starred = is-star;
+                    root.context-msg-is-forwarded = is-fwd;
+                    root.context-msg-fwd-sender = fwd-snd;
                     root.context-msg-file-meta = fmeta;
                     root.context-msg-react-summary = rsum;
                     root.show-msg-info = true;
@@ -888,6 +893,7 @@ export component MainWindow inherits Window {
                 message-context-requested(
                     mid, did, wid, snd, txt, url,
                     is-own, has-att, is-pinned, is-starred, is-edited, is-deleted,
+                    is-forwarded, fwd-sender,
                     full-ts, dlv, fmeta, rsum, acol, px, py,
                 ) => {
                     root.context-msg-id = mid;
@@ -902,6 +908,8 @@ export component MainWindow inherits Window {
                     root.context-msg-is-starred = is-starred;
                     root.context-msg-is-edited = is-edited;
                     root.context-msg-is-deleted = is-deleted;
+                    root.context-msg-is-forwarded = is-forwarded;
+                    root.context-msg-fwd-sender = fwd-sender;
                     root.context-msg-full-ts = full-ts;
                     root.context-msg-delivery = dlv;
                     root.context-msg-file-meta = fmeta;
@@ -1725,7 +1733,7 @@ export component MainWindow inherits Window {
                         clicked => {
                             root.forward-is-batch = false;
                             root.forward-text = root.context-msg-text;
-                            root.forward-sender = root.context-msg-sender;
+                            root.forward-sender = root.context-msg-is-forwarded ? root.context-msg-fwd-sender : root.context-msg-sender;
                             root.forward-link-url = root.context-msg-url;
                             root.show-msg-context = false;
                             root.show-forward-modal = true;
@@ -2041,6 +2049,20 @@ export component MainWindow inherits Window {
                             wrap: word-wrap;
                         }
                     }
+                    if root.context-msg-is-forwarded: HorizontalLayout {
+                        spacing: 8px;
+                        Text { text: "Origen:"; color: Theme.text-muted; font-size: Theme.type-secondary; font-weight: 600; }
+                        Text {
+                            text: root.context-msg-fwd-sender != ""
+                                ? ("Reenviado de " + root.context-msg-fwd-sender)
+                                : "Reenviado";
+                            color: Theme.accent-ink;
+                            font-size: Theme.type-secondary;
+                            font-weight: 600;
+                            horizontal-stretch: 1;
+                            overflow: elide;
+                        }
+                    }
                     if root.context-msg-is-edited || root.context-msg-is-pinned || root.context-msg-is-starred: HorizontalLayout {
                         spacing: 8px;
                         Text { text: "Marcas:"; color: Theme.text-muted; font-size: Theme.type-secondary; font-weight: 600; }
@@ -2285,7 +2307,8 @@ export component MainWindow inherits Window {
                         padding: Theme.space-2 + 2px;
                         spacing: 3px;
                         Text {
-                            text: root.forward-is-batch ? root.forward-sender : ("De: " + root.forward-sender);
+                            text: root.forward-is-batch ? root.forward-sender :
+                                (root.forward-sender != "" ? ("De: " + root.forward-sender) : "Reenviado");
                             color: Theme.accent-ink;
                             font-size: Theme.type-caption;
                             font-weight: 700;
@@ -3203,6 +3226,7 @@ export component MainWindow inherits Window {
                     min-height: 0px;
 
                     changed content-y => {
+                        DropdownState.close();
                         if (settings-view.programmatic-target-content-y <= 0px && Math.abs(self.content-y - settings-view.programmatic-target-content-y) < 4px) {
                             settings-view.programmatic-target-content-y = 1px;
                         } else {
@@ -3331,9 +3355,10 @@ export component MainWindow inherits Window {
                                             wrap: word-wrap;
                                             vertical-alignment: center;
                                         }
-                                        ComboBox {
+                                        AppComboBox {
                                             min-width: 0px;
                                             horizontal-stretch: 1;
+                                            dropdown-key: "cfg-lang";
                                             model: ["Español", "English"];
                                             current-index <=> root.settings.language-index;
                                             selected => { root.settings-dirty = true; }
@@ -3505,9 +3530,10 @@ export component MainWindow inherits Window {
                                             wrap: word-wrap;
                                             vertical-alignment: center;
                                         }
-                                        ComboBox {
+                                        AppComboBox {
                                             min-width: 0px;
                                             horizontal-stretch: 1;
+                                            dropdown-key: "cfg-nic";
                                             model: root.nic-options;
                                             current-index <=> root.settings.preferred-nic-index;
                                             selected => { root.settings-dirty = true; }
@@ -3805,9 +3831,10 @@ export component MainWindow inherits Window {
                                             wrap: word-wrap;
                                             vertical-alignment: center;
                                         }
-                                        ComboBox {
+                                        AppComboBox {
                                             min-width: 0px;
                                             horizontal-stretch: 1;
+                                            dropdown-key: "cfg-accept";
                                             model: ["Preguntar siempre", "Auto-aceptar contactos de confianza", "Auto-aceptar menores al límite MB"];
                                             current-index <=> root.settings.accept-policy-index;
                                             selected => { root.settings-dirty = true; }
@@ -3856,9 +3883,10 @@ export component MainWindow inherits Window {
                                             wrap: word-wrap;
                                             vertical-alignment: center;
                                         }
-                                        ComboBox {
+                                        AppComboBox {
                                             min-width: 0px;
                                             horizontal-stretch: 1;
+                                            dropdown-key: "cfg-conflict";
                                             model: ["Renombrar automáticamente", "Sobrescribir", "Omitir"];
                                             current-index <=> root.settings.conflict-policy-index;
                                             selected => { root.settings-dirty = true; }
@@ -4053,9 +4081,10 @@ export component MainWindow inherits Window {
                                             width: settings-view.compact-rows ? 120px : settings-view.label-col-w;
                                             vertical-alignment: center;
                                         }
-                                        ComboBox {
+                                        AppComboBox {
                                             min-width: 0px;
                                             horizontal-stretch: 1;
+                                            dropdown-key: "cfg-theme";
                                             model: ["Sistema (Windows)", "Claro", "Oscuro"];
                                             current-index <=> root.settings.theme-index;
                                             selected => {
@@ -4374,10 +4403,11 @@ export component MainWindow inherits Window {
                                             width: settings-view.compact-rows ? 156px : settings-view.label-col-w;
                                             vertical-alignment: center;
                                         }
-                                        ComboBox {
+                                        AppComboBox {
                                             min-width: 0px;
                                             horizontal-stretch: 1;
-                                            model: ["Compacto", "Burbujas", "Tarjetas modernas", "IRC / Clásico", "Mensajería (WA/TG)"];
+                                            dropdown-key: "cfg-layout";
+                                            model: ["Compacto", "Burbujas", "Tarjetas modernas", "IRC / Clásico", "Mensajería"];
                                             current-index <=> root.settings.layout-index;
                                             selected => {
                                                 root.layout-style = self.current-index;
@@ -4395,9 +4425,10 @@ export component MainWindow inherits Window {
                                             width: settings-view.compact-rows ? 156px : settings-view.label-col-w;
                                             vertical-alignment: center;
                                         }
-                                        ComboBox {
+                                        AppComboBox {
                                             min-width: 0px;
                                             horizontal-stretch: 1;
+                                            dropdown-key: "cfg-density";
                                             model: ["Normal", "Compacta", "Amplia"];
                                             current-index <=> root.settings.message-density;
                                             selected => {
@@ -4416,9 +4447,10 @@ export component MainWindow inherits Window {
                                             width: settings-view.compact-rows ? 156px : settings-view.label-col-w;
                                             vertical-alignment: center;
                                         }
-                                        ComboBox {
+                                        AppComboBox {
                                             min-width: 0px;
                                             horizontal-stretch: 1;
+                                            dropdown-key: "cfg-radius";
                                             model: ["Recto (3 px)", "Medio (8 px)", "Redondeado (15 px)"];
                                             current-index <=> root.settings.bubble-radius;
                                             selected => {
@@ -4437,9 +4469,10 @@ export component MainWindow inherits Window {
                                             width: settings-view.compact-rows ? 156px : settings-view.label-col-w;
                                             vertical-alignment: center;
                                         }
-                                        ComboBox {
+                                        AppComboBox {
                                             min-width: 0px;
                                             horizontal-stretch: 1;
+                                            dropdown-key: "cfg-timefmt";
                                             model: ["Seguir sistema", "24 horas", "12 horas"];
                                             current-index <=> root.settings.time-format-index;
                                             selected => {
@@ -4992,6 +5025,102 @@ export component MainWindow inherits Window {
                                 root.show-settings = false;
                                 root.exit-settings-after-discard = false;
                             }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Capa desplegable global para listas de selección (respeta el material de Apariencia sin recortarse en tarjetas)
+    if DropdownState.active-key != "": Rectangle {
+        width: 100%;
+        height: 100%;
+        background: transparent;
+
+        TouchArea {
+            clicked => { DropdownState.close(); }
+            scroll-event(event) => {
+                DropdownState.close();
+                return EventResult.reject;
+            }
+        }
+
+        Rectangle {
+            property <length> item-h: 32px;
+            property <int> vis-count: Math.min(8, Math.max(1, DropdownState.options.length));
+            property <length> pop-h: Math.min(root.height - 16px, self.vis-count * self.item-h + (self.vis-count - 1) * 2px + 12px);
+            property <length> pop-w: Math.max(148px, Math.min(root.width - 16px, DropdownState.anchor-w));
+            property <bool> open-above: (DropdownState.anchor-y + DropdownState.anchor-h + 4px + self.pop-h) > (root.height - 8px)
+                && (DropdownState.anchor-y - 4px - self.pop-h) >= 8px;
+
+            x: Math.max(8px, Math.min(root.width - self.width - 8px, DropdownState.anchor-x));
+            y: Math.max(8px, Math.min(
+                root.height - self.height - 8px,
+                self.open-above ? (DropdownState.anchor-y - self.height - 4px) : (DropdownState.anchor-y + DropdownState.anchor-h + 4px),
+            ));
+            width: self.pop-w;
+            height: self.pop-h;
+            clip: true;
+            border-radius: Theme.radius-md;
+            background: Theme.glass-base;
+            backdrop-blur: Theme.blur-md;
+            border-width: 1px;
+            border-color: Theme.glass-border;
+            drop-shadow-color: Theme.glass-shadow;
+            drop-shadow-blur: 20px;
+            drop-shadow-offset-y: 6px;
+
+            TouchArea {}
+
+            dd-scroll := ScrollView {
+                width: 100%;
+                height: 100%;
+
+                VerticalLayout {
+                    width: Math.max(100px, dd-scroll.visible-width);
+                    padding: 5px;
+                    spacing: 2px;
+                    alignment: start;
+
+                    for opt[oidx] in DropdownState.options: Rectangle {
+                        height: 32px;
+                        border-radius: Theme.radius-sm;
+                        background: oidx == DropdownState.current-index ? Theme.bg-selected :
+                            dd-opt-t.has-hover ? Theme.bg-hover : transparent;
+                        border-width: oidx == DropdownState.current-index ? 1px : 0px;
+                        border-color: Theme.accent-ink;
+
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            spacing: 8px;
+
+                            Text {
+                                text: opt;
+                                color: oidx == DropdownState.current-index ? Theme.accent-ink : Theme.text-primary;
+                                font-size: Theme.type-body;
+                                font-weight: oidx == DropdownState.current-index ? 600 : 400;
+                                overflow: elide;
+                                min-width: 0px;
+                                horizontal-stretch: 1;
+                                vertical-alignment: center;
+                            }
+
+                            if oidx == DropdownState.current-index: VerticalLayout {
+                                alignment: center;
+                                FluentIcon {
+                                    width: 13px;
+                                    height: 13px;
+                                    icon-name: "check";
+                                    icon-color: Theme.accent-ink;
+                                }
+                            }
+                        }
+
+                        dd-opt-t := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { DropdownState.commit(oidx); }
                         }
                     }
                 }

@@ -270,6 +270,32 @@ pub fn extract_quote_prefix(body: &str) -> (String, String, &str) {
     (String::new(), String::new(), body)
 }
 
+pub fn extract_forward_prefix(body: &str) -> (bool, String, &str) {
+    if let Some(rest) = body.strip_prefix("[Reenviado de ")
+        && let Some(end_idx) = rest.find(']')
+        && !rest[..end_idx].contains('\n')
+    {
+        let after = &rest[end_idx + 1..];
+        if after.starts_with(' ') || after.starts_with('\n') || after.starts_with('\r') {
+            return (
+                true,
+                rest[..end_idx].trim().to_string(),
+                after.trim_start_matches([' ', '\r', '\n']),
+            );
+        }
+    }
+    if let Some(after) = body.strip_prefix("[Reenviado]")
+        && (after.starts_with(' ') || after.starts_with('\n') || after.starts_with('\r'))
+    {
+        return (
+            true,
+            String::new(),
+            after.trim_start_matches([' ', '\r', '\n']),
+        );
+    }
+    (false, String::new(), body)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -323,6 +349,26 @@ mod tests {
         assert_eq!(
             extract_quote_prefix(&q),
             ("Alice".into(), "Hola mundo".into(), "Respuesta")
+        );
+    }
+
+    #[test]
+    fn extracts_forwarded_prefixes_without_modifying_body() {
+        assert_eq!(
+            extract_forward_prefix("[Reenviado de Elena] Hola equipo"),
+            (true, "Elena".into(), "Hola equipo")
+        );
+        assert_eq!(
+            extract_forward_prefix("[Reenviado] Enlace útil"),
+            (true, String::new(), "Enlace útil")
+        );
+        assert_eq!(
+            extract_forward_prefix("[Reenviado de Carlos]\nTexto en línea"),
+            (true, "Carlos".into(), "Texto en línea")
+        );
+        assert_eq!(
+            extract_forward_prefix("Mensaje normal [Reenviado de otro]"),
+            (false, String::new(), "Mensaje normal [Reenviado de otro]")
         );
     }
 

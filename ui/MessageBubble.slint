@@ -1,81 +1,9 @@
 import { ChatMessageItem, Theme, FluentIcon, TooltipBar } from "./theme.slint";
 
-component MsgActionBtn inherits Rectangle {
-    in property <string> icon-name: "info";
-    in property <string> tooltip: "";
-    in property <bool> danger: false;
-    in property <bool> active: false;
-    in property <bool> shown: true;
-    out property <bool> hovered: act-touch.has-hover;
-    callback clicked();
-    callback hover-changed(bool);
-
-    changed shown => {
-        if (!self.shown) {
-            root.hover-changed(false);
-            if (root.tooltip != "") {
-                TooltipBar.hide(root.tooltip);
-            }
-        }
-    }
-
-    width: root.shown ? 24px : 0px;
-    height: 24px;
-    visible: root.shown;
-    clip: true;
-    border-radius: Theme.radius-sm;
-    background: act-touch.pressed ? (root.danger ? Theme.danger-bg : Theme.surface-pressed) :
-        act-touch.has-hover ? (root.danger ? Theme.danger-bg : Theme.bg-hover) :
-        root.active ? Theme.bg-selected : transparent;
-    border-width: (act-touch.has-hover || root.active) ? 1px : 0px;
-    border-color: root.danger && act-touch.has-hover ? Theme.danger-fg :
-        root.active ? Theme.accent-ink : Theme.border-strong;
-
-    animate background, border-color { duration: Theme.dur-fast; easing: ease-out; }
-
-    FluentIcon {
-        x: (parent.width - self.width) / 2;
-        y: (parent.height - self.height) / 2;
-        width: act-touch.has-hover ? 13px : 12px;
-        height: act-touch.has-hover ? 13px : 12px;
-        icon-name: root.icon-name;
-        icon-color: root.danger && act-touch.has-hover ? Theme.danger-fg :
-            (act-touch.has-hover || root.active) ? Theme.accent-ink : Theme.text-secondary;
-        animate width, height { duration: Theme.dur-fast; easing: ease-out; }
-    }
-
-    act-touch := TouchArea {
-        enabled: root.shown;
-        mouse-cursor: pointer;
-        clicked => {
-            if (root.tooltip != "") {
-                TooltipBar.hide(root.tooltip);
-            }
-            root.clicked();
-        }
-        changed has-hover => {
-            root.hover-changed(self.has-hover);
-            if (root.tooltip != "") {
-                if (self.has-hover) {
-                    TooltipBar.show(
-                        root.tooltip,
-                        root.absolute-position.x,
-                        root.absolute-position.y,
-                        root.width,
-                        root.height,
-                    );
-                } else {
-                    TooltipBar.hide(root.tooltip);
-                }
-            }
-        }
-    }
-}
-
 export component MessageBubble inherits VerticalLayout {
     in property <ChatMessageItem> msg;
     in property <length> font-px: 14px;
-    in property <int> layout-style: 1; // 0=Compacto, 1=Burbujas, 2=Tarjetas, 3=IRC, 4=Mensajería (WA/TG)
+    in property <int> layout-style: 1; // 0=Compacto, 1=Burbujas, 2=Tarjetas, 3=IRC, 4=Mensajería
     in property <bool> show-avatar: true;
     in property <int> density: 0; // 0=Normal, 1=Compacta, 2=Amplia
     in property <int> radius-mode: 1; // 0=Recto, 1=Medio, 2=Redondeado
@@ -100,12 +28,13 @@ export component MessageBubble inherits VerticalLayout {
     callback star-clicked(int, string, bool);
     callback quote-jump-requested(int, string);
     callback open-full-react-picker(int, string);
-    callback open-msg-info(string, string, string, int, bool, bool, bool, bool, string, string);
+    callback open-msg-info(string, string, string, int, bool, bool, bool, bool, bool, string, string, string);
     callback vote-poll-clicked(string, int);
     callback toggle-select-clicked(int, int, string);
     callback message-context-requested(
         int, int, string, string, string, string,
         bool, bool, bool, bool, bool, bool,
+        bool, string,
         string, int, string, string, color,
         length, length,
     );
@@ -143,6 +72,8 @@ export component MessageBubble inherits VerticalLayout {
                 root.msg.is-starred,
                 root.msg.is-edited,
                 root.msg.is-deleted,
+                root.msg.is-forwarded,
+                root.msg.forward-sender,
                 root.msg.full-timestamp,
                 root.msg.delivery-status,
                 root.msg.file-meta,
@@ -494,6 +425,38 @@ export component MessageBubble inherits VerticalLayout {
                     }
                 }
 
+                if !root.msg.is-deleted && root.msg.is-forwarded: HorizontalLayout {
+                    alignment: start;
+                    Rectangle {
+                        height: 18px;
+                        border-radius: 9px;
+                        background: Theme.bg-selected;
+                        border-width: 1px;
+                        border-color: Theme.accent-ink;
+                        HorizontalLayout {
+                            padding-left: 6px;
+                            padding-right: 6px;
+                            spacing: 3px;
+                            VerticalLayout {
+                                alignment: center;
+                                FluentIcon {
+                                    width: 9px;
+                                    height: 9px;
+                                    icon-name: "forward";
+                                    icon-color: Theme.accent-ink;
+                                }
+                            }
+                            Text {
+                                text: root.msg.forward-sender != "" ? ("Reenviado de " + root.msg.forward-sender) : "Reenviado";
+                                color: Theme.accent-ink;
+                                font-size: Theme.type-micro;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+
                 if !root.msg.is-deleted && root.shown-reply != "": Text {
                     min-width: 0px;
                     text: "[Cita " + root.msg.reply-sender + ": " + root.shown-reply + "]";
@@ -743,7 +706,9 @@ export component MessageBubble inherits VerticalLayout {
                                 root.open-msg-info(
                                     root.msg.sender, root.msg.text, root.msg.full-timestamp,
                                     root.msg.delivery-status, root.msg.is-own, root.msg.is-edited,
-                                    root.msg.is-pinned, root.msg.is-starred, root.msg.file-meta,
+                                    root.msg.is-pinned, root.msg.is-starred,
+                                    root.msg.is-forwarded, root.msg.forward-sender,
+                                    root.msg.file-meta,
                                     root.msg.react-summary-text,
                                 );
                             }
@@ -780,16 +745,46 @@ export component MessageBubble inherits VerticalLayout {
                 padding-bottom: 3px;
                 spacing: 2px;
 
-                if !root.show-quick-react: MsgActionBtn {
-                    shown: root.can-react;
-                    icon-name: "emoji";
-                    tooltip: "Reaccionar al mensaje";
-                    hover-changed(h) => { irc-row.irc-react-hover = h; }
-                    clicked => {
-                        TooltipBar.clear();
-                        irc-row.irc-react-hover = false;
-                        irc-row.irc-pill-hover = true;
-                        root.active-quick-react-idx = root.row-index;
+                if !root.show-quick-react: Rectangle {
+                    width: 24px;
+                    height: 24px;
+                    border-radius: 12px;
+                    background: irc-react-touch.pressed ? Theme.surface-pressed :
+                        irc-react-touch.has-hover ? Theme.bg-hover : transparent;
+                    animate background { duration: Theme.dur-fast; easing: ease-out; }
+
+                    FluentIcon {
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        width: irc-react-touch.has-hover ? 15px : 14px;
+                        height: irc-react-touch.has-hover ? 15px : 14px;
+                        icon-name: "emoji";
+                        icon-color: irc-react-touch.has-hover ? Theme.accent-ink : Theme.text-secondary;
+                        animate width, height { duration: Theme.dur-fast; easing: ease-out; }
+                    }
+
+                    irc-react-touch := TouchArea {
+                        mouse-cursor: pointer;
+                        changed has-hover => {
+                            irc-row.irc-react-hover = self.has-hover;
+                            if (self.has-hover) {
+                                TooltipBar.show(
+                                    "Reaccionar al mensaje",
+                                    self.absolute-position.x,
+                                    self.absolute-position.y,
+                                    self.width,
+                                    self.height,
+                                );
+                            } else {
+                                TooltipBar.hide("Reaccionar al mensaje");
+                            }
+                        }
+                        clicked => {
+                            TooltipBar.clear();
+                            irc-row.irc-react-hover = false;
+                            irc-row.irc-pill-hover = true;
+                            root.active-quick-react-idx = root.row-index;
+                        }
                     }
                 }
 
@@ -817,16 +812,46 @@ export component MessageBubble inherits VerticalLayout {
                             }
                         }
                     }
-                    MsgActionBtn {
-                        shown: true;
-                        icon-name: "plus";
-                        tooltip: "Más emojis";
-                        hover-changed(h) => { irc-row.irc-qr-close-hover = h; }
-                        clicked => {
-                            root.active-quick-react-idx = -1;
-                            irc-row.irc-suppressed = true;
-                            TooltipBar.clear();
-                            root.open-full-react-picker(root.msg.db-id, root.msg.wire-id);
+                    Rectangle {
+                        width: 24px;
+                        height: 24px;
+                        border-radius: 12px;
+                        background: irc-qr-close-touch.pressed ? Theme.surface-pressed :
+                            irc-qr-close-touch.has-hover ? Theme.bg-hover : transparent;
+                        animate background { duration: Theme.dur-fast; easing: ease-out; }
+
+                        FluentIcon {
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            width: irc-qr-close-touch.has-hover ? 13px : 12px;
+                            height: irc-qr-close-touch.has-hover ? 13px : 12px;
+                            icon-name: "plus";
+                            icon-color: irc-qr-close-touch.has-hover ? Theme.accent-ink : Theme.text-secondary;
+                            animate width, height { duration: Theme.dur-fast; easing: ease-out; }
+                        }
+
+                        irc-qr-close-touch := TouchArea {
+                            mouse-cursor: pointer;
+                            changed has-hover => {
+                                irc-row.irc-qr-close-hover = self.has-hover;
+                                if (self.has-hover) {
+                                    TooltipBar.show(
+                                        "Más emojis",
+                                        self.absolute-position.x,
+                                        self.absolute-position.y,
+                                        self.width,
+                                        self.height,
+                                    );
+                                } else {
+                                    TooltipBar.hide("Más emojis");
+                                }
+                            }
+                            clicked => {
+                                root.active-quick-react-idx = -1;
+                                irc-row.irc-suppressed = true;
+                                TooltipBar.clear();
+                                root.open-full-react-picker(root.msg.db-id, root.msg.wire-id);
+                            }
                         }
                     }
                 }
@@ -848,13 +873,13 @@ export component MessageBubble inherits VerticalLayout {
         property <bool> act-delete-hover: false;
         property <bool> act-qr-hover: false;
         property <bool> act-qr-close-hover: false;
-        property <bool> raw-hover: bubble-touch.has-hover || sub-hover || pill-hover || act-sel-hover || act-react-hover || act-pin-hover || act-reply-hover || act-copy-hover || act-forward-hover || act-edit-hover || act-delete-hover || act-qr-hover || act-qr-close-hover;
+        property <bool> raw-hover: row-hover-touch.has-hover || bubble-touch.has-hover || sub-hover || pill-hover || act-sel-hover || act-react-hover || act-pin-hover || act-reply-hover || act-copy-hover || act-forward-hover || act-edit-hover || act-delete-hover || act-qr-hover || act-qr-close-hover;
         property <bool> card-active: false;
         property <bool> action-suppressed: false;
         property <bool> bar-open: card-active && !action-suppressed && !root.selection-mode;
 
         row-close-timer := Timer {
-            interval: root.show-quick-react ? 420ms : 200ms;
+            interval: root.show-quick-react ? 420ms : 220ms;
             running: false;
             triggered => {
                 self.running = false;
@@ -909,6 +934,28 @@ export component MessageBubble inherits VerticalLayout {
         border-radius: Theme.radius-md;
         background: root.msg.is-selected ? Theme.bg-selected : transparent;
         animate background { duration: Theme.dur-fast; }
+
+        row-hover-touch := TouchArea {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: parent.height;
+            clicked => {
+                if (root.selection-mode) {
+                    root.toggle-select();
+                }
+            }
+            pointer-event(event) => {
+                if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
+                    root.request-context(
+                        self.absolute-position.x + self.mouse-x,
+                        self.absolute-position.y + self.mouse-y,
+                    );
+                } else if (event.kind == PointerEventKind.down && event.button == PointerEventButton.left && event.modifiers.control && !root.selection-mode) {
+                    root.toggle-select();
+                }
+            }
+        }
 
         row-layout := HorizontalLayout {
             x: 0px;
@@ -1213,6 +1260,39 @@ export component MessageBubble inherits VerticalLayout {
                             font-italic: true;
                             wrap: word-wrap;
                             vertical-alignment: center;
+                        }
+                    }
+
+                    // Píldora de mensaje reenviado: "Reenviado de <autor>"
+                    if !root.msg.is-deleted && root.msg.is-forwarded: HorizontalLayout {
+                        alignment: start;
+                        Rectangle {
+                            height: 20px;
+                            border-radius: 10px;
+                            background: Theme.bg-selected;
+                            border-width: 1px;
+                            border-color: Theme.accent-ink;
+                            HorizontalLayout {
+                                padding-left: 8px;
+                                padding-right: 8px;
+                                spacing: 4px;
+                                VerticalLayout {
+                                    alignment: center;
+                                    FluentIcon {
+                                        width: 10px;
+                                        height: 10px;
+                                        icon-name: "forward";
+                                        icon-color: Theme.accent-ink;
+                                    }
+                                }
+                                Text {
+                                    text: root.msg.forward-sender != "" ? ("Reenviado de " + root.msg.forward-sender) : "Reenviado";
+                                    color: Theme.accent-ink;
+                                    font-size: Theme.type-micro;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
+                                }
+                            }
                         }
                     }
 
@@ -1971,7 +2051,7 @@ export component MessageBubble inherits VerticalLayout {
                         Rectangle { horizontal-stretch: 1; min-width: 0px; }
                     }
 
-                    // Pie de hora + estado de entrega estilo Mensajería (WA/TG)
+                    // Pie de hora + estado de entrega estilo Mensajería
                     if root.is-messenger: HorizontalLayout {
                         min-width: 0px;
                         padding-top: 1px;
@@ -2107,6 +2187,8 @@ export component MessageBubble inherits VerticalLayout {
                                 root.msg.is-edited,
                                 root.msg.is-pinned,
                                 root.msg.is-starred,
+                                root.msg.is-forwarded,
+                                root.msg.forward-sender,
                                 root.msg.file-meta,
                                 root.msg.react-summary-text,
                             );
@@ -2149,16 +2231,46 @@ export component MessageBubble inherits VerticalLayout {
                 padding-bottom: 3px;
                 spacing: 2px;
 
-                if !root.show-quick-react: MsgActionBtn {
-                    shown: root.can-react;
-                    icon-name: "emoji";
-                    tooltip: "Reaccionar al mensaje";
-                    hover-changed(h) => { row-wrap.act-react-hover = h; }
-                    clicked => {
-                        TooltipBar.clear();
-                        row-wrap.act-react-hover = false;
-                        row-wrap.pill-hover = true;
-                        root.active-quick-react-idx = root.row-index;
+                if !root.show-quick-react: Rectangle {
+                    width: 24px;
+                    height: 24px;
+                    border-radius: 12px;
+                    background: act-react-touch.pressed ? Theme.surface-pressed :
+                        act-react-touch.has-hover ? Theme.bg-hover : transparent;
+                    animate background { duration: Theme.dur-fast; easing: ease-out; }
+
+                    FluentIcon {
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        width: act-react-touch.has-hover ? 15px : 14px;
+                        height: act-react-touch.has-hover ? 15px : 14px;
+                        icon-name: "emoji";
+                        icon-color: act-react-touch.has-hover ? Theme.accent-ink : Theme.text-secondary;
+                        animate width, height { duration: Theme.dur-fast; easing: ease-out; }
+                    }
+
+                    act-react-touch := TouchArea {
+                        mouse-cursor: pointer;
+                        changed has-hover => {
+                            row-wrap.act-react-hover = self.has-hover;
+                            if (self.has-hover) {
+                                TooltipBar.show(
+                                    "Reaccionar al mensaje",
+                                    self.absolute-position.x,
+                                    self.absolute-position.y,
+                                    self.width,
+                                    self.height,
+                                );
+                            } else {
+                                TooltipBar.hide("Reaccionar al mensaje");
+                            }
+                        }
+                        clicked => {
+                            TooltipBar.clear();
+                            row-wrap.act-react-hover = false;
+                            row-wrap.pill-hover = true;
+                            root.active-quick-react-idx = root.row-index;
+                        }
                     }
                 }
 
@@ -2188,16 +2300,46 @@ export component MessageBubble inherits VerticalLayout {
                             }
                         }
                     }
-                    MsgActionBtn {
-                        shown: true;
-                        icon-name: "plus";
-                        tooltip: "Más emojis";
-                        hover-changed(h) => { row-wrap.act-qr-close-hover = h; }
-                        clicked => {
-                            root.active-quick-react-idx = -1;
-                            row-wrap.action-suppressed = true;
-                            TooltipBar.clear();
-                            root.open-full-react-picker(root.msg.db-id, root.msg.wire-id);
+                    Rectangle {
+                        width: 24px;
+                        height: 24px;
+                        border-radius: 12px;
+                        background: act-qr-close-touch.pressed ? Theme.surface-pressed :
+                            act-qr-close-touch.has-hover ? Theme.bg-hover : transparent;
+                        animate background { duration: Theme.dur-fast; easing: ease-out; }
+
+                        FluentIcon {
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                            width: act-qr-close-touch.has-hover ? 13px : 12px;
+                            height: act-qr-close-touch.has-hover ? 13px : 12px;
+                            icon-name: "plus";
+                            icon-color: act-qr-close-touch.has-hover ? Theme.accent-ink : Theme.text-secondary;
+                            animate width, height { duration: Theme.dur-fast; easing: ease-out; }
+                        }
+
+                        act-qr-close-touch := TouchArea {
+                            mouse-cursor: pointer;
+                            changed has-hover => {
+                                row-wrap.act-qr-close-hover = self.has-hover;
+                                if (self.has-hover) {
+                                    TooltipBar.show(
+                                        "Más emojis",
+                                        self.absolute-position.x,
+                                        self.absolute-position.y,
+                                        self.width,
+                                        self.height,
+                                    );
+                                } else {
+                                    TooltipBar.hide("Más emojis");
+                                }
+                            }
+                            clicked => {
+                                root.active-quick-react-idx = -1;
+                                row-wrap.action-suppressed = true;
+                                TooltipBar.clear();
+                                root.open-full-react-picker(root.msg.db-id, root.msg.wire-id);
+                            }
                         }
                     }
                 }

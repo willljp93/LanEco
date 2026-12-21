@@ -1,5 +1,5 @@
-import { ScrollView, ComboBox, LineEdit } from "std-widgets.slint";
-import { PeerItem, Theme, FluentIcon, IconButton, SectionHeader, SurfaceCard, TooltipBar } from "./theme.slint";
+import { ScrollView, LineEdit } from "std-widgets.slint";
+import { PeerItem, Theme, FluentIcon, IconButton, SectionHeader, SurfaceCard, TooltipBar, AppComboBox } from "./theme.slint";
 import { UserListItem } from "./UserListItem.slint";
 
 export component Sidebar inherits Rectangle {
@@ -271,10 +271,11 @@ export component Sidebar inherits Rectangle {
                                 min-width: 0px;
                             }
 
-                            ComboBox {
+                            AppComboBox {
                                 min-width: 0px;
                                 horizontal-stretch: 1;
                                 height: 26px;
+                                dropdown-key: "sidebar-status";
                                 model: ["Disponible", "Ausente", "No molestar", "Invisible"];
                                 current-index <=> root.status-index;
                                 selected => {
@@ -366,11 +367,11 @@ export component Sidebar inherits Rectangle {
                             accessible-label: root.is-channel-muted(ch) ? (ch + ", silenciado") : ch;
                             border-radius: Theme.radius-md;
                             background: (ch == root.active-channel && root.private-target-id == "")
-                                ? (ch == "#Main" ? Theme.bg-selected : Theme.channel-tint)
+                                ? Theme.bg-selected
                                 : (ch-touch.pressed ? Theme.surface-pressed :
                                    ch-touch.has-hover ? Theme.bg-hover : transparent);
                             border-width: (ch == root.active-channel && root.private-target-id == "") ? 1px : 0px;
-                            border-color: ch == "#Main" ? Theme.border-strong : Theme.channel-accent;
+                            border-color: Theme.accent-ink;
 
                             animate background, border-color { duration: Theme.dur-fast; easing: ease-out; }
 
@@ -396,7 +397,7 @@ export component Sidebar inherits Rectangle {
                                         width: 3px;
                                         height: 18px;
                                         border-radius: 1.5px;
-                                        background: ch == "#Main" ? Theme.accent-ink : Theme.channel-accent;
+                                        background: Theme.accent-ink;
                                     }
                                 }
 
@@ -407,7 +408,7 @@ export component Sidebar inherits Rectangle {
                                         height: 15px;
                                         icon-name: ch == "#Main" ? "globe" : "hash";
                                         icon-color: (ch == root.active-channel && root.private-target-id == "")
-                                            ? (ch == "#Main" ? Theme.accent-ink : Theme.channel-accent)
+                                            ? Theme.accent-ink
                                             : Theme.text-secondary;
                                     }
                                 }

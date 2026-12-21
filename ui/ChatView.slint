@@ -109,7 +109,7 @@ export component ChatView inherits Rectangle {
     callback pin-message-clicked(int, string, bool);
     callback star-message-clicked(int, string, bool);
     callback quote-jump-requested(int, string);
-    callback open-msg-info(string, string, string, int, bool, bool, bool, bool, string, string);
+    callback open-msg-info(string, string, string, int, bool, bool, bool, bool, bool, string, string, string);
     callback emoji-used(string);
     callback emoji-search-changed(string);
     callback mention-suggestion-selected(string);
@@ -126,6 +126,7 @@ export component ChatView inherits Rectangle {
     callback message-context-requested(
         int, int, string, string, string, string,
         bool, bool, bool, bool, bool, bool,
+        bool, string,
         string, int, string, string, color,
         length, length,
     );
@@ -1581,8 +1582,8 @@ export component ChatView inherits Rectangle {
                                 root.emoji-search-changed("");
                                 root.show-emoji-picker = true;
                             }
-                            open-msg-info(snd, txt, full-ts, dlv, is-own, is-ed, is-pin, is-star, fmeta, rsum) => {
-                                root.open-msg-info(snd, txt, full-ts, dlv, is-own, is-ed, is-pin, is-star, fmeta, rsum);
+                            open-msg-info(snd, txt, full-ts, dlv, is-own, is-ed, is-pin, is-star, is-fwd, fwd-snd, fmeta, rsum) => {
+                                root.open-msg-info(snd, txt, full-ts, dlv, is-own, is-ed, is-pin, is-star, is-fwd, fwd-snd, fmeta, rsum);
                             }
                             vote-poll-clicked(pid, oidx) => {
                                 root.vote-poll-clicked(pid, oidx);
@@ -1593,11 +1594,13 @@ export component ChatView inherits Rectangle {
                             message-context-requested(
                                 mid, did, wid, snd, txt, url,
                                 is-own, has-att, is-pinned, is-starred, is-edited, is-deleted,
+                                is-forwarded, fwd-sender,
                                 full-ts, dlv, fmeta, rsum, acol, px, py,
                             ) => {
                                 root.message-context-requested(
                                     mid, did, wid, snd, txt, url,
                                     is-own, has-att, is-pinned, is-starred, is-edited, is-deleted,
+                                    is-forwarded, fwd-sender,
                                     full-ts, dlv, fmeta, rsum, acol, px, py,
                                 );
                             }

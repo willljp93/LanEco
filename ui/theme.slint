@@ -42,6 +42,8 @@ export struct ChatMessageItem {
     is-pinned: bool,
     is-starred: bool,
     is-deleted: bool,
+    is-forwarded: bool,
+    forward-sender: string,
     is-selected: bool,
     is-search-match: bool,
     is-search-active: bool,
@@ -259,6 +261,44 @@ export global TooltipBar {
     }
 }
 
+export global DropdownState {
+    in-out property <string> active-key: "";
+    in-out property <[string]> options: [];
+    in-out property <int> current-index: 0;
+    in-out property <length> anchor-x: 0px;
+    in-out property <length> anchor-y: 0px;
+    in-out property <length> anchor-w: 180px;
+    in-out property <length> anchor-h: 32px;
+    in-out property <int> pick-seq: 0;
+    in-out property <string> picked-key: "";
+    in-out property <int> picked-index: -1;
+
+    public function open(key: string, opts: [string], idx: int, ax: length, ay: length, aw: length, ah: length) {
+        if (self.active-key == key) {
+            self.active-key = "";
+        } else {
+            self.active-key = key;
+            self.options = opts;
+            self.current-index = idx;
+            self.anchor-x = ax;
+            self.anchor-y = ay;
+            self.anchor-w = aw;
+            self.anchor-h = ah;
+        }
+    }
+
+    public function commit(idx: int) {
+        self.picked-key = self.active-key;
+        self.picked-index = idx;
+        self.pick-seq += 1;
+        self.active-key = "";
+    }
+
+    public function close() {
+        self.active-key = "";
+    }
+}
+
 export global Theme {
     in-out property <bool> use-system-accent: true;
     in-out property <color> system-accent: #0078D4;
@@ -365,17 +405,26 @@ export global Theme {
     out property <float> chat-bg-transp: root.backdrop-active
         ? Math.max(0.0, Math.min(0.40, (1.0 - root.tint-clamped) * 0.42))
         : 0.0;
+    out property <float> floating-mat-boost: !root.backdrop-active ? 0.0 :
+        root.effective-material == 2 ? 0.06 :
+        root.effective-material == 3 ? 0.03 : 0.0;
+    out property <float> floating-transp-dark: !root.backdrop-active ? 0.0 :
+        Math.max(0.05, Math.min(0.60, (1.0 - root.float-op-clamped) * 1.24 + 0.12 + root.floating-mat-boost));
+    out property <float> floating-transp-light: !root.backdrop-active ? 0.0 :
+        Math.max(0.04, Math.min(0.54, (1.0 - root.float-op-clamped) * 1.14 + 0.09 + root.floating-mat-boost));
     out property <color> glass-base: root.is-dark
-        ? #161821.transparentize(Math.max(0.0, Math.min(0.55, 1.0 - root.float-op-clamped)))
-        : #FFFFFF.transparentize(Math.max(0.0, Math.min(0.55, 1.0 - root.float-op-clamped)));
+        ? #161821.transparentize(root.floating-transp-dark)
+        : #FFFFFF.transparentize(root.floating-transp-light);
     out property <color> glass-surface: root.is-dark
-        ? #1E212B.transparentize(Math.max(0.0, Math.min(0.50, (1.0 - root.float-op-clamped) * 0.85)))
-        : #FFFFFF.transparentize(Math.max(0.0, Math.min(0.50, (1.0 - root.float-op-clamped) * 0.80)));
+        ? #1E212B.transparentize(!root.backdrop-active ? 0.0 : Math.max(0.04, root.floating-transp-dark - 0.05))
+        : #FFFFFF.transparentize(!root.backdrop-active ? 0.0 : Math.max(0.04, root.floating-transp-light - 0.04));
     out property <color> glass-notification-bg: root.is-dark
-        ? #141720.transparentize(Math.max(0.0, Math.min(0.52, (1.0 - root.float-op-clamped) * 0.90)))
-        : #FFFFFF.transparentize(Math.max(0.0, Math.min(0.52, (1.0 - root.float-op-clamped) * 0.85)));
+        ? #141720.transparentize(!root.backdrop-active ? 0.0 : Math.min(0.60, root.floating-transp-dark + 0.02))
+        : #FFFFFF.transparentize(!root.backdrop-active ? 0.0 : Math.min(0.56, root.floating-transp-light + 0.02));
     out property <color> glass-tooltip-bg: root.glass-notification-bg;
-    out property <color> glass-border: root.is-dark ? #FFFFFF.transparentize(0.80) : #000000.transparentize(0.84);
+    out property <color> glass-border: root.backdrop-active
+        ? (root.is-dark ? #FFFFFF.transparentize(0.80) : #000000.transparentize(0.84))
+        : root.border-strong;
     out property <color> glass-shadow: root.is-dark
         ? #000000.transparentize(0.42)
         : #000000.transparentize(0.84);
@@ -383,9 +432,9 @@ export global Theme {
     out property <color> menu-scrim: root.is-dark ? #000000.transparentize(0.84) : #000000.transparentize(0.90);
     out property <color> overlay-scrim: root.is-dark ? #000000.transparentize(0.66) : #000000.transparentize(0.82);
     out property <color> avatar-scrim: #000000.transparentize(0.45);
-    out property <length> blur-sm: 18px;
-    out property <length> blur-md: 28px;
-    out property <length> blur-lg: 40px;
+    out property <length> blur-sm: root.backdrop-active ? 18px : 0px;
+    out property <length> blur-md: root.backdrop-active ? 28px : 0px;
+    out property <length> blur-lg: root.backdrop-active ? 40px : 0px;
 
     // Estados de presencia y semánticos (Info / Éxito / Advertencia / Error)
     out property <color> status-online: #22C55E;
@@ -403,12 +452,12 @@ export global Theme {
     out property <color> info-bg: root.accent-ink.transparentize(root.is-dark ? 0.83 : 0.88);
     out property <color> info-fg: root.accent-ink;
 
-    out property <color> channel-accent: root.is-dark ? #34D399 : #059669;
-    out property <color> channel-tint: #10B981.transparentize(root.is-dark ? 0.84 : 0.88);
-    out property <color> private-accent: root.is-dark ? #C084FC : #9333EA;
-    out property <color> private-tint: #A855F7.transparentize(root.is-dark ? 0.84 : 0.88);
+    out property <color> channel-accent: root.accent-ink;
+    out property <color> channel-tint: root.bg-selected;
+    out property <color> private-accent: root.accent-ink;
+    out property <color> private-tint: root.bg-selected;
 
-    // Paleta unificada Mensajería (WA/TG) sincronizada con Claro / Oscuro
+    // Paleta unificada Mensajería sincronizada con Claro / Oscuro
     out property <color> msg-messenger-chat-bg: root.is-dark ? #0B141A : #EFEAE2;
     out property <color> msg-messenger-own-bg: root.is-dark ? #005C4B : #D9FDD3;
     out property <color> msg-messenger-own-border: root.is-dark ? #027A66 : #B8E7B0;
@@ -1065,6 +1114,135 @@ export component SettingsItemRow inherits Rectangle {
         VerticalLayout {
             alignment: center;
             @children
+        }
+    }
+}
+
+export component AppComboBox inherits Rectangle {
+    in property <string> dropdown-key: "";
+    in property <[string]> model: [];
+    in-out property <int> current-index: 0;
+    in property <bool> enabled: true;
+    callback selected(int);
+
+    property <bool> is-open: root.dropdown-key != "" && DropdownState.active-key == root.dropdown-key;
+    property <int> synced-pick-seq: DropdownState.pick-seq;
+    property <string> current-label:
+        (root.current-index >= 0 && root.current-index < root.model.length)
+            ? root.model[root.current-index]
+            : (root.model.length > 0 ? root.model[0] : "");
+
+    changed synced-pick-seq => {
+        if (DropdownState.picked-key == root.dropdown-key
+            && DropdownState.picked-index >= 0
+            && DropdownState.picked-index < root.model.length)
+        {
+            if (root.current-index != DropdownState.picked-index) {
+                root.current-index = DropdownState.picked-index;
+            }
+            root.selected(DropdownState.picked-index);
+        }
+    }
+
+    height: 32px;
+    min-width: 80px;
+    clip: true;
+    accessible-role: combobox;
+    accessible-label: root.current-label;
+    accessible-value: root.current-label;
+    border-radius: Theme.radius-sm;
+    background: !root.enabled ? Theme.surface-low :
+        root.is-open ? Theme.bg-input :
+        cb-touch.pressed ? Theme.surface-pressed :
+        cb-touch.has-hover ? Theme.bg-hover : Theme.bg-input;
+    border-width: 1px;
+    border-color: root.is-open || cb-focus.has-focus ? Theme.accent-ink :
+        cb-touch.has-hover ? Theme.border-strong : Theme.border-subtle;
+    opacity: root.enabled ? 1.0 : 0.45;
+
+    animate background, border-color, opacity { duration: Theme.dur-fast; easing: ease-out; }
+
+    cb-focus := FocusScope {
+        enabled: root.enabled;
+        key-pressed(ev) => {
+            if (ev.text == Key.Return || ev.text == " ") {
+                if (root.is-open) {
+                    DropdownState.commit(DropdownState.current-index);
+                } else {
+                    TooltipBar.clear();
+                    DropdownState.open(
+                        root.dropdown-key,
+                        root.model,
+                        root.current-index,
+                        root.absolute-position.x,
+                        root.absolute-position.y,
+                        root.width,
+                        root.height,
+                    );
+                }
+                return EventResult.accept;
+            }
+            if (ev.text == Key.DownArrow && root.is-open) {
+                DropdownState.current-index = Math.min(root.model.length - 1, DropdownState.current-index + 1);
+                return EventResult.accept;
+            }
+            if (ev.text == Key.UpArrow && root.is-open) {
+                DropdownState.current-index = Math.max(0, DropdownState.current-index - 1);
+                return EventResult.accept;
+            }
+            if (ev.text == Key.Escape && root.is-open) {
+                DropdownState.close();
+                return EventResult.accept;
+            }
+            return EventResult.reject;
+        }
+    }
+
+    HorizontalLayout {
+        min-width: 0px;
+        padding-left: 10px;
+        padding-right: 8px;
+        spacing: 6px;
+
+        Text {
+            text: root.current-label;
+            color: Theme.text-primary;
+            font-size: Theme.type-body;
+            overflow: elide;
+            min-width: 0px;
+            horizontal-stretch: 1;
+            vertical-alignment: center;
+        }
+
+        VerticalLayout {
+            alignment: center;
+            FluentIcon {
+                width: 14px;
+                height: 14px;
+                icon-name: root.is-open ? "chevron-up" : "chevron-down";
+                icon-color: root.is-open ? Theme.accent-ink : Theme.text-secondary;
+            }
+        }
+    }
+
+    cb-touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => {
+            cb-focus.focus();
+            TooltipBar.clear();
+            DropdownState.open(
+                root.dropdown-key,
+                root.model,
+                root.current-index,
+                root.absolute-position.x,
+                root.absolute-position.y,
+                root.width,
+                root.height,
+            );
+        }
+        scroll-event(event) => {
+            return EventResult.reject;
         }
     }
 }
