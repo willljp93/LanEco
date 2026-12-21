@@ -1451,7 +1451,8 @@ mod win32_impl {
         let mut status = SYSTEM_POWER_STATUS::default();
         // SAFETY: Puntero válido a estructura en pila.
         if unsafe { GetSystemPowerStatus(&mut status) }.is_ok() {
-            status.SystemStatusFlag == 1 || (status.ACLineStatus == 0 && status.BatteryLifePercent <= 30)
+            status.SystemStatusFlag == 1
+                || (status.ACLineStatus == 0 && status.BatteryLifePercent <= 30)
         } else {
             false
         }

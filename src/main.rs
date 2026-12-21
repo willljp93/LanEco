@@ -1736,7 +1736,8 @@ fn compute_effective_performance_profile(cfg: &AppConfig) -> (&'static str, bool
         PerformanceProfile::Lite => ("Ligero", true, true),
         PerformanceProfile::Auto => ("Automático", false, false),
     };
-    let eff_no_transp = cfg.appearance.reduce_transparency || sys_hc || sys_no_transp || force_solid;
+    let eff_no_transp =
+        cfg.appearance.reduce_transparency || sys_hc || sys_no_transp || force_solid;
     let eff_no_anim = cfg.appearance.reduce_animations || sys_reduced_motion || force_no_anim;
     (label, eff_no_transp, eff_no_anim)
 }

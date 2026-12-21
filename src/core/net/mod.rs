@@ -753,7 +753,11 @@ impl P2pEngine {
                                     }
                                     None => None,
                                 };
-                                state.channel_keys.write().await.insert(channel.clone(), derived_key);
+                                state
+                                    .channel_keys
+                                    .write()
+                                    .await
+                                    .insert(channel.clone(), derived_key);
                                 let upd = WireEnvelope {
                                     protocol_version: PROTOCOL_VERSION,
                                     msg_id: state.next_id(),
@@ -923,7 +927,14 @@ impl P2pEngine {
                             NetCommand::OfferFiles { target_peer, scope, paths } => {
                                 let st = state.clone();
                                 tokio::spawn(async move {
-                                    if let Err(err) = initiate_file_offer(st.clone(), target_peer, scope, paths).await {
+                                    if let Err(err) = initiate_file_offer(
+                                        st.clone(),
+                                        target_peer,
+                                        scope,
+                                        paths,
+                                    )
+                                    .await
+                                    {
                                         warn!(error = %err, "Error ofreciendo archivos");
                                         st.emit(NetEvent::FileTransferFailed {
                                             transfer_id: 0,
@@ -933,15 +944,25 @@ impl P2pEngine {
                                 });
                             }
                             NetCommand::RespondFileOffer { transfer_id, accept, reject_reason } => {
-                                handle_file_offer_response(&state, transfer_id, accept, reject_reason).await;
+                                handle_file_offer_response(
+                                    &state,
+                                    transfer_id,
+                                    accept,
+                                    reject_reason,
+                                )
+                                .await;
                             }
                             NetCommand::PauseTransfer { transfer_id, paused } => {
-                                if let Some(ctrl) = state.transfer_controls.read().await.get(&transfer_id) {
+                                if let Some(ctrl) =
+                                    state.transfer_controls.read().await.get(&transfer_id)
+                                {
                                     ctrl.set_paused(paused);
                                 }
                             }
                             NetCommand::CancelTransfer { transfer_id } => {
-                                if let Some(ctrl) = state.transfer_controls.read().await.get(&transfer_id) {
+                                if let Some(ctrl) =
+                                    state.transfer_controls.read().await.get(&transfer_id)
+                                {
                                     ctrl.cancel();
                                 }
                             }
@@ -996,7 +1017,8 @@ impl P2pEngine {
                                     let blocked_ids: Vec<PeerId> = peers
                                         .keys()
                                         .filter(|pid| {
-                                            blocked_set.contains(&pid.to_string().to_ascii_lowercase())
+                                            blocked_set
+                                                .contains(&pid.to_string().to_ascii_lowercase())
                                         })
                                         .copied()
                                         .collect();
@@ -1936,7 +1958,8 @@ async fn run_peer_session(
                                 body,
                                 reply_to_msg_id,
                             } => {
-                                let key_entry = state.channel_keys.read().await.get(&channel).cloned();
+                                let key_entry =
+                                    state.channel_keys.read().await.get(&channel).cloned();
                                 let Some(local_key) = key_entry else {
                                     continue;
                                 };
@@ -2065,7 +2088,10 @@ async fn run_peer_session(
                                         let now = Instant::now();
                                         let ok = map
                                             .get(&peer_id)
-                                            .map(|prev| now.duration_since(*prev).as_secs() >= NUDGE_COOLDOWN_SECS)
+                                            .map(|prev| {
+                                                now.duration_since(*prev).as_secs()
+                                                    >= NUDGE_COOLDOWN_SECS
+                                            })
                                             .unwrap_or(true);
                                         if ok {
                                             map.insert(peer_id, now);
@@ -2161,7 +2187,8 @@ async fn run_peer_session(
                                 );
 
                                 if auto_accepted {
-                                    handle_file_offer_response(&state, transfer_id, true, None).await;
+                                    handle_file_offer_response(&state, transfer_id, true, None)
+                                        .await;
                                 }
 
                                 state.emit(NetEvent::IncomingFileOffer {
