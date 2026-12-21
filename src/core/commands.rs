@@ -45,6 +45,7 @@ pub enum IrcCommand {
         query: String,
     },
     ClipboardShare,
+    Remote,
     Help,
 }
 
@@ -132,6 +133,11 @@ pub const SLASH_COMMANDS: &[SlashCommandSpec] = &[
         name: "/clip",
         usage: "/clip",
         desc: "Comparte tu portapapeles con contactos de confianza",
+    },
+    SlashCommandSpec {
+        name: "/remote",
+        usage: "/remote",
+        desc: "Abre asistencia remota de solo vista en chat privado",
     },
     SlashCommandSpec {
         name: "/whois",
@@ -357,6 +363,7 @@ pub fn parse_chat_input(raw: &str) -> ParsedInput {
             }
         }
         "/clipboard" | "/clip" => ParsedInput::Command(IrcCommand::ClipboardShare),
+        "/remote" | "/asistencia" => ParsedInput::Command(IrcCommand::Remote),
         "/help" => ParsedInput::Command(IrcCommand::Help),
         other => ParsedInput::InvalidCommand(format!(
             "Comando desconocido '{other}'. Usa /help para ver comandos."

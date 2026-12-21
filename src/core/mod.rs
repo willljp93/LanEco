@@ -6,4 +6,5 @@ pub mod files;
 pub mod markdown;
 pub mod net;
 pub mod protocol;
+pub mod remote;
 pub mod storage;

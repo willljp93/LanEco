@@ -6,7 +6,8 @@ use crate::core::files::{
 };
 use crate::core::protocol::{
     ChatScope, FILE_CHUNK_SIZE, FileAcceptPayload, FileChunkPacket, FileOfferEntry,
-    FileOfferHeader, PROTOCOL_VERSION, PeerId, WireEnvelope, WirePayload,
+    FileOfferHeader, MAX_FRAME_BYTES, PROTOCOL_VERSION, PeerId, WireEnvelope, WirePayload,
+    decode_envelope_body,
 };
 use anyhow::{Result, anyhow};
 use quinn::RecvStream;
@@ -377,16 +378,18 @@ pub(super) async fn run_outbound_file_stream(
         .await;
 }
 
-pub(super) async fn handle_inbound_file_stream(
+pub(super) async fn handle_inbound_file_stream_with_prefix(
     state: Arc<SharedState>,
     peer_id: PeerId,
     mut recv: RecvStream,
+    first_prefix: [u8; 4],
 ) -> Result<()> {
     let mut active_transfer_id: Option<u64> = None;
     let mut offer_opt: Option<FileOfferHeader> = None;
     let mut received_total: u64 = 0;
     let mut part_files: HashMap<u32, (PathBuf, PathBuf)> = HashMap::new();
     let mut last_progress_emit = Instant::now() - PROGRESS_MIN_INTERVAL;
+    let mut pending_prefix = Some(first_prefix);
 
     let (download_root, conflict_policy) = {
         let cfg = state.transfers_cfg.read().await;
@@ -398,7 +401,19 @@ pub(super) async fn handle_inbound_file_stream(
     };
 
     loop {
-        let env = read_frame(&mut recv).await?;
+        let env = if let Some(prefix) = pending_prefix.take() {
+            let len = u32::from_be_bytes(prefix) as usize;
+            if len == 0 || len > MAX_FRAME_BYTES {
+                return Err(anyhow!("Longitud de frame de archivo inválida: {len}"));
+            }
+            let mut body = vec![0u8; len];
+            recv.read_exact(&mut body)
+                .await
+                .map_err(|_| anyhow!("Stream de archivo cerrado prematuramente"))?;
+            decode_envelope_body(&body)?
+        } else {
+            read_frame(&mut recv).await?
+        };
         match env.payload {
             WirePayload::FileChunk(chunk) => {
                 if active_transfer_id.is_none() {

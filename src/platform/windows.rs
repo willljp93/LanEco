@@ -157,6 +157,7 @@ pub fn read_clipboard_text() -> Result<String> {
 #[derive(Debug, Clone)]
 pub enum WinSystemEvent {
     HotkeyToggleWindow,
+    RemoteStopHotkey,
     PowerResumed,
     FilesDropped(Vec<PathBuf>),
 }
@@ -400,11 +401,11 @@ mod win32_impl {
         FLASHW_TRAY, FLASHWINFO, FindWindowW, FlashWindowEx, GWL_EXSTYLE, GWL_STYLE, GWLP_WNDPROC,
         GetForegroundWindow, GetMessageW, GetSystemMetrics, GetWindowLongPtrW, GetWindowRect,
         IsIconic, IsZoomed, MB_ICONERROR, MB_OK, MINMAXINFO, MSG, MessageBoxW,
-        PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, RegisterClassExW, SM_CXSCREEN, SM_CYSCREEN,
-        SM_REMOTESESSION, SPI_GETCLIENTAREAANIMATION, SW_HIDE, SW_MAXIMIZE, SW_SHOWNORMAL,
-        SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_ACTION,
+        PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PostMessageW, RegisterClassExW, SM_CXSCREEN,
+        SM_CYSCREEN, SM_REMOTESESSION, SPI_GETCLIENTAREAANIMATION, SW_HIDE, SW_MAXIMIZE,
+        SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_ACTION,
         SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-        SystemParametersInfoW, TranslateMessage, WM_DROPFILES, WM_GETMINMAXINFO, WM_HOTKEY,
+        SystemParametersInfoW, TranslateMessage, WM_APP, WM_DROPFILES, WM_GETMINMAXINFO, WM_HOTKEY,
         WM_POWERBROADCAST, WNDCLASSEXW, WNDPROC, WS_CAPTION, WS_EX_LAYERED, WS_OVERLAPPEDWINDOW,
     };
     use windows::core::{BOOL, HSTRING, PCWSTR, PWSTR, s, w};
@@ -417,7 +418,11 @@ mod win32_impl {
     static AUMID_SET: OnceLock<()> = OnceLock::new();
     static WIN_EVENT_TX: OnceLock<Sender<WinSystemEvent>> = OnceLock::new();
     static PREV_MAIN_WNDPROC: AtomicIsize = AtomicIsize::new(0);
+    static HIDDEN_EVENT_HWND: AtomicIsize = AtomicIsize::new(0);
     static LAST_APPLIED_DWM: Mutex<Option<(isize, u8, bool, BackdropReport)>> = Mutex::new(None);
+    const HOTKEY_ID_REMOTE_STOP: i32 = 2;
+    const WM_LANECO_REMOTE_HOTKEY: u32 = WM_APP + 1;
+    const VK_END_CODE: u32 = 0x23;
 
     pub struct SingleInstanceGuard {
         handle: HANDLE,
@@ -1497,7 +1502,28 @@ mod win32_impl {
         match msg {
             WM_HOTKEY => {
                 if let Some(tx) = WIN_EVENT_TX.get() {
-                    let _ = tx.send(WinSystemEvent::HotkeyToggleWindow);
+                    if (wparam.0 as i32) == HOTKEY_ID_REMOTE_STOP {
+                        let _ = tx.send(WinSystemEvent::RemoteStopHotkey);
+                    } else {
+                        let _ = tx.send(WinSystemEvent::HotkeyToggleWindow);
+                    }
+                }
+                LRESULT(0)
+            }
+            WM_LANECO_REMOTE_HOTKEY => {
+                // SAFETY: Registro/baja de hotkey de emergencia solo durante sesión remota activa.
+                unsafe {
+                    if wparam.0 != 0 {
+                        let mods = MOD_CONTROL | MOD_ALT | MOD_NOREPEAT;
+                        let _ = RegisterHotKey(
+                            Some(hwnd),
+                            HOTKEY_ID_REMOTE_STOP,
+                            mods,
+                            VK_END_CODE,
+                        );
+                    } else {
+                        let _ = UnregisterHotKey(Some(hwnd), HOTKEY_ID_REMOTE_STOP);
+                    }
                 }
                 LRESULT(0)
             }
@@ -1549,6 +1575,7 @@ mod win32_impl {
                         return;
                     };
 
+                    HIDDEN_EVENT_HWND.store(hwnd.0 as isize, Ordering::SeqCst);
                     if let Some((mods, vk)) = parse_hotkey(&hotkey_spec) {
                         let _ = RegisterHotKey(Some(hwnd), 1, mods, vk);
                     }
@@ -1559,9 +1586,28 @@ mod win32_impl {
                         DispatchMessageW(&msg);
                     }
 
+                    let _ = UnregisterHotKey(Some(hwnd), HOTKEY_ID_REMOTE_STOP);
                     let _ = UnregisterHotKey(Some(hwnd), 1);
+                    HIDDEN_EVENT_HWND.store(0, Ordering::SeqCst);
                 }
             });
+    }
+
+    pub fn set_remote_stop_hotkey_active(active: bool) {
+        let raw = HIDDEN_EVENT_HWND.load(Ordering::SeqCst);
+        if raw == 0 {
+            return;
+        }
+        let hwnd = HWND(raw as *mut std::ffi::c_void);
+        // SAFETY: Envía mensaje privado a nuestra ventana oculta de eventos Win32.
+        unsafe {
+            let _ = PostMessageW(
+                Some(hwnd),
+                WM_LANECO_REMOTE_HOTKEY,
+                WPARAM(usize::from(active)),
+                LPARAM(0),
+            );
+        }
     }
 
     pub fn open_native_emoji_picker() {
@@ -2264,6 +2310,7 @@ mod win32_impl {
         Err(anyhow::anyhow!("DPAPI solo disponible en Windows"))
     }
     pub fn restrict_profile_dir_acl(_dir: &std::path::Path) {}
+    pub fn set_remote_stop_hotkey_active(_active: bool) {}
 }
 
 pub use win32_impl::{
@@ -2275,10 +2322,10 @@ pub use win32_impl::{
     is_windows_reduced_motion, is_windows_remote_session, is_windows_transparency_enabled,
     local_hour_24, local_utc_offset_secs, open_external_url, open_local_file,
     open_native_emoji_picker, register_windows_toast_identity, request_firewall_rule_uac,
-    restrict_profile_dir_acl, reveal_in_explorer, set_window_appearance_by_title,
-    set_windows_startup, shake_window_by_title, show_fatal_error_dialog, show_toast_notification,
-    start_system_event_listener, start_voice_recording, stop_and_save_voice_recording,
-    system_ram_mb, windows_accent_color_rgb,
+    restrict_profile_dir_acl, reveal_in_explorer, set_remote_stop_hotkey_active,
+    set_window_appearance_by_title, set_windows_startup, shake_window_by_title,
+    show_fatal_error_dialog, show_toast_notification, start_system_event_listener,
+    start_voice_recording, stop_and_save_voice_recording, system_ram_mb, windows_accent_color_rgb,
 };
 
 #[cfg(test)]

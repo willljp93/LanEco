@@ -1,4 +1,5 @@
 use crate::core::protocol::PresenceStatus;
+use crate::core::remote::{AccelPreference, CodecPreference, RemoteQuality};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -16,6 +17,64 @@ pub struct AppConfig {
     pub transfers: TransfersConfig,
     pub appearance: AppearanceConfig,
     pub window: WindowConfig,
+    pub remote: RemoteAssistanceConfig,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RemoteAssistanceConfig {
+    pub enabled: bool,
+    pub preferred_codec: CodecPreference,
+    pub accel_preference: AccelPreference,
+    pub default_quality: RemoteQuality,
+    pub show_stats_by_default: bool,
+    pub blocked_peer_ids: Vec<String>,
+}
+
+impl Default for RemoteAssistanceConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            preferred_codec: CodecPreference::Auto,
+            accel_preference: AccelPreference::Auto,
+            default_quality: RemoteQuality::Auto,
+            show_stats_by_default: false,
+            blocked_peer_ids: Vec::new(),
+        }
+    }
+}
+
+impl RemoteAssistanceConfig {
+    pub fn is_peer_blocked(&self, peer_id_or_short: &str) -> bool {
+        let needle = peer_id_or_short.trim().to_ascii_lowercase();
+        if needle.is_empty() {
+            return false;
+        }
+        self.blocked_peer_ids.iter().any(|id| {
+            let norm = id.trim().to_ascii_lowercase();
+            norm == needle || norm.starts_with(&needle) || needle.starts_with(&norm)
+        })
+    }
+
+    /// Alterna el bloqueo de peticiones remotas para un contacto (sin bloquear el chat).
+    /// Devuelve `true` si el contacto quedó bloqueado.
+    pub fn toggle_peer_blocked(&mut self, peer_id_hex: &str) -> bool {
+        let norm = peer_id_hex.trim().to_ascii_lowercase();
+        if norm.is_empty() {
+            return false;
+        }
+        if let Some(pos) = self
+            .blocked_peer_ids
+            .iter()
+            .position(|id| id.trim().to_ascii_lowercase() == norm)
+        {
+            self.blocked_peer_ids.remove(pos);
+            false
+        } else {
+            self.blocked_peer_ids.push(norm);
+            true
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]

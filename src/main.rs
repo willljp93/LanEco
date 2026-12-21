@@ -27,7 +27,13 @@ use core::markdown::parse_markdown_message;
 use core::net::{
     NetCommand, NetEvent, P2pEngine, is_audio_file_ext, is_image_file_ext, list_network_interfaces,
 };
-use core::protocol::{ChatScope, PeerId, PresenceStatus, VoiceSignalKind};
+use core::protocol::{CAP_REMOTE_DESKTOP, ChatScope, PeerId, PresenceStatus, VoiceSignalKind};
+use core::remote::{
+    AccelPreference, CodecCaps, CodecPreference, NegotiatedCodec, REMOTE_FLAG_KEYFRAME,
+    REMOTE_FLAG_SW_FALLBACK, RemoteControlPayload, RemoteFrameHeader, RemoteQuality,
+    RemoteRequestKind, RemoteSessionController, RemoteSessionState, RemoteSourceInfo,
+    RemoteSourceKind, RemoteStopReason, StaleFrameSlot, format_duration_mmss, negotiate_codec,
+};
 use core::storage::{
     DELIVERY_ACKED, DELIVERY_QUEUED, DELIVERY_SENT, HistoryStore, PollRecord, ReactionSummary,
     StoredMessage, lookup_reactions,
@@ -36,6 +42,10 @@ use message_codec::*;
 use platform::audio::{
     CallRingtonePlayer, LiveVoicePlayback, SoundEvent, VoicePlayer, format_duration_mm_ss,
     play_sound_for_event, wav_duration_secs,
+};
+use platform::remote_capture::{
+    RemoteCapturePipeline, RemoteDecoderPipeline, detect_local_codec_caps, enumerate_monitors,
+    enumerate_windows,
 };
 use platform::tray::{TrayAction, TrayController};
 use platform::windows::{
@@ -49,12 +59,16 @@ use platform::windows::{
     local_utc_offset_secs, open_external_url, open_local_file, open_native_emoji_picker,
     parse_hotkey_spec, read_clipboard_text, register_windows_toast_identity,
     request_firewall_rule_uac, resolve_profile_paths, reveal_in_explorer,
-    save_clipboard_image_to_temp, set_window_appearance_by_title, set_windows_startup,
-    shake_window_by_title, show_fatal_error_dialog, show_toast_notification,
+    save_clipboard_image_to_temp, set_remote_stop_hotkey_active, set_window_appearance_by_title,
+    set_windows_startup, shake_window_by_title, show_fatal_error_dialog, show_toast_notification,
     start_system_event_listener, start_voice_recording, stop_and_save_voice_recording,
     system_ram_mb, windows_accent_color_rgb,
 };
-use slint::{CloseRequestResponse, ComponentHandle, Model, ModelRc, PhysicalSize, VecModel};
+use slint::{
+    CloseRequestResponse, ComponentHandle, Image, Model, ModelRc, PhysicalSize, Rgba8Pixel,
+    SharedPixelBuffer, VecModel, Weak,
+};
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -71,6 +85,7 @@ struct PeerDirEntry {
     peer_id: PeerId,
     ed25519_pubkey: [u8; 32],
     nickname: String,
+    capabilities: u32,
 }
 
 #[derive(Default)]
@@ -88,6 +103,349 @@ struct VoiceCallSession {
     seq: u32,
     mic: Option<LiveMicCapture>,
     peer_speaking_until: Option<Instant>,
+}
+
+struct RemoteShared {
+    ctrl: RemoteSessionController,
+    capture_stop: Arc<AtomicBool>,
+    capture_quality: Arc<AtomicU8>,
+    force_keyframe: Arc<AtomicBool>,
+    decoder: Arc<Mutex<Option<RemoteDecoderPipeline>>>,
+    decoded_slot: StaleFrameSlot<(Vec<u8>, u32, u32, u32, bool)>,
+    expected_seq: u32,
+    last_kf_req: Option<Instant>,
+    sources_cache: Vec<RemoteSourceInfo>,
+    pending_viewer_caps: Option<CodecCaps>,
+    active_peer_id: Option<PeerId>,
+    viewer_quality: RemoteQuality,
+    viewer_detached: bool,
+    fps_window_start: Instant,
+    fps_window_frames: u32,
+    last_fps: u32,
+    last_codec_summary: String,
+    last_res_label: String,
+    viewer_weak: Option<Weak<RemoteViewerWindow>>,
+    pill_weak: Option<Weak<RemoteSharePill>>,
+}
+
+impl Default for RemoteShared {
+    fn default() -> Self {
+        Self {
+            ctrl: RemoteSessionController::new(),
+            capture_stop: Arc::new(AtomicBool::new(true)),
+            capture_quality: Arc::new(AtomicU8::new(0)),
+            force_keyframe: Arc::new(AtomicBool::new(false)),
+            decoder: Arc::new(Mutex::new(None)),
+            decoded_slot: StaleFrameSlot::default(),
+            expected_seq: 0,
+            last_kf_req: None,
+            sources_cache: Vec::new(),
+            pending_viewer_caps: None,
+            active_peer_id: None,
+            viewer_quality: RemoteQuality::Auto,
+            viewer_detached: false,
+            fps_window_start: Instant::now(),
+            fps_window_frames: 0,
+            last_fps: 0,
+            last_codec_summary: String::new(),
+            last_res_label: String::new(),
+            viewer_weak: None,
+            pill_weak: None,
+        }
+    }
+}
+
+fn format_remote_blocked_summary(cfg: &AppConfig) -> String {
+    if cfg.remote.blocked_peer_ids.is_empty() {
+        "Ninguno".to_string()
+    } else {
+        let short_list: Vec<String> = cfg
+            .remote
+            .blocked_peer_ids
+            .iter()
+            .map(|id| id.chars().take(12).collect())
+            .collect();
+        short_list.join(", ")
+    }
+}
+
+fn clear_remote_ui_and_hide(ui: &MainWindow, remote: &Arc<Mutex<RemoteShared>>) {
+    set_remote_stop_hotkey_active(false);
+    let (vw, pw) = if let Ok(mut rs) = remote.lock() {
+        rs.capture_stop.store(true, Ordering::SeqCst);
+        rs.force_keyframe.store(false, Ordering::Relaxed);
+        if let Ok(mut dec) = rs.decoder.lock() {
+            *dec = None;
+        }
+        rs.decoded_slot = StaleFrameSlot::default();
+        rs.expected_seq = 0;
+        rs.last_kf_req = None;
+        rs.pending_viewer_caps = None;
+        rs.active_peer_id = None;
+        rs.viewer_detached = false;
+        rs.fps_window_frames = 0;
+        rs.last_fps = 0;
+        rs.last_codec_summary.clear();
+        rs.last_res_label.clear();
+        (rs.viewer_weak.clone(), rs.pill_weak.clone())
+    } else {
+        (None, None)
+    };
+    ui.set_remote_active(false);
+    ui.set_remote_is_viewing(false);
+    ui.set_remote_viewer_detached(false);
+    ui.set_remote_viewer_title("".into());
+    ui.set_remote_viewer_status("".into());
+    ui.set_remote_viewer_stats("".into());
+    ui.set_remote_viewer_image(Image::default());
+    ui.set_remote_consent_visible(false);
+    ui.set_remote_picker_visible(false);
+    ui.set_remote_menu_open(false);
+    if let Some(w) = vw.and_then(|x| x.upgrade()) {
+        let _ = w.hide();
+    }
+    if let Some(p) = pw.and_then(|x| x.upgrade()) {
+        let _ = p.hide();
+    }
+}
+
+fn stop_remote_session_clean(
+    ui: &MainWindow,
+    remote: &Arc<Mutex<RemoteShared>>,
+    p2p: &core::net::P2pHandle,
+    rt: &tokio::runtime::Handle,
+    reason: RemoteStopReason,
+    notify_peer: bool,
+) {
+    let info = if let Ok(mut rs) = remote.lock() {
+        let peer_opt = rs.active_peer_id;
+        let stopped = rs.ctrl.stop(reason.clone(), Instant::now());
+        stopped.map(|(sid, short, secs)| (sid, short, secs, peer_opt))
+    } else {
+        None
+    };
+    clear_remote_ui_and_hide(ui, remote);
+    if let Some((sid, _short, secs, peer_opt)) = info {
+        if notify_peer && let Some(tp) = peer_opt {
+            let hc = p2p.clone();
+            let reason_txt = reason.chat_label().to_string();
+            rt.spawn(async move {
+                let _ = hc
+                    .send_command(NetCommand::SendRemoteControl {
+                        target_peer: tp,
+                        payload: RemoteControlPayload::Stop {
+                            session_id: sid,
+                            reason: reason_txt,
+                        },
+                    })
+                    .await;
+            });
+        }
+        let dur_note = if secs > 0 {
+            format!(" ({})", format_duration_mmss(secs))
+        } else {
+            String::new()
+        };
+        system_chat(
+            ui,
+            "Asistencia remota",
+            format!("Sesión {}{dur_note}.", reason.chat_label()),
+        );
+    }
+}
+
+fn build_remote_sources_cache() -> Vec<RemoteSourceInfo> {
+    let mut out = enumerate_monitors();
+    out.extend(enumerate_windows());
+    out
+}
+
+fn sync_remote_sources_to_ui(ui: &MainWindow, sources: &[RemoteSourceInfo]) {
+    let items: Vec<RemoteSourceItem> = sources
+        .iter()
+        .map(|s| RemoteSourceItem {
+            id: s.id.clone().into(),
+            name: s.name.clone().into(),
+            resolution: format!("{}x{}", s.width, s.height).into(),
+            is_window: s.kind == RemoteSourceKind::Window,
+            is_primary: s.is_primary,
+        })
+        .collect();
+    ui.set_remote_sources(ModelRc::new(VecModel::from(items)));
+    ui.set_remote_selected_source_idx(0);
+}
+
+struct RemoteCaptureLaunch {
+    session_id: u64,
+    target_peer: PeerId,
+    source: RemoteSourceInfo,
+    negotiated: NegotiatedCodec,
+    stop_flag: Arc<AtomicBool>,
+    quality_atom: Arc<AtomicU8>,
+    force_keyframe: Arc<AtomicBool>,
+    p2p: core::net::P2pHandle,
+    rt_handle: tokio::runtime::Handle,
+    remote_arc: Arc<Mutex<RemoteShared>>,
+    ui_weak: Weak<MainWindow>,
+}
+
+fn spawn_remote_capture_thread(cfg: RemoteCaptureLaunch) {
+    let RemoteCaptureLaunch {
+        session_id,
+        target_peer,
+        source,
+        negotiated,
+        stop_flag,
+        quality_atom,
+        force_keyframe,
+        p2p,
+        rt_handle,
+        remote_arc,
+        ui_weak,
+    } = cfg;
+    let _ = std::thread::Builder::new()
+        .name("laneco-remote-cap".to_string())
+        .spawn(move || {
+            let mut pipeline = RemoteCapturePipeline::new(source, negotiated.clone());
+            if let Some(gdi_msg) = pipeline.take_gdi_fallback_notice() {
+                let hc = p2p.clone();
+                rt_handle.spawn(async move {
+                    let _ = hc
+                        .send_command(NetCommand::SendRemoteControl {
+                            target_peer,
+                            payload: RemoteControlPayload::Notice {
+                                session_id,
+                                message: gdi_msg,
+                            },
+                        })
+                        .await;
+                });
+            }
+            let start_instant = Instant::now();
+            let mut seq: u32 = 0;
+            let mut black_streak: u32 = 0;
+            let mut black_notified = false;
+            let mut raw_notified = false;
+            while !stop_flag.load(Ordering::Relaxed) {
+                let tick_start = Instant::now();
+                let q = RemoteQuality::from_index(quality_atom.load(Ordering::Relaxed) as i32);
+                let (max_w, max_h, fps, kbps) = q.profile_limits(&negotiated);
+                let frame_budget = Duration::from_millis((1000 / fps.clamp(1, 60)) as u64);
+                pipeline.reconfigure_quality(max_w, max_h, fps, kbps);
+
+                let periodic_kf = seq == 0 || (seq % (fps.max(10) * 2)) == 0;
+                let force_kf = force_keyframe.swap(false, Ordering::AcqRel) || periodic_kf;
+                let pts_100ns = start_instant.elapsed().as_micros() as i64 * 10;
+
+                match pipeline.capture_and_encode(pts_100ns, force_kf) {
+                    Ok(Some((enc, all_black))) => {
+                        if enc.used_raw_fallback && !raw_notified {
+                            raw_notified = true;
+                            let hc = p2p.clone();
+                            let msg = "Codificador Media Foundation no disponible; usando respaldo \
+                                       compatible."
+                                .to_string();
+                            rt_handle.spawn(async move {
+                                let _ = hc
+                                    .send_command(NetCommand::SendRemoteControl {
+                                        target_peer,
+                                        payload: RemoteControlPayload::Notice {
+                                            session_id,
+                                            message: msg,
+                                        },
+                                    })
+                                    .await;
+                            });
+                        }
+                        if all_black {
+                            black_streak = black_streak.saturating_add(1);
+                            if black_streak >= 3 && !black_notified {
+                                black_notified = true;
+                                let hc = p2p.clone();
+                                let msg = "Pantalla en negro o bloqueada (UAC, pantalla de bloqueo \
+                                           o contenido protegido)."
+                                    .to_string();
+                                rt_handle.spawn(async move {
+                                    let _ = hc
+                                        .send_command(NetCommand::SendRemoteControl {
+                                            target_peer,
+                                            payload: RemoteControlPayload::Notice {
+                                                session_id,
+                                                message: msg,
+                                            },
+                                        })
+                                        .await;
+                                });
+                            }
+                        } else {
+                            black_streak = 0;
+                            black_notified = false;
+                        }
+
+                        let ts_ms = SystemTime::now()
+                            .duration_since(UNIX_EPOCH)
+                            .map(|d| d.as_millis() as u64)
+                            .unwrap_or(0);
+                        let header = RemoteFrameHeader {
+                            session_id,
+                            seq,
+                            timestamp_ms: ts_ms,
+                            width: enc.width as u16,
+                            height: enc.height as u16,
+                            codec: negotiated.codec,
+                            flags: enc.flags,
+                            payload_len: enc.payload.len() as u32,
+                        };
+                        seq = seq.wrapping_add(1);
+                        let _ = rt_handle.block_on(p2p.send_command(
+                            NetCommand::SendRemoteFrame {
+                                target_peer,
+                                header,
+                                payload: enc.payload,
+                            },
+                        ));
+                    }
+                    Ok(None) => {}
+                    Err(err) => {
+                        stop_flag.store(true, Ordering::SeqCst);
+                        let err_msg = format!("No se pudo capturar la pantalla: {err}");
+                        let hc = p2p.clone();
+                        let em = err_msg.clone();
+                        rt_handle.spawn(async move {
+                            let _ = hc
+                                .send_command(NetCommand::SendRemoteControl {
+                                    target_peer,
+                                    payload: RemoteControlPayload::Stop {
+                                        session_id,
+                                        reason: em,
+                                    },
+                                })
+                                .await;
+                        });
+                        let ui_w = ui_weak.clone();
+                        let r_arc = remote_arc.clone();
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(ui) = ui_w.upgrade() {
+                                if let Ok(mut rs) = r_arc.lock() {
+                                    let _ = rs.ctrl.stop(
+                                        RemoteStopReason::PeerStopped(err_msg.clone()),
+                                        Instant::now(),
+                                    );
+                                }
+                                clear_remote_ui_and_hide(&ui, &r_arc);
+                                system_chat(&ui, "Asistencia remota", err_msg);
+                            }
+                        });
+                        break;
+                    }
+                }
+
+                let elapsed = tick_start.elapsed();
+                if elapsed < frame_budget {
+                    std::thread::sleep(frame_budget - elapsed);
+                }
+            }
+        });
 }
 
 fn compute_auto_dnd(cfg: &AppConfig, own_title: &str) -> bool {
@@ -1939,6 +2297,11 @@ fn to_settings_data(
             PerformanceProfile::Balanced => 2,
             PerformanceProfile::Lite => 3,
         },
+        remote_enabled: cfg.remote.enabled,
+        remote_codec_index: cfg.remote.preferred_codec.to_index(),
+        remote_accel_index: cfg.remote.accel_preference.to_index(),
+        remote_quality_index: cfg.remote.default_quality.to_index(),
+        remote_show_stats: cfg.remote.show_stats_by_default,
     }
 }
 
@@ -2735,6 +3098,7 @@ fn run() -> Result<()> {
     });
     main_window.set_trusted_peers_summary(trusted_summary.into());
     main_window.set_blocked_peers_summary(blocked_summary.into());
+    main_window.set_remote_blocked_summary(format_remote_blocked_summary(&config).into());
     main_window.set_chat_font_px(f32::from(config.appearance.chat_font_size.clamp(10, 26)));
     let init_os_dark = is_windows_dark_mode();
     let init_bg_dark = match config.appearance.theme {
@@ -2944,6 +3308,9 @@ fn run() -> Result<()> {
     let dnd_auto_active = Arc::new(AtomicBool::new(false));
     let voice_state = Arc::new(Mutex::new(VoiceCallSession::default()));
     let live_voice_playback: Arc<Mutex<Option<LiveVoicePlayback>>> = Arc::new(Mutex::new(None));
+    let remote_state = Arc::new(Mutex::new(RemoteShared::default()));
+    let remote_viewer_owner: Rc<RefCell<Option<RemoteViewerWindow>>> = Rc::new(RefCell::new(None));
+    let remote_pill_owner: Rc<RefCell<Option<RemoteSharePill>>> = Rc::new(RefCell::new(None));
     let current_status = Arc::new(Mutex::new(init_status));
     {
         let h_init = p2p_handle.clone();
@@ -3193,6 +3560,7 @@ fn run() -> Result<()> {
         let local_short_dd = identity.peer_id().short_hex();
         let title_dd = window_title.clone();
         let geom_init_bridge = initial_geom_applied.clone();
+        let remote_hk = remote_state.clone();
 
         let _ = std::thread::Builder::new()
             .name("laneco-win-bridge".to_string())
@@ -3280,6 +3648,24 @@ fn run() -> Result<()> {
                                     dropped_paths,
                                     "Drag & Drop",
                                 );
+                            });
+                        }
+                        WinSystemEvent::RemoteStopHotkey => {
+                            let ui_w = ui_weak_hk.clone();
+                            let r_hk = remote_hk.clone();
+                            let h = h_hk.clone();
+                            let rt_h = rt_hk.clone();
+                            let _ = slint::invoke_from_event_loop(move || {
+                                if let Some(ui) = ui_w.upgrade() {
+                                    stop_remote_session_clean(
+                                        &ui,
+                                        &r_hk,
+                                        &h,
+                                        &rt_h,
+                                        RemoteStopReason::EmergencyHotkey,
+                                        true,
+                                    );
+                                }
                             });
                         }
                     }
@@ -4293,6 +4679,7 @@ fn run() -> Result<()> {
         let prof_dir_tab = paths.profile_dir.clone();
         let playing_tab = playing_audio_path.clone();
         let topics_tab = channel_topics.clone();
+        let cfg_tab = shared_config.clone();
         main_window.on_select_chat_tab_clicked(move |tab_id, kind| {
             let Some(ui) = ui_weak.upgrade() else {
                 return;
@@ -4307,6 +4694,9 @@ fn run() -> Result<()> {
                 reset_tab_unread(&ui, &id_str, "private");
                 ui.set_private_target_id(id_str.clone().into());
                 ui.set_private_target_nick(title.into());
+                if let Ok(cfg) = cfg_tab.lock() {
+                    ui.set_remote_peer_blocked(cfg.remote.is_peer_blocked(&id_str));
+                }
                 load_scope_messages(
                     &ui,
                     &hist,
@@ -5384,6 +5774,7 @@ fn run() -> Result<()> {
         let local_short_dm = identity.peer_id().short_hex();
         let prof_dir_dm = paths.profile_dir.clone();
         let playing_dm = playing_audio_path.clone();
+        let cfg_dm = shared_config.clone();
         main_window.on_open_private_clicked(move |pid, pnick| {
             let Some(ui) = ui_weak.upgrade() else {
                 return;
@@ -5399,6 +5790,9 @@ fn run() -> Result<()> {
             reset_tab_unread(&ui, &id_str, "private");
             ui.set_private_target_id(id_str.clone().into());
             ui.set_private_target_nick(nick_str.into());
+            if let Ok(cfg) = cfg_dm.lock() {
+                ui.set_remote_peer_blocked(cfg.remote.is_peer_blocked(&id_str));
+            }
             ui.set_typing_hint("".into());
             load_scope_messages(
                 &ui,
@@ -6121,6 +6515,11 @@ fn run() -> Result<()> {
                     3 => PerformanceProfile::Lite,
                     _ => PerformanceProfile::Auto,
                 };
+                cfg.remote.enabled = s.remote_enabled;
+                cfg.remote.preferred_codec = CodecPreference::from_index(s.remote_codec_index);
+                cfg.remote.accel_preference = AccelPreference::from_index(s.remote_accel_index);
+                cfg.remote.default_quality = RemoteQuality::from_index(s.remote_quality_index);
+                cfg.remote.show_stats_by_default = s.remote_show_stats;
 
                 register_windows_toast_identity(&cfg.notifications.toast_app_name);
                 if let Err(err) = set_windows_startup(
@@ -7233,6 +7632,17 @@ fn run() -> Result<()> {
                     }
                     IrcCommand::ClipboardShare => {
                         ui.invoke_share_clipboard_clicked();
+                    }
+                    IrcCommand::Remote => {
+                        if ui.get_private_target_id().is_empty() {
+                            system_chat(
+                                &ui,
+                                "Asistencia remota",
+                                "Abre un chat privado antes de usar /remote.".to_string(),
+                            );
+                        } else {
+                            ui.set_remote_menu_open(true);
+                        }
                     }
                     IrcCommand::Help => {
                         system_chat(&ui, "Ayuda", format_help_summary());
@@ -8864,6 +9274,765 @@ fn run() -> Result<()> {
     let local_short_events = identity.peer_id().short_hex();
     let local_full_events = identity.peer_id().to_string();
     let rt_events = rt.handle().clone();
+    let remote_events = remote_state.clone();
+
+    // Asistencia remota (Fase 1: estrictamente solo ver, visor híbrido, Ctrl+Alt+Fin)
+    {
+        let ensure_viewer_win = {
+            let viewer_owner = remote_viewer_owner.clone();
+            let remote_vw = remote_state.clone();
+            let ui_weak_vw = main_window.as_weak();
+            let p2p_vw = p2p_handle.clone();
+            let rt_vw = rt.handle().clone();
+            Rc::new(move || -> RemoteViewerWindow {
+                if let Some(existing) = viewer_owner.borrow().clone() {
+                    return existing;
+                }
+                let win = RemoteViewerWindow::new().expect("crear RemoteViewerWindow");
+                if let Ok(mut rs) = remote_vw.lock() {
+                    rs.viewer_weak = Some(win.as_weak());
+                }
+                let vw_att = win.as_weak();
+                let ui_att = ui_weak_vw.clone();
+                let r_att = remote_vw.clone();
+                win.on_attach_requested(move || {
+                    if let Ok(mut rs) = r_att.lock() {
+                        rs.viewer_detached = false;
+                    }
+                    if let Some(ui) = ui_att.upgrade() {
+                        ui.set_remote_viewer_detached(false);
+                    }
+                    if let Some(w) = vw_att.upgrade() {
+                        let _ = w.hide();
+                    }
+                });
+                let ui_st = ui_weak_vw.clone();
+                let r_st = remote_vw.clone();
+                let p_st = p2p_vw.clone();
+                let rt_st = rt_vw.clone();
+                win.on_stop_requested(move || {
+                    if let Some(ui) = ui_st.upgrade() {
+                        stop_remote_session_clean(
+                            &ui,
+                            &r_st,
+                            &p_st,
+                            &rt_st,
+                            RemoteStopReason::UserButton,
+                            true,
+                        );
+                    }
+                });
+                let ui_q = ui_weak_vw.clone();
+                let r_q = remote_vw.clone();
+                let p_q = p2p_vw.clone();
+                let rt_q = rt_vw.clone();
+                win.on_quality_changed(move |idx| {
+                    let q = RemoteQuality::from_index(idx);
+                    if let Some(ui) = ui_q.upgrade() {
+                        ui.set_remote_viewer_quality_index(idx);
+                    }
+                    let req = if let Ok(mut rs) = r_q.lock() {
+                        rs.viewer_quality = q;
+                        if let RemoteSessionState::ActiveViewing { session_id, .. } =
+                            rs.ctrl.state()
+                        {
+                            rs.active_peer_id.map(|tp| (*session_id, tp))
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
+                    if let Some((sid, tp)) = req {
+                        let hc = p_q.clone();
+                        rt_q.spawn(async move {
+                            let _ = hc
+                                .send_command(NetCommand::SendRemoteControl {
+                                    target_peer: tp,
+                                    payload: RemoteControlPayload::QualityUpdate {
+                                        session_id: sid,
+                                        quality: q,
+                                    },
+                                })
+                                .await;
+                        });
+                    }
+                });
+                let ui_ts = ui_weak_vw.clone();
+                let vw_ts = win.as_weak();
+                win.on_toggle_stats_requested(move || {
+                    if let Some(ui) = ui_ts.upgrade() {
+                        let next = !ui.get_remote_viewer_show_stats();
+                        ui.set_remote_viewer_show_stats(next);
+                        if let Some(w) = vw_ts.upgrade() {
+                            w.set_show_stats(next);
+                        }
+                    }
+                });
+                let vw_fs = win.as_weak();
+                win.on_toggle_fullscreen_requested(move || {
+                    if let Some(w) = vw_fs.upgrade() {
+                        let next = !w.get_is_fullscreen();
+                        w.set_is_fullscreen(next);
+                        w.window().set_fullscreen(next);
+                    }
+                });
+                let ui_cl = ui_weak_vw.clone();
+                let r_cl = remote_vw.clone();
+                let p_cl = p2p_vw.clone();
+                let rt_cl = rt_vw.clone();
+                win.window().on_close_requested(move || {
+                    if let Some(ui) = ui_cl.upgrade() {
+                        stop_remote_session_clean(
+                            &ui,
+                            &r_cl,
+                            &p_cl,
+                            &rt_cl,
+                            RemoteStopReason::UserButton,
+                            true,
+                        );
+                    }
+                    CloseRequestResponse::HideWindow
+                });
+                *viewer_owner.borrow_mut() = Some(win.clone());
+                win
+            })
+        };
+
+        let ensure_pill_win = {
+            let pill_owner = remote_pill_owner.clone();
+            let remote_pl = remote_state.clone();
+            let ui_weak_pl = main_window.as_weak();
+            let p2p_pl = p2p_handle.clone();
+            let rt_pl = rt.handle().clone();
+            Rc::new(move || -> RemoteSharePill {
+                if let Some(existing) = pill_owner.borrow().clone() {
+                    return existing;
+                }
+                let pill = RemoteSharePill::new().expect("crear RemoteSharePill");
+                if let Ok(mut rs) = remote_pl.lock() {
+                    rs.pill_weak = Some(pill.as_weak());
+                }
+                let ui_st = ui_weak_pl.clone();
+                let r_st = remote_pl.clone();
+                let p_st = p2p_pl.clone();
+                let rt_st = rt_pl.clone();
+                pill.on_stop_requested(move || {
+                    if let Some(ui) = ui_st.upgrade() {
+                        stop_remote_session_clean(
+                            &ui,
+                            &r_st,
+                            &p_st,
+                            &rt_st,
+                            RemoteStopReason::UserButton,
+                            true,
+                        );
+                    }
+                });
+                let ui_cl = ui_weak_pl.clone();
+                let r_cl = remote_pl.clone();
+                let p_cl = p2p_pl.clone();
+                let rt_cl = rt_pl.clone();
+                pill.window().on_close_requested(move || {
+                    if let Some(ui) = ui_cl.upgrade() {
+                        stop_remote_session_clean(
+                            &ui,
+                            &r_cl,
+                            &p_cl,
+                            &rt_cl,
+                            RemoteStopReason::UserButton,
+                            true,
+                        );
+                    }
+                    CloseRequestResponse::HideWindow
+                });
+                *pill_owner.borrow_mut() = Some(pill.clone());
+                pill
+            })
+        };
+
+        // Helper interno para iniciar petición (pedir ver u ofrecer compartir)
+        let begin_remote_req = {
+            let ui_w = main_window.as_weak();
+            let cfg_r = shared_config.clone();
+            let dir_r = peer_directory.clone();
+            let rem_r = remote_state.clone();
+            let p2p_r = p2p_handle.clone();
+            let rt_r = rt.handle().clone();
+            Rc::new(move |kind: RemoteRequestKind| {
+                let Some(ui) = ui_w.upgrade() else {
+                    return;
+                };
+                let short = ui.get_private_target_id().to_string();
+                let nick = ui.get_private_target_nick().to_string();
+                if short.is_empty() {
+                    system_chat(
+                        &ui,
+                        "Asistencia remota",
+                        "Abre un chat privado antes de iniciar asistencia remota.".to_string(),
+                    );
+                    return;
+                }
+                let entry_opt = dir_r.lock().ok().and_then(|d| d.get(&short).cloned());
+                let Some(entry) = entry_opt else {
+                    system_chat(
+                        &ui,
+                        "Asistencia remota",
+                        "Tu contacto no está conectado ahora mismo.".to_string(),
+                    );
+                    return;
+                };
+                if entry.capabilities != 0 && (entry.capabilities & CAP_REMOTE_DESKTOP) == 0 {
+                    system_chat(
+                        &ui,
+                        "Asistencia remota",
+                        "Tu contacto usa una versión anterior que no admite asistencia remota."
+                            .to_string(),
+                    );
+                    return;
+                }
+                let (enabled, blocked) = cfg_r
+                    .lock()
+                    .map(|c| {
+                        (
+                            c.remote.enabled,
+                            c.remote.is_peer_blocked(&entry.peer_id.to_string())
+                                || c.remote.is_peer_blocked(&short),
+                        )
+                    })
+                    .unwrap_or((false, false));
+                let res = rem_r.lock().ok().and_then(|mut rs| {
+                    let r = rs.ctrl.begin_outgoing(
+                        enabled,
+                        blocked,
+                        &short,
+                        &nick,
+                        kind,
+                        Instant::now(),
+                    );
+                    if r.is_ok() {
+                        rs.active_peer_id = Some(entry.peer_id);
+                    }
+                    Some(r)
+                });
+                match res {
+                    Some(Ok(sid)) => {
+                        let hc = p2p_r.clone();
+                        let tp = entry.peer_id;
+                        rt_r.spawn(async move {
+                            let _ = hc
+                                .send_command(NetCommand::SendRemoteControl {
+                                    target_peer: tp,
+                                    payload: RemoteControlPayload::Request {
+                                        session_id: sid,
+                                        kind,
+                                    },
+                                })
+                                .await;
+                        });
+                        let label = match kind {
+                            RemoteRequestKind::AskToView => {
+                                format!("Solicitud enviada a {nick} para ver su pantalla.")
+                            }
+                            RemoteRequestKind::OfferToShare => {
+                                format!("Oferta enviada a {nick} para compartir tu pantalla.")
+                            }
+                        };
+                        system_chat(&ui, "Asistencia remota", label);
+                    }
+                    Some(Err(msg)) => system_chat(&ui, "Asistencia remota", msg),
+                    None => {}
+                }
+            })
+        };
+
+        let br_ask = begin_remote_req.clone();
+        main_window.on_remote_request_view_clicked(move || {
+            br_ask(RemoteRequestKind::AskToView);
+        });
+        let br_off = begin_remote_req.clone();
+        main_window.on_remote_offer_share_clicked(move || {
+            br_off(RemoteRequestKind::OfferToShare);
+        });
+
+        {
+            let ui_w = main_window.as_weak();
+            let cfg_r = shared_config.clone();
+            let dir_r = peer_directory.clone();
+            let cfg_path_r = paths.config_path.clone();
+            main_window.on_remote_toggle_block_peer_clicked(move || {
+                let Some(ui) = ui_w.upgrade() else {
+                    return;
+                };
+                let short = ui.get_private_target_id().to_string();
+                if short.is_empty() {
+                    return;
+                }
+                let full = dir_r
+                    .lock()
+                    .ok()
+                    .and_then(|d| d.get(&short).map(|e| e.peer_id.to_string()))
+                    .unwrap_or_else(|| short.clone());
+                if let Ok(mut cfg) = cfg_r.lock() {
+                    let blocked = cfg.remote.toggle_peer_blocked(&full);
+                    let _ = cfg.save(&cfg_path_r);
+                    ui.set_remote_peer_blocked(blocked);
+                    ui.set_remote_blocked_summary(format_remote_blocked_summary(&cfg).into());
+                    let msg = if blocked {
+                        "Peticiones de asistencia remota bloqueadas para este contacto."
+                    } else {
+                        "Peticiones de asistencia remota permitidas de nuevo para este contacto."
+                    };
+                    system_chat(&ui, "Asistencia remota", msg.to_string());
+                }
+            });
+        }
+
+        {
+            let ui_w = main_window.as_weak();
+            let cfg_r = shared_config.clone();
+            let rem_r = remote_state.clone();
+            let p2p_r = p2p_handle.clone();
+            let rt_r = rt.handle().clone();
+            main_window.on_remote_accept_consent_clicked(move || {
+                let Some(ui) = ui_w.upgrade() else {
+                    return;
+                };
+                ui.set_remote_consent_visible(false);
+                let (manual, accel) = cfg_r
+                    .lock()
+                    .map(|c| (c.remote.preferred_codec, c.remote.accel_preference))
+                    .unwrap_or((CodecPreference::Auto, AccelPreference::Auto));
+                let local_caps = detect_local_codec_caps(manual, accel);
+                let accepted = rem_r.lock().ok().and_then(|mut rs| {
+                    let sid = match rs.ctrl.state() {
+                        RemoteSessionState::PendingIncoming { session_id, .. } => *session_id,
+                        _ => return None,
+                    };
+                    let tp = rs.active_peer_id?;
+                    match rs.ctrl.accept_incoming(sid, Instant::now()) {
+                        Ok((_pid, pnick, kind)) => {
+                            if kind == RemoteRequestKind::AskToView {
+                                rs.pending_viewer_caps = Some(local_caps.clone());
+                            }
+                            Some(Ok((sid, tp, pnick, kind)))
+                        }
+                        Err(e) => Some(Err(e)),
+                    }
+                });
+                match accepted {
+                    Some(Ok((sid, tp, pnick, kind))) => {
+                        let hc = p2p_r.clone();
+                        let caps_send = local_caps;
+                        rt_r.spawn(async move {
+                            let _ = hc
+                                .send_command(NetCommand::SendRemoteControl {
+                                    target_peer: tp,
+                                    payload: RemoteControlPayload::Accept {
+                                        session_id: sid,
+                                        viewer_caps: caps_send,
+                                    },
+                                })
+                                .await;
+                        });
+                        if kind == RemoteRequestKind::AskToView {
+                            let sources = build_remote_sources_cache();
+                            if let Ok(mut rs) = rem_r.lock() {
+                                rs.sources_cache = sources.clone();
+                            }
+                            sync_remote_sources_to_ui(&ui, &sources);
+                            ui.set_remote_picker_peer(pnick.into());
+                            ui.set_remote_picker_visible(true);
+                        } else {
+                            system_chat(
+                                &ui,
+                                "Asistencia remota",
+                                format!("Esperando a que {pnick} elija qué compartir..."),
+                            );
+                        }
+                    }
+                    Some(Err(e)) => system_chat(&ui, "Asistencia remota", e),
+                    None => {}
+                }
+            });
+        }
+
+        {
+            let ui_w = main_window.as_weak();
+            let rem_r = remote_state.clone();
+            let p2p_r = p2p_handle.clone();
+            let rt_r = rt.handle().clone();
+            main_window.on_remote_reject_consent_clicked(move || {
+                let Some(ui) = ui_w.upgrade() else {
+                    return;
+                };
+                ui.set_remote_consent_visible(false);
+                let info = rem_r.lock().ok().and_then(|mut rs| {
+                    let tp = rs.active_peer_id;
+                    let res = rs.ctrl.stop(RemoteStopReason::Rejected, Instant::now());
+                    rs.active_peer_id = None;
+                    res.map(|(sid, _, _)| (sid, tp))
+                });
+                if let Some((sid, Some(tp))) = info {
+                    let hc = p2p_r.clone();
+                    rt_r.spawn(async move {
+                        let _ = hc
+                            .send_command(NetCommand::SendRemoteControl {
+                                target_peer: tp,
+                                payload: RemoteControlPayload::Reject {
+                                    session_id: sid,
+                                    reason: "Solicitud rechazada".to_string(),
+                                },
+                            })
+                            .await;
+                    });
+                }
+                system_chat(&ui, "Asistencia remota", "Solicitud rechazada.".to_string());
+            });
+        }
+
+        {
+            let ui_w = main_window.as_weak();
+            let cfg_r = shared_config.clone();
+            let rem_r = remote_state.clone();
+            let p2p_r = p2p_handle.clone();
+            let rt_r = rt.handle().clone();
+            let make_pill = ensure_pill_win.clone();
+            main_window.on_remote_confirm_source_clicked(move |src_id| {
+                let Some(ui) = ui_w.upgrade() else {
+                    return;
+                };
+                ui.set_remote_picker_visible(false);
+                let (manual, accel, def_q) = cfg_r
+                    .lock()
+                    .map(|c| {
+                        (
+                            c.remote.preferred_codec,
+                            c.remote.accel_preference,
+                            c.remote.default_quality,
+                        )
+                    })
+                    .unwrap_or((
+                        CodecPreference::Auto,
+                        AccelPreference::Auto,
+                        RemoteQuality::Auto,
+                    ));
+                let sharer_caps = detect_local_codec_caps(manual, accel);
+                let prep = rem_r.lock().ok().and_then(|mut rs| {
+                    let (sid, pnick) = match rs.ctrl.state() {
+                        RemoteSessionState::SelectingSource {
+                            session_id,
+                            peer_nick,
+                            ..
+                        } => (*session_id, peer_nick.clone()),
+                        _ => return None,
+                    };
+                    let tp = rs.active_peer_id?;
+                    let src = rs
+                        .sources_cache
+                        .iter()
+                        .find(|s| s.id == src_id.as_str())
+                        .cloned()
+                        .or_else(|| rs.sources_cache.first().cloned())?;
+                    let viewer_caps = rs
+                        .pending_viewer_caps
+                        .clone()
+                        .unwrap_or_else(|| sharer_caps.clone());
+                    let neg = match negotiate_codec(&sharer_caps, &viewer_caps, def_q, 10) {
+                        Ok(n) => n,
+                        Err(e) => return Some(Err(e)),
+                    };
+                    let summary = neg.summary_label();
+                    if let Err(e) =
+                        rs.ctrl
+                            .start_sharing(sid, src.clone(), summary.clone(), Instant::now())
+                    {
+                        return Some(Err(e));
+                    }
+                    let stop_flag = Arc::new(AtomicBool::new(false));
+                    let q_atom = Arc::new(AtomicU8::new(def_q.to_index().max(0) as u8));
+                    let kf_atom = Arc::new(AtomicBool::new(true));
+                    rs.capture_stop = stop_flag.clone();
+                    rs.capture_quality = q_atom.clone();
+                    rs.force_keyframe = kf_atom.clone();
+                    rs.last_codec_summary = summary;
+                    Some(Ok((sid, tp, pnick, src, neg, stop_flag, q_atom, kf_atom)))
+                });
+                match prep {
+                    Some(Ok((sid, tp, pnick, src, neg, stop_flag, q_atom, kf_atom))) => {
+                        set_remote_stop_hotkey_active(true);
+                        ui.set_remote_active(true);
+                        ui.set_remote_is_viewing(false);
+                        let pill = make_pill();
+                        pill.set_peer_nick(pnick.clone().into());
+                        pill.set_duration_text("00:00".into());
+                        let _ = pill.show();
+                        let hc = p2p_r.clone();
+                        let sc = sharer_caps;
+                        let neg_send = neg.clone();
+                        let src_send = src.clone();
+                        rt_r.spawn(async move {
+                            let _ = hc
+                                .send_command(NetCommand::SendRemoteControl {
+                                    target_peer: tp,
+                                    payload: RemoteControlPayload::Start {
+                                        session_id: sid,
+                                        sharer_caps: sc,
+                                        negotiated: neg_send,
+                                        source: src_send,
+                                    },
+                                })
+                                .await;
+                        });
+                        spawn_remote_capture_thread(RemoteCaptureLaunch {
+                            session_id: sid,
+                            target_peer: tp,
+                            source: src,
+                            negotiated: neg,
+                            stop_flag,
+                            quality_atom: q_atom,
+                            force_keyframe: kf_atom,
+                            p2p: p2p_r.clone(),
+                            rt_handle: rt_r.clone(),
+                            remote_arc: rem_r.clone(),
+                            ui_weak: ui_w.clone(),
+                        });
+                        system_chat(
+                            &ui,
+                            "Asistencia remota",
+                            format!("Compartiendo pantalla con {pnick} (solo ver)."),
+                        );
+                    }
+                    Some(Err(e)) => system_chat(&ui, "Asistencia remota", e),
+                    None => {}
+                }
+            });
+        }
+
+        {
+            let ui_w = main_window.as_weak();
+            let rem_r = remote_state.clone();
+            let p2p_r = p2p_handle.clone();
+            let rt_r = rt.handle().clone();
+            main_window.on_remote_cancel_source_clicked(move || {
+                if let Some(ui) = ui_w.upgrade() {
+                    ui.set_remote_picker_visible(false);
+                    stop_remote_session_clean(
+                        &ui,
+                        &rem_r,
+                        &p2p_r,
+                        &rt_r,
+                        RemoteStopReason::Cancelled,
+                        true,
+                    );
+                }
+            });
+        }
+
+        {
+            let ui_w = main_window.as_weak();
+            let rem_r = remote_state.clone();
+            let p2p_r = p2p_handle.clone();
+            let rt_r = rt.handle().clone();
+            main_window.on_remote_stop_clicked(move || {
+                if let Some(ui) = ui_w.upgrade() {
+                    stop_remote_session_clean(
+                        &ui,
+                        &rem_r,
+                        &p2p_r,
+                        &rt_r,
+                        RemoteStopReason::UserButton,
+                        true,
+                    );
+                }
+            });
+        }
+
+        {
+            let ui_w = main_window.as_weak();
+            let rem_r = remote_state.clone();
+            let make_viewer = ensure_viewer_win.clone();
+            main_window.on_remote_detach_viewer_clicked(move || {
+                let Some(ui) = ui_w.upgrade() else {
+                    return;
+                };
+                if !ui.get_remote_active() || !ui.get_remote_is_viewing() {
+                    return;
+                }
+                if let Ok(mut rs) = rem_r.lock() {
+                    rs.viewer_detached = true;
+                }
+                ui.set_remote_viewer_detached(true);
+                let vw = make_viewer();
+                vw.set_viewer_title(ui.get_remote_viewer_title());
+                vw.set_frame_image(ui.get_remote_viewer_image());
+                vw.set_status_text(ui.get_remote_viewer_status());
+                vw.set_stats_text(ui.get_remote_viewer_stats());
+                vw.set_show_stats(ui.get_remote_viewer_show_stats());
+                vw.set_quality_index(ui.get_remote_viewer_quality_index());
+                vw.set_fit_mode(ui.get_remote_viewer_fit());
+                vw.set_zoom_level(ui.get_remote_viewer_zoom());
+                let _ = vw.show();
+            });
+        }
+
+        {
+            let ui_w = main_window.as_weak();
+            let rem_r = remote_state.clone();
+            main_window.on_remote_attach_viewer_clicked(move || {
+                let vw = if let Ok(mut rs) = rem_r.lock() {
+                    rs.viewer_detached = false;
+                    rs.viewer_weak.clone()
+                } else {
+                    None
+                };
+                if let Some(ui) = ui_w.upgrade() {
+                    ui.set_remote_viewer_detached(false);
+                }
+                if let Some(w) = vw.and_then(|x| x.upgrade()) {
+                    let _ = w.hide();
+                }
+            });
+        }
+
+        {
+            let ui_w = main_window.as_weak();
+            let rem_r = remote_state.clone();
+            let p2p_r = p2p_handle.clone();
+            let rt_r = rt.handle().clone();
+            main_window.on_remote_quality_changed(move |idx| {
+                let q = RemoteQuality::from_index(idx);
+                if let Some(ui) = ui_w.upgrade() {
+                    ui.set_remote_viewer_quality_index(idx);
+                }
+                let (req, vw) = if let Ok(mut rs) = rem_r.lock() {
+                    rs.viewer_quality = q;
+                    let rq = if let RemoteSessionState::ActiveViewing { session_id, .. } =
+                        rs.ctrl.state()
+                    {
+                        rs.active_peer_id.map(|tp| (*session_id, tp))
+                    } else {
+                        None
+                    };
+                    (rq, rs.viewer_weak.clone())
+                } else {
+                    (None, None)
+                };
+                if let Some(w) = vw.and_then(|x| x.upgrade()) {
+                    w.set_quality_index(idx);
+                }
+                if let Some((sid, tp)) = req {
+                    let hc = p2p_r.clone();
+                    rt_r.spawn(async move {
+                        let _ = hc
+                            .send_command(NetCommand::SendRemoteControl {
+                                target_peer: tp,
+                                payload: RemoteControlPayload::QualityUpdate {
+                                    session_id: sid,
+                                    quality: q,
+                                },
+                            })
+                            .await;
+                    });
+                }
+            });
+        }
+
+        {
+            let ui_w = main_window.as_weak();
+            let rem_r = remote_state.clone();
+            main_window.on_remote_toggle_stats_clicked(move || {
+                let Some(ui) = ui_w.upgrade() else {
+                    return;
+                };
+                let next = !ui.get_remote_viewer_show_stats();
+                ui.set_remote_viewer_show_stats(next);
+                let vw = rem_r.lock().ok().and_then(|rs| rs.viewer_weak.clone());
+                if let Some(w) = vw.and_then(|x| x.upgrade()) {
+                    w.set_show_stats(next);
+                }
+            });
+        }
+    }
+
+    let _remote_timer = {
+        let timer = slint::Timer::default();
+        let ui_weak = main_window.as_weak();
+        let rem_t = remote_state.clone();
+        let p2p_t = p2p_handle.clone();
+        let rt_t = rt.handle().clone();
+        timer.start(
+            slint::TimerMode::Repeated,
+            Duration::from_secs(1),
+            move || {
+                let Some(ui) = ui_weak.upgrade() else {
+                    return;
+                };
+                let now = Instant::now();
+                let (expired, rem_secs, share_info, stats_info) = if let Ok(mut rs) = rem_t.lock() {
+                    if rs.ctrl.is_idle() {
+                        return;
+                    }
+                    let exp = rs.ctrl.expire_if_needed(now);
+                    let secs = rs.ctrl.remaining_request_secs(now);
+                    let sh = match rs.ctrl.state() {
+                        RemoteSessionState::ActiveSharing { started_at, .. } => Some((
+                            format_duration_mmss(now.duration_since(*started_at).as_secs()),
+                            rs.pill_weak.clone(),
+                        )),
+                        _ => None,
+                    };
+                    let st = match rs.ctrl.state() {
+                        RemoteSessionState::ActiveViewing { .. } => {
+                            let label = format!(
+                                "{} · {} · {} fps · desc.: {}",
+                                rs.last_codec_summary,
+                                rs.last_res_label,
+                                rs.last_fps,
+                                rs.decoded_slot.dropped_count
+                            );
+                            Some((label, rs.viewer_weak.clone()))
+                        }
+                        _ => None,
+                    };
+                    (exp, secs, sh, st)
+                } else {
+                    return;
+                };
+                if expired.is_some() {
+                    stop_remote_session_clean(
+                        &ui,
+                        &rem_t,
+                        &p2p_t,
+                        &rt_t,
+                        RemoteStopReason::Expired,
+                        false,
+                    );
+                    system_chat(
+                        &ui,
+                        "Asistencia remota",
+                        "La solicitud de asistencia remota expiró sin respuesta.".to_string(),
+                    );
+                    return;
+                }
+                if ui.get_remote_consent_visible() {
+                    ui.set_remote_consent_secs(rem_secs as i32);
+                }
+                if let Some((dur, pw)) = share_info
+                    && let Some(p) = pw.and_then(|x| x.upgrade())
+                {
+                    p.set_duration_text(dur.into());
+                }
+                if let Some((label, vw)) = stats_info {
+                    ui.set_remote_viewer_stats(label.clone().into());
+                    if let Some(w) = vw.and_then(|x| x.upgrade()) {
+                        w.set_stats_text(label.into());
+                    }
+                }
+            },
+        );
+        timer
+    };
 
     rt.spawn(async move {
         while let Some(ev) = net_rx.recv().await {
@@ -9255,6 +10424,7 @@ fn run() -> Result<()> {
                             peer_id: p.peer_id,
                             ed25519_pubkey: p.ed25519_pubkey,
                             nickname: p.nickname.clone(),
+                            capabilities: p.capabilities,
                         },
                     );
                 }
@@ -9294,6 +10464,7 @@ fn run() -> Result<()> {
                         peer_id: p.peer_id,
                         ed25519_pubkey: p.ed25519_pubkey,
                         nickname: p.nickname.clone(),
+                        capabilities: p.capabilities,
                     },
                 );
             }
@@ -9484,8 +10655,104 @@ fn run() -> Result<()> {
             let voice_ui = voice_events.clone();
             let live_voice_ui = live_voice_events.clone();
             let ringtone_ui = ringtone_events.clone();
+            let has_decoded_remote_frame: bool = if let NetEvent::RemoteFrameReceived {
+                ref from_peer,
+                header,
+                ref payload,
+            } = ev
+            {
+                let short = from_peer.short_hex();
+                let mut dec_arc_opt = None;
+                let mut need_kf = false;
+                if let Ok(mut rs) = remote_events.lock() {
+                    let matches_session = matches!(
+                        rs.ctrl.state(),
+                        RemoteSessionState::ActiveViewing {
+                            session_id,
+                            peer_short_id,
+                            ..
+                        } if *session_id == header.session_id && peer_short_id == &short
+                    );
+                    if matches_session {
+                        let is_kf = (header.flags & REMOTE_FLAG_KEYFRAME) != 0;
+                        if rs.expected_seq > 0 && header.seq != rs.expected_seq && !is_kf {
+                            need_kf = true;
+                        }
+                        if header.seq >= rs.expected_seq {
+                            rs.expected_seq = header.seq.wrapping_add(1);
+                        }
+                        dec_arc_opt = Some(rs.decoder.clone());
+                    }
+                }
+                if let Some(dec_arc) = dec_arc_opt {
+                    let decoded = dec_arc
+                        .lock()
+                        .ok()
+                        .and_then(|mut opt| {
+                            opt.as_mut().and_then(|d| {
+                                d.decode(
+                                    header.flags,
+                                    header.width as u32,
+                                    header.height as u32,
+                                    payload,
+                                )
+                                .transpose()
+                            })
+                        });
+                    match decoded {
+                        Some(Ok((w, h, rgba))) => {
+                            let sw_fb = (header.flags & REMOTE_FLAG_SW_FALLBACK) != 0;
+                            if let Ok(mut rs) = remote_events.lock() {
+                                rs.decoded_slot.push(header.seq, (rgba, w, h, header.seq, sw_fb));
+                            }
+                        }
+                        Some(Err(_)) => {
+                            need_kf = true;
+                        }
+                        None => {}
+                    }
+                    if need_kf {
+                        let should_send = remote_events
+                            .lock()
+                            .ok()
+                            .map(|mut rs| {
+                                let now = Instant::now();
+                                let ok = rs.last_kf_req.is_none_or(|t| {
+                                    now.duration_since(t) >= Duration::from_millis(500)
+                                });
+                                if ok {
+                                    rs.last_kf_req = Some(now);
+                                }
+                                ok
+                            })
+                            .unwrap_or(false);
+                        if should_send {
+                            let hc = p2p_events.clone();
+                            let tp = *from_peer;
+                            let sid = header.session_id;
+                            rt_events.spawn(async move {
+                                let _ = hc
+                                    .send_command(NetCommand::SendRemoteControl {
+                                        target_peer: tp,
+                                        payload: RemoteControlPayload::KeyframeRequest {
+                                            session_id: sid,
+                                        },
+                                    })
+                                    .await;
+                            });
+                        }
+                    }
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
+
             let local_short_ui = local_short_events.clone();
             let rt_ui = rt_events.clone();
+            let remote_ui = remote_events.clone();
             let _ = slint::invoke_from_event_loop(move || {
                 let Some(ui) = ui_weak.upgrade() else {
                     return;
@@ -9661,6 +10928,20 @@ fn run() -> Result<()> {
                             ui.set_voice_call_peer_nick("".into());
                             ui.set_voice_call_timer("0:00".into());
                             ui.set_voice_peer_speaking(false);
+                        }
+                        let should_clear_remote = remote_ui
+                            .lock()
+                            .map(|rs| rs.ctrl.active_peer_short_id() == Some(short.as_str()))
+                            .unwrap_or(false);
+                        if should_clear_remote {
+                            stop_remote_session_clean(
+                                &ui,
+                                &remote_ui,
+                                &p2p_ui,
+                                &rt_ui,
+                                RemoteStopReason::PeerDisconnected,
+                                false,
+                            );
                         }
                         debug!(peer = %short, reason = %reason, "Contacto desconectado");
                         let label = disconnected_nick.as_deref().unwrap_or("Un contacto");
@@ -10705,6 +11986,276 @@ fn run() -> Result<()> {
                             ui.set_voice_peer_speaking(true);
                         }
                     }
+                    NetEvent::RemoteControlReceived {
+                        from_peer,
+                        from_nick,
+                        payload,
+                    } => {
+                        let short = from_peer.short_hex();
+                        match payload {
+                            RemoteControlPayload::Request { session_id, kind } => {
+                                let (enabled, blocked) = cfg_ui
+                                    .lock()
+                                    .map(|c| {
+                                        (
+                                            c.remote.enabled,
+                                            c.remote.is_peer_blocked(&from_peer.to_string())
+                                                || c.remote.is_peer_blocked(&short),
+                                        )
+                                    })
+                                    .unwrap_or((false, false));
+                                let res = remote_ui.lock().ok().and_then(|mut rs| {
+                                    let r = rs.ctrl.receive_incoming(
+                                        enabled,
+                                        blocked,
+                                        session_id,
+                                        &short,
+                                        &from_nick,
+                                        kind,
+                                        Instant::now(),
+                                    );
+                                    if r.is_ok() {
+                                        rs.active_peer_id = Some(from_peer);
+                                    }
+                                    Some(r)
+                                });
+                                match res {
+                                    Some(Ok(())) => {
+                                        let prompt = match kind {
+                                            RemoteRequestKind::AskToView => {
+                                                format!(
+                                                    "{from_nick} pide ver tu pantalla en modo \
+                                                     Solo ver."
+                                                )
+                                            }
+                                            RemoteRequestKind::OfferToShare => {
+                                                format!(
+                                                    "{from_nick} ofrece compartir su pantalla \
+                                                     contigo."
+                                                )
+                                            }
+                                        };
+                                        ui.set_remote_consent_peer(from_nick.into());
+                                        ui.set_remote_consent_text(prompt.into());
+                                        ui.set_remote_consent_secs(45);
+                                        ui.set_remote_consent_visible(true);
+                                    }
+                                    Some(Err(reason)) => {
+                                        let hc = p2p_ui.clone();
+                                        rt_ui.spawn(async move {
+                                            let _ = hc
+                                                .send_command(NetCommand::SendRemoteControl {
+                                                    target_peer: from_peer,
+                                                    payload: RemoteControlPayload::Reject {
+                                                        session_id,
+                                                        reason,
+                                                    },
+                                                })
+                                                .await;
+                                        });
+                                    }
+                                    None => {}
+                                }
+                            }
+                            RemoteControlPayload::Accept {
+                                session_id,
+                                viewer_caps,
+                            } => {
+                                let show_picker = remote_ui
+                                    .lock()
+                                    .ok()
+                                    .and_then(|mut rs| {
+                                        if rs
+                                            .ctrl
+                                            .enter_selecting_source_on_accept(session_id)
+                                            .is_ok()
+                                        {
+                                            rs.pending_viewer_caps = Some(viewer_caps);
+                                            Some(true)
+                                        } else {
+                                            Some(false)
+                                        }
+                                    })
+                                    .unwrap_or(false);
+                                if show_picker {
+                                    let sources = build_remote_sources_cache();
+                                    if let Ok(mut rs) = remote_ui.lock() {
+                                        rs.sources_cache = sources.clone();
+                                    }
+                                    sync_remote_sources_to_ui(&ui, &sources);
+                                    ui.set_remote_picker_peer(from_nick.into());
+                                    ui.set_remote_picker_visible(true);
+                                } else {
+                                    system_chat(
+                                        &ui,
+                                        "Asistencia remota",
+                                        format!(
+                                            "{from_nick} aceptó la solicitud. Esperando imagen..."
+                                        ),
+                                    );
+                                }
+                            }
+                            RemoteControlPayload::Reject { reason, .. } => {
+                                clear_remote_ui_and_hide(&ui, &remote_ui);
+                                if let Ok(mut rs) = remote_ui.lock() {
+                                    let _ =
+                                        rs.ctrl.stop(RemoteStopReason::Rejected, Instant::now());
+                                }
+                                system_chat(
+                                    &ui,
+                                    "Asistencia remota",
+                                    format!("{from_nick} rechazó la solicitud: {reason}"),
+                                );
+                            }
+                            RemoteControlPayload::Cancel { .. }
+                            | RemoteControlPayload::Stop { .. } => {
+                                stop_remote_session_clean(
+                                    &ui,
+                                    &remote_ui,
+                                    &p2p_ui,
+                                    &rt_ui,
+                                    RemoteStopReason::PeerStopped(from_nick.clone()),
+                                    false,
+                                );
+                            }
+                            RemoteControlPayload::Start {
+                                session_id,
+                                negotiated,
+                                source,
+                                ..
+                            } => {
+                                let (show_stats, def_q) = cfg_ui
+                                    .lock()
+                                    .map(|c| {
+                                        (
+                                            c.remote.show_stats_by_default,
+                                            c.remote.default_quality.to_index(),
+                                        )
+                                    })
+                                    .unwrap_or((false, 0));
+                                let summary = negotiated.summary_label();
+                                let ok = remote_ui
+                                    .lock()
+                                    .ok()
+                                    .map(|mut rs| {
+                                        let r = rs.ctrl.start_viewing(
+                                            session_id,
+                                            source.name.clone(),
+                                            summary.clone(),
+                                            Instant::now(),
+                                        );
+                                        if r.is_ok() {
+                                            rs.active_peer_id = Some(from_peer);
+                                            rs.last_codec_summary = summary.clone();
+                                            rs.fps_window_start = Instant::now();
+                                            rs.fps_window_frames = 0;
+                                            rs.expected_seq = 0;
+                                            rs.decoded_slot = StaleFrameSlot::default();
+                                            if let Ok(mut dec) = rs.decoder.lock() {
+                                                *dec = Some(RemoteDecoderPipeline::new(
+                                                    negotiated.codec,
+                                                    negotiated.decode_hw,
+                                                    negotiated.target_width,
+                                                    negotiated.target_height,
+                                                ));
+                                            }
+                                            rs.viewer_detached = false;
+                                        }
+                                        r.is_ok()
+                                    })
+                                    .unwrap_or(false);
+                                if ok {
+                                    set_remote_stop_hotkey_active(true);
+                                    ui.set_remote_active(true);
+                                    ui.set_remote_is_viewing(true);
+                                    ui.set_remote_viewer_detached(false);
+                                    ui.set_remote_viewer_title(
+                                        format!("Viendo a {from_nick} · {}", source.name).into(),
+                                    );
+                                    ui.set_remote_viewer_status(
+                                        "Conectado en modo Solo ver. Esperando imagen...".into(),
+                                    );
+                                    ui.set_remote_viewer_show_stats(show_stats);
+                                    ui.set_remote_viewer_quality_index(def_q);
+                                    system_chat(
+                                        &ui,
+                                        "Asistencia remota",
+                                        format!(
+                                            "Viendo la pantalla de {from_nick} (Solo ver · \
+                                             {summary})."
+                                        ),
+                                    );
+                                }
+                            }
+                            RemoteControlPayload::QualityUpdate { quality, .. } => {
+                                if let Ok(rs) = remote_ui.lock() {
+                                    rs.capture_quality
+                                        .store(quality.to_index().max(0) as u8, Ordering::Relaxed);
+                                }
+                            }
+                            RemoteControlPayload::KeyframeRequest { session_id } => {
+                                if let Ok(rs) = remote_ui.lock()
+                                    && matches!(
+                                        rs.ctrl.state(),
+                                        RemoteSessionState::ActiveSharing { session_id: sid, .. }
+                                            if *sid == session_id
+                                    )
+                                {
+                                    rs.force_keyframe.store(true, Ordering::Release);
+                                }
+                            }
+                            RemoteControlPayload::Notice { message, .. } => {
+                                ui.set_remote_viewer_status(message.clone().into());
+                                let vw = remote_ui
+                                    .lock()
+                                    .ok()
+                                    .and_then(|rs| rs.viewer_weak.clone());
+                                if let Some(w) = vw.and_then(|x| x.upgrade()) {
+                                    w.set_status_text(message.into());
+                                }
+                            }
+                            RemoteControlPayload::CodecSwitch { .. }
+                            | RemoteControlPayload::SourceChanged { .. } => {}
+                        }
+                    }
+                    NetEvent::RemoteFrameReceived { .. } => {
+                        if has_decoded_remote_frame {
+                            let taken = remote_ui
+                                .lock()
+                                .ok()
+                                .and_then(|mut rs| rs.decoded_slot.take().map(|(_, v)| v));
+                            if let Some((rgba, w, h, _seq, sw_fb)) = taken {
+                                let buf =
+                                    SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&rgba, w, h);
+                                let img = Image::from_rgba8(buf);
+                                let (detached, vw) = if let Ok(mut rs) = remote_ui.lock() {
+                                    rs.fps_window_frames = rs.fps_window_frames.saturating_add(1);
+                                    let el = rs.fps_window_start.elapsed();
+                                    if el >= Duration::from_secs(1) {
+                                        rs.last_fps = rs.fps_window_frames;
+                                        rs.fps_window_frames = 0;
+                                        rs.fps_window_start = Instant::now();
+                                    }
+                                    rs.last_res_label = format!("{w}x{h}");
+                                    (rs.viewer_detached, rs.viewer_weak.clone())
+                                } else {
+                                    (false, None)
+                                };
+                                ui.set_remote_viewer_image(img.clone());
+                                if sw_fb {
+                                    ui.set_remote_viewer_status(
+                                        "Modo compatible por software".into(),
+                                    );
+                                } else {
+                                    ui.set_remote_viewer_status("".into());
+                                }
+                                if detached && let Some(win) = vw.and_then(|x| x.upgrade()) {
+                                    win.set_frame_image(img);
+                                    win.set_status_text(ui.get_remote_viewer_status());
+                                }
+                            }
+                        }
+                    }
                     NetEvent::ChannelSecurityWarning { channel, message } => {
                         system_chat(&ui, &format!("Seguridad {channel}"), message);
                     }
@@ -11249,5 +12800,39 @@ mod ui_regression_tests {
             super::sync_clock_prefs(&cfg);
             assert!(super::FORCE_SHORT_TS.load(std::sync::atomic::Ordering::Relaxed));
         }
+    }
+
+    #[test]
+    fn remote_ui_and_phase1_view_only_invariants() {
+        let remote_core = include_str!("core/remote.rs");
+        let remote_cap = include_str!("platform/remote_capture.rs");
+        let cargo_toml = include_str!("../Cargo.toml");
+        assert!(!remote_core.contains("SendInput"));
+        assert!(!remote_cap.contains("SendInput"));
+
+        assert!(remote_cap.contains("IDXGIOutputDuplication"));
+        assert!(remote_cap.contains("AcquireNextFrame"));
+        assert!(remote_cap.contains("DuplicateOutput"));
+        assert!(remote_cap.contains("MFTEnumEx"));
+        assert!(remote_cap.contains("IMFTransform"));
+        assert!(remote_cap.contains("CODECAPI_LOW_LATENCY"));
+        assert!(remote_cap.contains("CODECAPI_FORCE_KEY_FRAME"));
+        assert!(cargo_toml.contains("Win32_Media_MediaFoundation"));
+        assert!(cargo_toml.contains("Win32_Graphics_Dxgi"));
+        assert!(cargo_toml.contains("Win32_Graphics_Direct3D11"));
+
+        let app_slint = include_str!("../ui/app.slint");
+        assert!(app_slint.contains("export component RemoteViewerWindow"));
+        assert!(app_slint.contains("export component RemoteSharePill"));
+        assert!(app_slint.contains("Separar a ventana propia"));
+        assert!(app_slint.contains("Volver a LanEco"));
+        assert!(app_slint.contains("Ctrl+Alt+Fin"));
+
+        let win_rs = include_str!("platform/windows.rs");
+        assert!(win_rs.contains("set_remote_stop_hotkey_active"));
+        assert!(win_rs.contains("RemoteStopHotkey"));
+
+        let cmds_rs = include_str!("core/commands.rs");
+        assert!(cmds_rs.contains("\"/remote\""));
     }
 }

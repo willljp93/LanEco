@@ -63,6 +63,7 @@ export component ChatView inherits Rectangle {
     in-out property <bool> show-poll-composer: false;
     in-out property <bool> selection-mode: false;
     in property <int> selected-count: 0;
+    in property <bool> remote-active: false;
 
     callback send-input(string);
     callback typing-edited(string);
@@ -108,6 +109,7 @@ export component ChatView inherits Rectangle {
     callback toggle-voice-mute-clicked();
     callback toggle-voice-ptt-mode-clicked();
     callback set-voice-ptt-held(bool);
+    callback remote-menu-requested();
     callback react-message-clicked(int, string, string);
     callback pin-message-clicked(int, string, bool);
     callback star-message-clicked(int, string, bool);
@@ -364,6 +366,15 @@ export component ChatView inherits Rectangle {
                                 tooltip: "Iniciar llamada de voz";
                                 clicked => { root.start-voice-call-clicked(root.callable-peer-id); }
                             }
+                            if root.is-private-scope && root.private-target-id != "": IconButton {
+                                icon-name: "monitor";
+                                icon-size: 16px;
+                                active: root.remote-active;
+                                tooltip: root.remote-active
+                                    ? "Asistencia remota activa"
+                                    : "Asistencia remota (solo ver)";
+                                clicked => { root.remote-menu-requested(); }
+                            }
                             IconButton {
                                 icon-name: "search";
                                 icon-size: 16px;
@@ -433,6 +444,17 @@ export component ChatView inherits Rectangle {
                                 icon-name: "phone";
                                 tooltip: "Iniciar llamada de voz";
                                 clicked => { root.start-voice-call-clicked(root.callable-peer-id); }
+                            }
+                            if root.is-private-scope && root.private-target-id != "": IconButton {
+                                width: 28px;
+                                height: 28px;
+                                icon-size: 14px;
+                                icon-name: "monitor";
+                                active: root.remote-active;
+                                tooltip: root.remote-active
+                                    ? "Asistencia remota activa"
+                                    : "Asistencia remota (solo ver)";
+                                clicked => { root.remote-menu-requested(); }
                             }
                             IconButton {
                                 width: 28px;

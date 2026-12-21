@@ -7,8 +7,8 @@ pub use transfers::{is_audio_file_ext, is_image_file_ext};
 use self::discovery::{DiscoveryRateLimiter, run_udp_discovery, start_mdns_discovery};
 use self::transfers::{
     PendingInboundTransfer, PendingOutboundTransfer, folder_name_from_rel,
-    handle_file_offer_response, handle_inbound_file_stream, initiate_file_offer, offer_is_folder,
-    run_outbound_file_stream,
+    handle_file_offer_response, handle_inbound_file_stream_with_prefix, initiate_file_offer,
+    offer_is_folder, run_outbound_file_stream,
 };
 use crate::core::config::{NetworkConfig, PrivacyConfig, TransfersConfig};
 use crate::core::crypto::{
@@ -18,8 +18,13 @@ use crate::core::crypto::{
 };
 use crate::core::files::{TransferControl, should_auto_accept, validate_file_offer_header};
 use crate::core::protocol::{
-    CAP_ALL, ChannelBody, ChatScope, MAX_FRAME_BYTES, PROTOCOL_VERSION, PeerId, PresenceStatus,
-    VoiceSignalKind, WireEnvelope, WirePayload, decode_envelope_body, encode_envelope,
+    CAP_ALL, CAP_REMOTE_DESKTOP, ChannelBody, ChatScope, MAX_FRAME_BYTES, PROTOCOL_VERSION, PeerId,
+    PresenceStatus, VoiceSignalKind, WireEnvelope, WirePayload, decode_envelope_body,
+    encode_envelope,
+};
+use crate::core::remote::{
+    MAX_REMOTE_FRAME_BYTES, REMOTE_FRAME_HEADER_LEN, REMOTE_FRAME_MAGIC, RemoteControlPayload,
+    RemoteFrameHeader,
 };
 use anyhow::{Context, Result, anyhow};
 use quinn::{Connection, Endpoint, RecvStream, SendStream};
@@ -54,6 +59,13 @@ pub struct ConnectedPeerInfo {
     pub status: PresenceStatus,
     pub status_message: String,
     pub trust: TofuDecision,
+    pub capabilities: u32,
+}
+
+impl ConnectedPeerInfo {
+    pub fn remote_unsupported(&self) -> bool {
+        self.capabilities != 0 && (self.capabilities & CAP_REMOTE_DESKTOP) == 0
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -227,6 +239,16 @@ pub enum NetEvent {
         seq: u32,
         pcm_i16_le: Vec<u8>,
     },
+    RemoteControlReceived {
+        from_peer: PeerId,
+        from_nick: String,
+        payload: RemoteControlPayload,
+    },
+    RemoteFrameReceived {
+        from_peer: PeerId,
+        header: RemoteFrameHeader,
+        payload: Vec<u8>,
+    },
     ChannelSecurityWarning {
         channel: String,
         message: String,
@@ -366,6 +388,15 @@ pub enum NetCommand {
         call_id: u64,
         seq: u32,
         pcm_i16_le: Vec<u8>,
+    },
+    SendRemoteControl {
+        target_peer: PeerId,
+        payload: RemoteControlPayload,
+    },
+    SendRemoteFrame {
+        target_peer: PeerId,
+        header: RemoteFrameHeader,
+        payload: Vec<u8>,
     },
     RediscoverPeers,
     ConnectStatic(SocketAddr),
@@ -1236,6 +1267,45 @@ impl P2pEngine {
                                 };
                                 dispatch_scoped(&state, target_peer, &scope_clone, env).await;
                             }
+                            NetCommand::SendRemoteControl {
+                                target_peer,
+                                payload,
+                            } => {
+                                let env = WireEnvelope {
+                                    protocol_version: PROTOCOL_VERSION,
+                                    msg_id: state.next_id(),
+                                    timestamp_unix_ms: now_unix_ms(),
+                                    payload: WirePayload::RemoteControl { payload },
+                                };
+                                dispatch_scoped(&state, Some(target_peer), &ChatScope::Private, env)
+                                    .await;
+                            }
+                            NetCommand::SendRemoteFrame {
+                                target_peer,
+                                header,
+                                payload,
+                            } => {
+                                if payload.len() <= MAX_REMOTE_FRAME_BYTES {
+                                    let conn_opt = state
+                                        .peers
+                                        .read()
+                                        .await
+                                        .get(&target_peer)
+                                        .map(|s| s.connection.clone());
+                                    if let Some(conn) = conn_opt {
+                                        tokio::spawn(async move {
+                                            if let Ok(mut send) = conn.open_uni().await {
+                                                let hdr = header.encode_full();
+                                                if send.write_all(&hdr).await.is_ok()
+                                                    && send.write_all(&payload).await.is_ok()
+                                                {
+                                                    let _ = send.finish();
+                                                }
+                                            }
+                                        });
+                                    }
+                                }
+                            }
                             NetCommand::SendVoiceFrame {
                                 target_peer,
                                 call_id,
@@ -1521,6 +1591,7 @@ async fn connect_and_handshake(
             status: ack.status,
             status_message: ack.status_message,
             trust,
+            capabilities: 0,
         };
         Ok((send, recv, info))
     })
@@ -1717,6 +1788,7 @@ async fn handle_inbound_connection_inner(
         status: hello.status,
         status_message: hello.status_message,
         trust,
+        capabilities: hello.capabilities,
     };
 
     Ok((send, recv, info))
@@ -1816,11 +1888,46 @@ async fn run_peer_session(
     let uni_conn = conn.clone();
     let uni_state = state.clone();
     let uni_task = tokio::spawn(async move {
-        while let Ok(uni_recv) = uni_conn.accept_uni().await {
+        while let Ok(mut uni_recv) = uni_conn.accept_uni().await {
             let st = uni_state.clone();
             tokio::spawn(async move {
-                if let Err(err) = handle_inbound_file_stream(st, peer_id, uni_recv).await {
-                    debug!(peer = %peer_id.short_hex(), error = %err, "Stream de archivo finalizado");
+                let mut prefix = [0u8; 4];
+                if uni_recv.read_exact(&mut prefix).await.is_err() {
+                    return;
+                }
+                if prefix == REMOTE_FRAME_MAGIC {
+                    let mut rest = [0u8; REMOTE_FRAME_HEADER_LEN];
+                    if uni_recv.read_exact(&mut rest).await.is_err() {
+                        return;
+                    }
+                    let mut full = [0u8; REMOTE_FRAME_HEADER_LEN + 4];
+                    full[0..4].copy_from_slice(&prefix);
+                    full[4..].copy_from_slice(&rest);
+                    let Some(header) = RemoteFrameHeader::decode_full(&full) else {
+                        return;
+                    };
+                    let len = header.payload_len as usize;
+                    if len == 0 || len > MAX_REMOTE_FRAME_BYTES {
+                        return;
+                    }
+                    let mut payload = vec![0u8; len];
+                    if uni_recv.read_exact(&mut payload).await.is_err() {
+                        return;
+                    }
+                    st.emit(NetEvent::RemoteFrameReceived {
+                        from_peer: peer_id,
+                        header,
+                        payload,
+                    })
+                    .await;
+                } else if let Err(err) =
+                    handle_inbound_file_stream_with_prefix(st, peer_id, uni_recv, prefix).await
+                {
+                    debug!(
+                        peer = %peer_id.short_hex(),
+                        error = %err,
+                        "Stream de archivo finalizado"
+                    );
                 }
             });
         }
@@ -2456,6 +2563,15 @@ async fn run_peer_session(
                                         scope,
                                         call_id,
                                         signal,
+                                    })
+                                    .await;
+                            }
+                            WirePayload::RemoteControl { payload } => {
+                                state
+                                    .emit(NetEvent::RemoteControlReceived {
+                                        from_peer: peer_id,
+                                        from_nick,
+                                        payload,
                                     })
                                     .await;
                             }

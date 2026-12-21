@@ -26,6 +26,7 @@ import {
     SlashCommandItem,
     EmojiItem,
     MentionSuggestionItem,
+    RemoteSourceItem,
     AppComboBox
 } from "./theme.slint";
 export {
@@ -39,6 +40,7 @@ export {
     SlashCommandItem,
     EmojiItem,
     MentionSuggestionItem,
+    RemoteSourceItem,
 }
 import { Sidebar } from "./Sidebar.slint";
 import { ChatView } from "./ChatView.slint";
@@ -161,6 +163,28 @@ export component MainWindow inherits Window {
     in-out property <bool> show-emoji-picker: false;
     in-out property <bool> show-leave-confirm: false;
     in-out property <string> pending-leave-channel: "";
+    in-out property <bool> remote-menu-open: false;
+    in property <bool> remote-peer-blocked: false;
+    in property <bool> remote-active: false;
+    in property <bool> remote-is-viewing: false;
+    in property <bool> remote-viewer-detached: false;
+    in property <string> remote-viewer-title: "";
+    in property <image> remote-viewer-image;
+    in property <string> remote-viewer-status: "";
+    in property <string> remote-viewer-stats: "";
+    in-out property <bool> remote-viewer-show-stats: false;
+    in-out property <int> remote-viewer-quality-index: 0;
+    in-out property <bool> remote-viewer-fit: true;
+    in-out property <float> remote-viewer-zoom: 1.0;
+    in-out property <bool> remote-consent-visible: false;
+    in property <string> remote-consent-peer: "";
+    in property <string> remote-consent-text: "";
+    in property <int> remote-consent-secs: 0;
+    in-out property <bool> remote-picker-visible: false;
+    in property <string> remote-picker-peer: "";
+    in property <[RemoteSourceItem]> remote-sources: [];
+    in-out property <int> remote-selected-source-idx: 0;
+    in property <string> remote-blocked-summary: "Ninguno";
 
     callback send-input(string);
     callback typing-edited(string);
@@ -255,6 +279,18 @@ export component MainWindow inherits Window {
     callback toggle-channel-mute-clicked(string);
     callback set-channel-topic-requested(string, string);
     callback dismiss-config-warning();
+    callback remote-request-view-clicked();
+    callback remote-offer-share-clicked();
+    callback remote-toggle-block-peer-clicked();
+    callback remote-accept-consent-clicked();
+    callback remote-reject-consent-clicked();
+    callback remote-confirm-source-clicked(string);
+    callback remote-cancel-source-clicked();
+    callback remote-stop-clicked();
+    callback remote-detach-viewer-clicked();
+    callback remote-attach-viewer-clicked();
+    callback remote-quality-changed(int);
+    callback remote-toggle-stats-clicked();
 
     property <int> scroll-seq: 0;
     property <int> jump-seq: 0;
@@ -618,6 +654,18 @@ export component MainWindow inherits Window {
                 }
                 if (root.context-transfer-id >= 0) {
                     root.context-transfer-id = -1;
+                    return EventResult.accept;
+                }
+                if (root.remote-menu-open) {
+                    root.remote-menu-open = false;
+                    return EventResult.accept;
+                }
+                if (root.remote-consent-visible) {
+                    root.remote-reject-consent-clicked();
+                    return EventResult.accept;
+                }
+                if (root.remote-picker-visible) {
+                    root.remote-cancel-source-clicked();
                     return EventResult.accept;
                 }
                 if (root.show-attach-menu) {
@@ -1022,6 +1070,10 @@ export component MainWindow inherits Window {
                 }
                 show-header-overflow-requested => {
                     root.show-header-overflow = true;
+                }
+                remote-active: root.remote-active;
+                remote-menu-requested => {
+                    root.remote-menu-open = !root.remote-menu-open;
                 }
             }
 
@@ -4797,6 +4849,98 @@ export component MainWindow inherits Window {
                                         Rectangle { horizontal-stretch: 1; }
                                     }
                                 }
+
+                                SettingsCard {
+                                    icon-name: "monitor";
+                                    title: "Asistencia remota";
+                                    description: "Comparte o mira la pantalla de un contacto en el chat privado, siempre con permiso";
+
+                                    SettingCheckBox {
+                                        text: "Permitir asistencia remota en este equipo";
+                                        checked <=> root.settings.remote-enabled;
+                                        toggled => { root.settings-dirty = true; }
+                                    }
+
+                                    HorizontalLayout {
+                                        spacing: Theme.space-3;
+                                        Text {
+                                            text: "Códec de vídeo";
+                                            color: Theme.text-primary;
+                                            font-size: Theme.type-body;
+                                            font-weight: 600;
+                                            width: settings-view.compact-rows ? 156px : settings-view.label-col-w;
+                                            vertical-alignment: center;
+                                        }
+                                        AppComboBox {
+                                            min-width: 0px;
+                                            horizontal-stretch: 1;
+                                            dropdown-key: "cfg-remote-codec";
+                                            model: ["Automático (AV1 > HEVC > H.264)", "H.264", "HEVC / H.265", "AV1"];
+                                            current-index <=> root.settings.remote-codec-index;
+                                            selected => { root.settings-dirty = true; }
+                                        }
+                                    }
+
+                                    HorizontalLayout {
+                                        spacing: Theme.space-3;
+                                        Text {
+                                            text: "Aceleración gráfica";
+                                            color: Theme.text-primary;
+                                            font-size: Theme.type-body;
+                                            font-weight: 600;
+                                            width: settings-view.compact-rows ? 156px : settings-view.label-col-w;
+                                            vertical-alignment: center;
+                                        }
+                                        AppComboBox {
+                                            min-width: 0px;
+                                            horizontal-stretch: 1;
+                                            dropdown-key: "cfg-remote-accel";
+                                            model: ["Automática", "Preferir hardware", "Solo software"];
+                                            current-index <=> root.settings.remote-accel-index;
+                                            selected => { root.settings-dirty = true; }
+                                        }
+                                    }
+
+                                    HorizontalLayout {
+                                        spacing: Theme.space-3;
+                                        Text {
+                                            text: "Calidad por defecto";
+                                            color: Theme.text-primary;
+                                            font-size: Theme.type-body;
+                                            font-weight: 600;
+                                            width: settings-view.compact-rows ? 156px : settings-view.label-col-w;
+                                            vertical-alignment: center;
+                                        }
+                                        AppComboBox {
+                                            min-width: 0px;
+                                            horizontal-stretch: 1;
+                                            dropdown-key: "cfg-remote-quality";
+                                            model: ["Automática", "Fluida", "Nítida", "Red lenta"];
+                                            current-index <=> root.settings.remote-quality-index;
+                                            selected => { root.settings-dirty = true; }
+                                        }
+                                    }
+
+                                    SettingCheckBox {
+                                        text: "Mostrar estadísticas técnicas al abrir el visor";
+                                        checked <=> root.settings.remote-show-stats;
+                                        toggled => { root.settings-dirty = true; }
+                                    }
+
+                                    Text {
+                                        text: "Permiso explícito en cada petición · Solo ver (fase 1) · Corte rápido: Ctrl+Alt+Fin";
+                                        color: Theme.text-muted;
+                                        font-size: Theme.type-caption;
+                                        wrap: word-wrap;
+                                    }
+
+                                    Text {
+                                        text: "Contactos bloqueados para asistencia: " + root.remote-blocked-summary;
+                                        color: Theme.text-secondary;
+                                        font-size: Theme.type-caption;
+                                        wrap: word-wrap;
+                                    }
+                                }
                             }
 
                             // SECCIÓN 6: ACERCA DE
@@ -4944,6 +5088,492 @@ export component MainWindow inherits Window {
                             }
 
                             Rectangle { height: 140px; }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Vista previa integrada de asistencia remota (modo híbrido, fase 1: solo ver)
+    if root.remote-active && root.remote-is-viewing && !root.remote-viewer-detached: Rectangle {
+        width: Math.min(root.width - 24px, 760px);
+        height: Math.min(root.height - 86px, 500px);
+        x: (root.width - self.width) / 2;
+        y: Math.max(52px, (root.height - self.height) / 2);
+        border-radius: Theme.radius-lg;
+        clip: true;
+        background: Theme.glass-base;
+        backdrop-blur: Theme.blur-md;
+        border-width: 1px;
+        border-color: Theme.accent-ink.transparentize(0.35);
+        drop-shadow-color: Theme.glass-shadow;
+        drop-shadow-blur: 24px;
+        drop-shadow-offset-y: 8px;
+
+        TouchArea {}
+
+        VerticalLayout {
+            width: 100%;
+            height: 100%;
+
+            Rectangle {
+                height: 40px;
+                background: Theme.surface-low;
+                border-width: 0px;
+                HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 10px;
+                    spacing: 6px;
+                    alignment: space-between;
+                    HorizontalLayout {
+                        spacing: 6px;
+                        horizontal-stretch: 1;
+                        VerticalLayout {
+                            alignment: center;
+                            FluentIcon {
+                                width: 15px;
+                                height: 15px;
+                                icon-name: "eye";
+                                icon-color: Theme.accent-ink;
+                            }
+                        }
+                        Text {
+                            text: root.remote-viewer-title != "" ? root.remote-viewer-title : "Asistencia remota";
+                            color: Theme.text-primary;
+                            font-size: Theme.type-secondary;
+                            font-weight: 700;
+                            overflow: elide;
+                            vertical-alignment: center;
+                        }
+                        Text {
+                            text: "· Solo ver";
+                            color: Theme.text-muted;
+                            font-size: Theme.type-caption;
+                            vertical-alignment: center;
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 4px;
+                        IconButton {
+                            icon-name: "info";
+                            tooltip: "Mostrar u ocultar estadísticas";
+                            active: root.remote-viewer-show-stats;
+                            clicked => { root.remote-toggle-stats-clicked(); }
+                        }
+                        IconButton {
+                            icon-name: "external";
+                            tooltip: "Separar a ventana propia";
+                            clicked => { root.remote-detach-viewer-clicked(); }
+                        }
+                        Button {
+                            text: "Cortar";
+                            primary: true;
+                            clicked => { root.remote-stop-clicked(); }
+                        }
+                    }
+                }
+            }
+
+            Rectangle {
+                height: 1px;
+                background: Theme.divider;
+            }
+
+            Rectangle {
+                vertical-stretch: 1;
+                background: #0B0D12;
+                clip: true;
+
+                Image {
+                    width: root.remote-viewer-fit ? parent.width : Math.max(parent.width, 640px) * root.remote-viewer-zoom;
+                    height: root.remote-viewer-fit ? parent.height : Math.max(parent.height, 360px) * root.remote-viewer-zoom;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    source: root.remote-viewer-image;
+                    image-fit: root.remote-viewer-fit ? contain : fill;
+                }
+
+                if root.remote-viewer-status != "": Rectangle {
+                    x: (parent.width - self.width) / 2;
+                    y: parent.height - self.height - 10px;
+                    width: Math.min(parent.width - 24px, rv-st-txt.preferred-width + 20px);
+                    height: 26px;
+                    border-radius: Theme.radius-sm;
+                    background: #000000B0;
+                    rv-st-txt := Text {
+                        text: root.remote-viewer-status;
+                        color: #FFFFFF;
+                        font-size: Theme.type-caption;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+
+                if root.remote-viewer-show-stats && root.remote-viewer-stats != "": Rectangle {
+                    x: 10px;
+                    y: 10px;
+                    width: Math.min(parent.width - 20px, rv-stat-t.preferred-width + 16px);
+                    height: 24px;
+                    border-radius: Theme.radius-sm;
+                    background: #000000C8;
+                    rv-stat-t := Text {
+                        text: root.remote-viewer-stats;
+                        color: #E2E8F0;
+                        font-size: 11px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+
+            Rectangle {
+                height: 1px;
+                background: Theme.divider;
+            }
+
+            Rectangle {
+                height: 38px;
+                background: Theme.surface-low;
+                HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 10px;
+                    spacing: 6px;
+                    alignment: space-between;
+                    HorizontalLayout {
+                        spacing: 4px;
+                        Button {
+                            text: root.remote-viewer-fit ? "1:1" : "Ajustar";
+                            clicked => {
+                                root.remote-viewer-fit = !root.remote-viewer-fit;
+                                if (root.remote-viewer-fit) {
+                                    root.remote-viewer-zoom = 1.0;
+                                }
+                            }
+                        }
+                        Button {
+                            text: "−";
+                            enabled: !root.remote-viewer-fit;
+                            clicked => {
+                                root.remote-viewer-zoom = Math.max(0.5, root.remote-viewer-zoom - 0.25);
+                            }
+                        }
+                        Button {
+                            text: "+";
+                            enabled: !root.remote-viewer-fit;
+                            clicked => {
+                                root.remote-viewer-zoom = Math.min(3.0, root.remote-viewer-zoom + 0.25);
+                            }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Text {
+                            text: "Calidad";
+                            color: Theme.text-secondary;
+                            font-size: Theme.type-caption;
+                            vertical-alignment: center;
+                        }
+                        AppComboBox {
+                            width: 120px;
+                            dropdown-key: "rv-inline-quality";
+                            model: ["Automática", "Fluida", "Nítida", "Red lenta"];
+                            current-index <=> root.remote-viewer-quality-index;
+                            selected(idx) => { root.remote-quality-changed(idx); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Menú desplegable de asistencia remota en chat privado
+    if root.remote-menu-open: Rectangle {
+        width: 100%;
+        height: 100%;
+        background: transparent;
+        TouchArea { clicked => { root.remote-menu-open = false; } }
+        Rectangle {
+            width: Math.min(280px, root.width - 24px);
+            x: Math.max(12px, root.width - self.width - 16px);
+            y: 54px;
+            border-radius: Theme.radius-md;
+            background: Theme.glass-base;
+            backdrop-blur: Theme.blur-md;
+            border-width: 1px;
+            border-color: Theme.glass-border;
+            drop-shadow-color: Theme.glass-shadow;
+            drop-shadow-blur: 18px;
+            drop-shadow-offset-y: 4px;
+            TouchArea {}
+            VerticalLayout {
+                padding: 6px;
+                spacing: 2px;
+                HorizontalLayout {
+                    padding-left: 8px;
+                    padding-top: 4px;
+                    padding-bottom: 4px;
+                    Text {
+                        text: "Asistencia remota (solo ver)";
+                        color: Theme.text-muted;
+                        font-size: Theme.type-caption;
+                        font-weight: 600;
+                    }
+                }
+                Rectangle {
+                    height: 34px;
+                    border-radius: Theme.radius-sm;
+                    background: rm-ask.has-hover ? Theme.bg-hover : transparent;
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        spacing: 8px;
+                        VerticalLayout {
+                            alignment: center;
+                            FluentIcon { width: 15px; height: 15px; icon-name: "eye"; icon-color: Theme.accent-ink; }
+                        }
+                        Text { text: "Pedir ver su pantalla"; color: Theme.text-primary; font-size: Theme.type-body; vertical-alignment: center; }
+                    }
+                    rm-ask := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.remote-menu-open = false;
+                            root.remote-request-view-clicked();
+                        }
+                    }
+                }
+                Rectangle {
+                    height: 34px;
+                    border-radius: Theme.radius-sm;
+                    background: rm-off.has-hover ? Theme.bg-hover : transparent;
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        spacing: 8px;
+                        VerticalLayout {
+                            alignment: center;
+                            FluentIcon { width: 15px; height: 15px; icon-name: "monitor"; icon-color: Theme.accent-ink; }
+                        }
+                        Text { text: "Ofrecer compartir mi pantalla"; color: Theme.text-primary; font-size: Theme.type-body; vertical-alignment: center; }
+                    }
+                    rm-off := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.remote-menu-open = false;
+                            root.remote-offer-share-clicked();
+                        }
+                    }
+                }
+                Rectangle { height: 1px; background: Theme.divider; }
+                Rectangle {
+                    height: 34px;
+                    border-radius: Theme.radius-sm;
+                    background: rm-blk.has-hover ? Theme.bg-hover : transparent;
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        spacing: 8px;
+                        VerticalLayout {
+                            alignment: center;
+                            FluentIcon { width: 15px; height: 15px; icon-name: "shield"; icon-color: Theme.text-secondary; }
+                        }
+                        Text {
+                            text: root.remote-peer-blocked ? "Permitir peticiones de este contacto" : "Bloquear peticiones de este contacto";
+                            color: Theme.text-primary;
+                            font-size: Theme.type-body;
+                            overflow: elide;
+                            vertical-alignment: center;
+                        }
+                    }
+                    rm-blk := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.remote-menu-open = false;
+                            root.remote-toggle-block-peer-clicked();
+                        }
+                    }
+                }
+                if root.remote-active: Rectangle { height: 1px; background: Theme.divider; }
+                if root.remote-active: Rectangle {
+                    height: 34px;
+                    border-radius: Theme.radius-sm;
+                    background: rm-stop.has-hover ? Theme.bg-hover : transparent;
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        spacing: 8px;
+                        VerticalLayout {
+                            alignment: center;
+                            FluentIcon { width: 15px; height: 15px; icon-name: "close"; icon-color: Theme.danger-fg; }
+                        }
+                        Text { text: "Cortar sesión actual"; color: Theme.danger-fg; font-size: Theme.type-body; font-weight: 600; vertical-alignment: center; }
+                    }
+                    rm-stop := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.remote-menu-open = false;
+                            root.remote-stop-clicked();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Modal de consentimiento explícito para asistencia remota (solo ver)
+    if root.remote-consent-visible: Rectangle {
+        width: 100%;
+        height: 100%;
+        background: Theme.modal-scrim;
+        TouchArea {}
+        Rectangle {
+            width: Math.min(430px, root.width - 28px);
+            height: 220px;
+            x: (root.width - self.width) / 2;
+            y: (root.height - self.height) / 2;
+            border-radius: Theme.radius-lg;
+            background: Theme.glass-base;
+            backdrop-blur: Theme.blur-md;
+            border-width: 1px;
+            border-color: Theme.accent-ink.transparentize(0.35);
+            drop-shadow-color: Theme.glass-shadow;
+            drop-shadow-blur: 22px;
+            TouchArea {}
+            VerticalLayout {
+                padding: Theme.space-4;
+                spacing: Theme.space-3;
+                Text {
+                    text: "Solicitud de asistencia remota";
+                    color: Theme.text-primary;
+                    font-size: 16px;
+                    font-weight: 700;
+                }
+                Text {
+                    text: root.remote-consent-text;
+                    color: Theme.text-secondary;
+                    font-size: Theme.type-body;
+                    wrap: word-wrap;
+                }
+                Text {
+                    text: "Solo podrá ver la pantalla (sin ratón ni teclado). Expira en " + root.remote-consent-secs + " s. Corte rápido: Ctrl+Alt+Fin.";
+                    color: Theme.text-muted;
+                    font-size: Theme.type-caption;
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    spacing: Theme.space-2;
+                    Rectangle { horizontal-stretch: 1; }
+                    Button {
+                        text: "Rechazar";
+                        clicked => { root.remote-reject-consent-clicked(); }
+                    }
+                    Button {
+                        text: "Aceptar (Solo ver)";
+                        primary: true;
+                        clicked => { root.remote-accept-consent-clicked(); }
+                    }
+                }
+            }
+        }
+    }
+
+    // Selector de monitor o ventana antes de compartir
+    if root.remote-picker-visible: Rectangle {
+        width: 100%;
+        height: 100%;
+        background: Theme.modal-scrim;
+        TouchArea {}
+        Rectangle {
+            width: Math.min(480px, root.width - 28px);
+            height: Math.min(420px, root.height - 40px);
+            x: (root.width - self.width) / 2;
+            y: (root.height - self.height) / 2;
+            border-radius: Theme.radius-lg;
+            background: Theme.glass-base;
+            backdrop-blur: Theme.blur-md;
+            border-width: 1px;
+            border-color: Theme.glass-border;
+            drop-shadow-color: Theme.glass-shadow;
+            drop-shadow-blur: 22px;
+            TouchArea {}
+            VerticalLayout {
+                padding: Theme.space-4;
+                spacing: Theme.space-3;
+                Text {
+                    text: "Elige qué pantalla compartir";
+                    color: Theme.text-primary;
+                    font-size: 16px;
+                    font-weight: 700;
+                }
+                Text {
+                    text: "Compartirás con " + root.remote-picker-peer + " en modo Solo ver.";
+                    color: Theme.text-secondary;
+                    font-size: Theme.type-caption;
+                    wrap: word-wrap;
+                }
+                rp-scroll := ScrollView {
+                    vertical-stretch: 1;
+                    VerticalLayout {
+                        width: Math.max(100px, rp-scroll.visible-width - 4px);
+                        spacing: 6px;
+                        for src[sidx] in root.remote-sources: Rectangle {
+                            height: 46px;
+                            border-radius: Theme.radius-sm;
+                            background: sidx == root.remote-selected-source-idx ? Theme.bg-selected :
+                                rp-it.has-hover ? Theme.bg-hover : Theme.surface-low;
+                            border-width: 1px;
+                            border-color: sidx == root.remote-selected-source-idx ? Theme.accent-ink : Theme.border-subtle;
+                            HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 10px;
+                                spacing: 8px;
+                                VerticalLayout {
+                                    alignment: center;
+                                    FluentIcon {
+                                        width: 16px;
+                                        height: 16px;
+                                        icon-name: "monitor";
+                                        icon-color: sidx == root.remote-selected-source-idx ? Theme.accent-ink : Theme.text-secondary;
+                                    }
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    horizontal-stretch: 1;
+                                    Text {
+                                        text: src.name;
+                                        color: Theme.text-primary;
+                                        font-size: Theme.type-secondary;
+                                        font-weight: sidx == root.remote-selected-source-idx ? 700 : 500;
+                                        overflow: elide;
+                                    }
+                                    Text {
+                                        text: (src.is-window ? "Ventana" : "Monitor") + (src.is-primary ? " · Principal" : "") + " · " + src.resolution;
+                                        color: Theme.text-muted;
+                                        font-size: Theme.type-caption;
+                                    }
+                                }
+                            }
+                            rp-it := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.remote-selected-source-idx = sidx; }
+                            }
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: Theme.space-2;
+                    Rectangle { horizontal-stretch: 1; }
+                    Button {
+                        text: "Cancelar";
+                        clicked => { root.remote-cancel-source-clicked(); }
+                    }
+                    Button {
+                        text: "Empezar a compartir";
+                        primary: true;
+                        enabled: root.remote-sources.length > 0 && root.remote-selected-source-idx >= 0 && root.remote-selected-source-idx < root.remote-sources.length;
+                        clicked => {
+                            root.remote-confirm-source-clicked(root.remote-sources[root.remote-selected-source-idx].id);
                         }
                     }
                 }
@@ -5275,3 +5905,256 @@ export component MainWindow inherits Window {
     }
     }
 }
+
+// Ventana independiente del visor de asistencia remota (solo ver, fase 1)
+export component RemoteViewerWindow inherits Window {
+    title: root.viewer-title != "" ? root.viewer-title : "LanEco — Visor remoto";
+    min-width: 480px;
+    min-height: 320px;
+    preferred-width: 960px;
+    preferred-height: 600px;
+    background: #0B0D12;
+
+    in property <string> viewer-title: "";
+    in property <image> frame-image;
+    in property <string> status-text: "";
+    in property <string> stats-text: "";
+    in-out property <bool> show-stats: false;
+    in-out property <int> quality-index: 0;
+    in-out property <bool> fit-mode: true;
+    in-out property <float> zoom-level: 1.0;
+    in-out property <bool> is-fullscreen: false;
+
+    callback attach-requested();
+    callback stop-requested();
+    callback quality-changed(int);
+    callback toggle-stats-requested();
+    callback toggle-fullscreen-requested();
+
+    FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                if (root.is-fullscreen) {
+                    root.toggle-fullscreen-requested();
+                } else {
+                    root.stop-requested();
+                }
+                return EventResult.accept;
+            }
+            return EventResult.reject;
+        }
+
+        VerticalLayout {
+            width: 100%;
+            height: 100%;
+
+            Rectangle {
+                height: 42px;
+                background: #14171F;
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    spacing: 8px;
+                    alignment: space-between;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        horizontal-stretch: 1;
+                        VerticalLayout {
+                            alignment: center;
+                            FluentIcon { width: 15px; height: 15px; icon-name: "eye"; icon-color: Theme.accent-ink; }
+                        }
+                        Text {
+                            text: root.viewer-title != "" ? root.viewer-title : "Visor remoto";
+                            color: #F8FAFC;
+                            font-size: Theme.type-secondary;
+                            font-weight: 700;
+                            overflow: elide;
+                            vertical-alignment: center;
+                        }
+                        Text {
+                            text: "· Solo ver";
+                            color: #94A3B8;
+                            font-size: Theme.type-caption;
+                            vertical-alignment: center;
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Button { text: "Estadísticas"; clicked => { root.toggle-stats-requested(); } }
+                        Button { text: "Volver a LanEco"; clicked => { root.attach-requested(); } }
+                        Button { text: root.is-fullscreen ? "Salir pantalla completa" : "Pantalla completa"; clicked => { root.toggle-fullscreen-requested(); } }
+                        Button { text: "Cortar"; primary: true; clicked => { root.stop-requested(); } }
+                    }
+                }
+            }
+
+            Rectangle {
+                vertical-stretch: 1;
+                background: #0B0D12;
+                clip: true;
+
+                Image {
+                    width: root.fit-mode ? parent.width : Math.max(parent.width, 640px) * root.zoom-level;
+                    height: root.fit-mode ? parent.height : Math.max(parent.height, 360px) * root.zoom-level;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    source: root.frame-image;
+                    image-fit: root.fit-mode ? contain : fill;
+                }
+
+                if root.show-stats && root.stats-text != "": Rectangle {
+                    x: 12px;
+                    y: 12px;
+                    width: Math.min(parent.width - 24px, win-stat-t.preferred-width + 16px);
+                    height: 24px;
+                    border-radius: Theme.radius-sm;
+                    background: #000000C8;
+                    win-stat-t := Text {
+                        text: root.stats-text;
+                        color: #E2E8F0;
+                        font-size: 11px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+
+                if root.status-text != "": Rectangle {
+                    x: (parent.width - self.width) / 2;
+                    y: parent.height - self.height - 12px;
+                    width: Math.min(parent.width - 24px, win-st-t.preferred-width + 20px);
+                    height: 26px;
+                    border-radius: Theme.radius-sm;
+                    background: #000000B0;
+                    win-st-t := Text {
+                        text: root.status-text;
+                        color: #FFFFFF;
+                        font-size: Theme.type-caption;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+
+            Rectangle {
+                height: 38px;
+                background: #14171F;
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    spacing: 8px;
+                    alignment: space-between;
+                    HorizontalLayout {
+                        spacing: 4px;
+                        Button {
+                            text: root.fit-mode ? "1:1" : "Ajustar";
+                            clicked => {
+                                root.fit-mode = !root.fit-mode;
+                                if (root.fit-mode) { root.zoom-level = 1.0; }
+                            }
+                        }
+                        Button {
+                            text: "−";
+                            enabled: !root.fit-mode;
+                            clicked => { root.zoom-level = Math.max(0.5, root.zoom-level - 0.25); }
+                        }
+                        Button {
+                            text: "+";
+                            enabled: !root.fit-mode;
+                            clicked => { root.zoom-level = Math.min(3.0, root.zoom-level + 0.25); }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Text { text: "Calidad"; color: #CBD5E1; font-size: Theme.type-caption; vertical-alignment: center; }
+                        Button { text: "Auto"; primary: root.quality-index == 0; clicked => { root.quality-index = 0; root.quality-changed(0); } }
+                        Button { text: "Fluida"; primary: root.quality-index == 1; clicked => { root.quality-index = 1; root.quality-changed(1); } }
+                        Button { text: "Nítida"; primary: root.quality-index == 2; clicked => { root.quality-index = 2; root.quality-changed(2); } }
+                        Button { text: "Red lenta"; primary: root.quality-index == 3; clicked => { root.quality-index = 3; root.quality-changed(3); } }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Indicador flotante permanente siempre encima mientras se comparte pantalla
+export component RemoteSharePill inherits Window {
+    title: "Compartiendo pantalla";
+    always-on-top: true;
+    no-frame: true;
+    width: 390px;
+    height: 44px;
+    background: transparent;
+
+    in property <string> peer-nick: "";
+    in property <string> duration-text: "00:00";
+
+    callback stop-requested();
+
+    Rectangle {
+        width: 100%;
+        height: 100%;
+        border-radius: 22px;
+        background: #181B22F0;
+        border-width: 1.5px;
+        border-color: #EF4444;
+
+        HorizontalLayout {
+            padding-left: 14px;
+            padding-right: 10px;
+            spacing: 8px;
+            alignment: space-between;
+
+            HorizontalLayout {
+                spacing: 7px;
+                horizontal-stretch: 1;
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 9px;
+                        height: 9px;
+                        border-radius: 4.5px;
+                        background: #EF4444;
+                    }
+                }
+                Text {
+                    text: root.peer-nick + " está viendo · Solo ver";
+                    color: #FFFFFF;
+                    font-size: 12px;
+                    font-weight: 600;
+                    overflow: elide;
+                    vertical-alignment: center;
+                }
+                Text {
+                    text: root.duration-text;
+                    color: #FCA5A5;
+                    font-size: 12px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                }
+            }
+
+            Rectangle {
+                width: 68px;
+                height: 28px;
+                border-radius: 14px;
+                background: pill-stop-t.has-hover ? #DC2626 : #EF4444;
+                accessible-role: button;
+                accessible-label: "Cortar compartición de pantalla";
+                Text {
+                    text: "Cortar";
+                    color: #FFFFFF;
+                    font-size: 12px;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                pill-stop-t := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.stop-requested(); }
+                }
+            }
+        }
+    }
+}
+

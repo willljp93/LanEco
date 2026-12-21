@@ -1,3 +1,4 @@
+use crate::core::remote::RemoteControlPayload;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use thiserror::Error;
@@ -15,8 +16,14 @@ pub const CAP_PINS: u32 = 1 << 2;
 pub const CAP_POLLS: u32 = 1 << 3;
 pub const CAP_VOICE_PTT: u32 = 1 << 4;
 pub const CAP_DROPZONE: u32 = 1 << 5;
-pub const CAP_ALL: u32 =
-    CAP_BASE | CAP_REACTIONS | CAP_PINS | CAP_POLLS | CAP_VOICE_PTT | CAP_DROPZONE;
+pub const CAP_REMOTE_DESKTOP: u32 = 1 << 6;
+pub const CAP_ALL: u32 = CAP_BASE
+    | CAP_REACTIONS
+    | CAP_PINS
+    | CAP_POLLS
+    | CAP_VOICE_PTT
+    | CAP_DROPZONE
+    | CAP_REMOTE_DESKTOP;
 
 /// Tamaño máximo permitido para un frame de control/mensajería (4 MiB).
 pub const MAX_FRAME_BYTES: usize = 4 * 1024 * 1024;
@@ -261,6 +268,10 @@ pub enum WirePayload {
         call_id: u64,
         seq: u32,
         pcm_i16_le: Vec<u8>,
+    },
+
+    RemoteControl {
+        payload: RemoteControlPayload,
     },
 }
 
