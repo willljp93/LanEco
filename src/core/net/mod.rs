@@ -18,9 +18,8 @@ use crate::core::crypto::{
 };
 use crate::core::files::{TransferControl, should_auto_accept, validate_file_offer_header};
 use crate::core::protocol::{
-    CAP_ALL, CAP_REMOTE_DESKTOP, ChannelBody, ChatScope, MAX_FRAME_BYTES, PROTOCOL_VERSION, PeerId,
-    PresenceStatus, VoiceSignalKind, WireEnvelope, WirePayload, decode_envelope_body,
-    encode_envelope,
+    CAP_ALL, ChannelBody, ChatScope, MAX_FRAME_BYTES, PROTOCOL_VERSION, PeerId, PresenceStatus,
+    VoiceSignalKind, WireEnvelope, WirePayload, decode_envelope_body, encode_envelope,
 };
 use crate::core::remote::{
     MAX_REMOTE_FRAME_BYTES, REMOTE_FRAME_HEADER_LEN, REMOTE_FRAME_MAGIC, RemoteControlPayload,
@@ -60,12 +59,6 @@ pub struct ConnectedPeerInfo {
     pub status_message: String,
     pub trust: TofuDecision,
     pub capabilities: u32,
-}
-
-impl ConnectedPeerInfo {
-    pub fn remote_unsupported(&self) -> bool {
-        self.capabilities != 0 && (self.capabilities & CAP_REMOTE_DESKTOP) == 0
-    }
 }
 
 #[derive(Debug, Clone)]

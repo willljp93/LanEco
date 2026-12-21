@@ -333,7 +333,7 @@ fn spawn_remote_capture_thread(cfg: RemoteCaptureLaunch) {
                 let frame_budget = Duration::from_millis((1000 / fps.clamp(1, 60)) as u64);
                 pipeline.reconfigure_quality(max_w, max_h, fps, kbps);
 
-                let periodic_kf = seq == 0 || (seq % (fps.max(10) * 2)) == 0;
+                let periodic_kf = seq.is_multiple_of(fps.max(10) * 2);
                 let force_kf = force_keyframe.swap(false, Ordering::AcqRel) || periodic_kf;
                 let pts_100ns = start_instant.elapsed().as_micros() as i64 * 10;
 
@@ -9504,7 +9504,7 @@ fn run() -> Result<()> {
                         )
                     })
                     .unwrap_or((false, false));
-                let res = rem_r.lock().ok().and_then(|mut rs| {
+                let res = rem_r.lock().ok().map(|mut rs| {
                     let r = rs.ctrl.begin_outgoing(
                         enabled,
                         blocked,
@@ -9516,7 +9516,7 @@ fn run() -> Result<()> {
                     if r.is_ok() {
                         rs.active_peer_id = Some(entry.peer_id);
                     }
-                    Some(r)
+                    r
                 });
                 match res {
                     Some(Ok(sid)) => {
@@ -12005,7 +12005,7 @@ fn run() -> Result<()> {
                                         )
                                     })
                                     .unwrap_or((false, false));
-                                let res = remote_ui.lock().ok().and_then(|mut rs| {
+                                let res = remote_ui.lock().ok().map(|mut rs| {
                                     let r = rs.ctrl.receive_incoming(
                                         enabled,
                                         blocked,
@@ -12018,7 +12018,7 @@ fn run() -> Result<()> {
                                     if r.is_ok() {
                                         rs.active_peer_id = Some(from_peer);
                                     }
-                                    Some(r)
+                                    r
                                 });
                                 match res {
                                     Some(Ok(())) => {
@@ -12062,22 +12062,18 @@ fn run() -> Result<()> {
                                 session_id,
                                 viewer_caps,
                             } => {
-                                let show_picker = remote_ui
-                                    .lock()
-                                    .ok()
-                                    .and_then(|mut rs| {
-                                        if rs
-                                            .ctrl
-                                            .enter_selecting_source_on_accept(session_id)
-                                            .is_ok()
-                                        {
-                                            rs.pending_viewer_caps = Some(viewer_caps);
-                                            Some(true)
-                                        } else {
-                                            Some(false)
-                                        }
-                                    })
-                                    .unwrap_or(false);
+                                let show_picker = if let Ok(mut rs) = remote_ui.lock() {
+                                    let ok = rs
+                                        .ctrl
+                                        .enter_selecting_source_on_accept(session_id)
+                                        .is_ok();
+                                    if ok {
+                                        rs.pending_viewer_caps = Some(viewer_caps);
+                                    }
+                                    ok
+                                } else {
+                                    false
+                                };
                                 if show_picker {
                                     let sources = build_remote_sources_cache();
                                     if let Ok(mut rs) = remote_ui.lock() {

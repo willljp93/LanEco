@@ -20,8 +20,6 @@ pub const REMOTE_FRAME_HEADER_LEN: usize = 30;
 pub const REMOTE_FLAG_KEYFRAME: u8 = 1 << 0;
 /// Flag indicando que el emisor está usando ruta de respaldo por software.
 pub const REMOTE_FLAG_SW_FALLBACK: u8 = 1 << 1;
-/// Flag indicando que la pantalla no tuvo cambios relevantes desde el último envío.
-pub const REMOTE_FLAG_STATIC_HINT: u8 = 1 << 2;
 /// Flag indicando respaldo extremo RGB565+RLE si fallan todos los MFT de Media Foundation.
 pub const REMOTE_FLAG_RAW_FALLBACK: u8 = 1 << 3;
 
@@ -142,15 +140,6 @@ impl RemoteQuality {
             2 => Self::Sharp,
             3 => Self::SlowWifi,
             _ => Self::Auto,
-        }
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Auto => "Automática",
-            Self::Smooth => "Fluida",
-            Self::Sharp => "Nítida",
-            Self::SlowWifi => "Red lenta",
         }
     }
 
@@ -603,13 +592,6 @@ impl RemoteSessionController {
 
     pub fn is_idle(&self) -> bool {
         matches!(self.state, RemoteSessionState::Idle)
-    }
-
-    pub fn is_active(&self) -> bool {
-        matches!(
-            self.state,
-            RemoteSessionState::ActiveViewing { .. } | RemoteSessionState::ActiveSharing { .. }
-        )
     }
 
     pub fn active_peer_short_id(&self) -> Option<&str> {
@@ -1097,7 +1079,10 @@ mod tests {
         );
         ctrl.accept_incoming(7, t0).unwrap();
         ctrl.start_sharing(7, src, "H.264".into(), t0).unwrap();
-        assert!(ctrl.is_active());
+        assert!(matches!(
+            ctrl.state(),
+            RemoteSessionState::ActiveSharing { .. }
+        ));
     }
 
     #[test]
@@ -1121,7 +1106,10 @@ mod tests {
             .unwrap();
             ctrl.start_viewing(4, "Monitor 1".into(), "HEVC".into(), t0)
                 .unwrap();
-            assert!(ctrl.is_active());
+            assert!(matches!(
+                ctrl.state(),
+                RemoteSessionState::ActiveViewing { .. }
+            ));
             let stopped = ctrl.stop(reason, t0 + Duration::from_secs(75)).unwrap();
             assert_eq!(stopped.0, 4);
             assert_eq!(stopped.2, 75);

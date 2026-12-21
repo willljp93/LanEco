@@ -975,7 +975,7 @@ mod impl_os {
                 ));
             }
             let mut non_zero = false;
-            for px in bgra.chunks_exact_mut(4) {
+            for px in bgra.as_chunks_mut::<4>().0 {
                 px[3] = 255;
                 if px[0] != 0 || px[1] != 0 || px[2] != 0 {
                     non_zero = true;
@@ -1903,7 +1903,7 @@ mod impl_os {
 
             // Respaldo extremo: convertir BGRA -> RGBA y usar RGB565+RLE si ningún MFT funciona.
             let mut rgba = bgra;
-            for px in rgba.chunks_exact_mut(4) {
+            for px in rgba.as_chunks_mut::<4>().0 {
                 px.swap(0, 2);
             }
             let payload = encode_remote_frame_rgb565_rle(w, h, &rgba)?;
@@ -2131,7 +2131,7 @@ mod tests {
         let w = 8u32;
         let h = 4u32;
         let mut bgra = vec![0u8; (w * h * 4) as usize];
-        for px in bgra.chunks_exact_mut(4) {
+        for px in bgra.as_chunks_mut::<4>().0 {
             px[0] = 200; // B
             px[1] = 120; // G
             px[2] = 60; // R
