@@ -1,8 +1,8 @@
 use super::{NetEvent, SharedState, read_frame, send_to_peer, write_frame};
 use crate::core::files::{
-    OutboundFileSource, TransferControl, collect_outbound_sources, hash_file_streaming,
-    resolve_safe_destination, sanitize_relative_path, throttle_bandwidth,
-    write_verified_part_chunk,
+    OutboundFileSource, TransferControl, atomic_replace_part_file, collect_outbound_sources,
+    hash_file_streaming, resolve_safe_destination, sanitize_relative_path, throttle_bandwidth,
+    validate_file_offer_header, write_verified_part_chunk,
 };
 use crate::core::protocol::{
     ChatScope, FILE_CHUNK_SIZE, FileAcceptPayload, FileChunkPacket, FileOfferEntry,
@@ -13,7 +13,26 @@ use quinn::RecvStream;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncSeekExt, SeekFrom};
+
+const PROGRESS_MIN_INTERVAL: Duration = Duration::from_millis(125);
+
+pub(super) fn validate_chunk_bounds(
+    offset_bytes: u64,
+    data_len: usize,
+    entry_size: u64,
+) -> Result<()> {
+    let end = offset_bytes
+        .checked_add(data_len as u64)
+        .ok_or_else(|| anyhow!("Desbordamiento de offset en chunk"))?;
+    if end > entry_size {
+        return Err(anyhow!(
+            "Chunk fuera de rango ({offset_bytes}+{data_len} > {entry_size})"
+        ));
+    }
+    Ok(())
+}
 
 pub(super) struct PendingOutboundTransfer {
     pub(super) peer_id: PeerId,
@@ -183,6 +202,7 @@ pub(super) async fn run_outbound_file_stream(
     let mut sent_total: u64 = 0;
     let mut bundle_hasher = blake3::Hasher::new();
     let mut buf = vec![0u8; FILE_CHUNK_SIZE];
+    let mut last_progress_emit = Instant::now() - PROGRESS_MIN_INTERVAL;
 
     for (idx, src) in transfer.sources.iter().enumerate() {
         if (idx as u32) < resume_entry {
@@ -301,15 +321,21 @@ pub(super) async fn run_outbound_file_stream(
             offset = offset.saturating_add(n as u64);
             sent_total = sent_total.saturating_add(n as u64);
 
-            state
-                .emit(NetEvent::FileTransferProgress {
-                    transfer_id,
-                    file_name: src.entry.relative_path.clone(),
-                    bytes_transferred: sent_total,
-                    total_bytes: transfer.total_bytes,
-                    outbound: true,
-                })
-                .await;
+            let now = Instant::now();
+            if now.duration_since(last_progress_emit) >= PROGRESS_MIN_INTERVAL
+                || sent_total >= transfer.total_bytes
+            {
+                last_progress_emit = now;
+                state
+                    .emit(NetEvent::FileTransferProgress {
+                        transfer_id,
+                        file_name: src.entry.relative_path.clone(),
+                        bytes_transferred: sent_total,
+                        total_bytes: transfer.total_bytes,
+                        outbound: true,
+                    })
+                    .await;
+            }
 
             throttle_bandwidth(n, limit_kbps).await;
         }
@@ -360,6 +386,7 @@ pub(super) async fn handle_inbound_file_stream(
     let mut offer_opt: Option<FileOfferHeader> = None;
     let mut received_total: u64 = 0;
     let mut part_files: HashMap<u32, (PathBuf, PathBuf)> = HashMap::new();
+    let mut last_progress_emit = Instant::now() - PROGRESS_MIN_INTERVAL;
 
     let (download_root, conflict_policy) = {
         let cfg = state.transfers_cfg.read().await;
@@ -401,10 +428,12 @@ pub(super) async fn handle_inbound_file_stream(
                 let offer = offer_opt
                     .as_ref()
                     .ok_or_else(|| anyhow!("Oferta de transferencia ausente"))?;
+                validate_file_offer_header(offer)?;
                 let entry = offer
                     .entries
                     .get(chunk.entry_index as usize)
                     .ok_or_else(|| anyhow!("Índice de archivo inválido {}", chunk.entry_index))?;
+                validate_chunk_bounds(chunk.offset_bytes, chunk.data.len(), entry.size_bytes)?;
 
                 let (part_path, final_path) =
                     if let Some(paths) = part_files.get(&chunk.entry_index) {
@@ -432,19 +461,25 @@ pub(super) async fn handle_inbound_file_stream(
                 .await?;
 
                 received_total = received_total.saturating_add(chunk.data.len() as u64);
-                state
-                    .emit(NetEvent::FileTransferProgress {
-                        transfer_id,
-                        file_name: final_path
-                            .file_name()
-                            .and_then(|n| n.to_str())
-                            .unwrap_or("archivo")
-                            .to_string(),
-                        bytes_transferred: received_total,
-                        total_bytes: offer.total_bytes,
-                        outbound: false,
-                    })
-                    .await;
+                let now = Instant::now();
+                if now.duration_since(last_progress_emit) >= PROGRESS_MIN_INTERVAL
+                    || received_total >= offer.total_bytes
+                {
+                    last_progress_emit = now;
+                    state
+                        .emit(NetEvent::FileTransferProgress {
+                            transfer_id,
+                            file_name: final_path
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .unwrap_or("archivo")
+                                .to_string(),
+                            bytes_transferred: received_total,
+                            total_bytes: offer.total_bytes,
+                            outbound: false,
+                        })
+                        .await;
+                }
             }
             WirePayload::FileCancel { transfer_id } => {
                 for (_, (part, _)) in part_files.drain() {
@@ -465,6 +500,24 @@ pub(super) async fn handle_inbound_file_stream(
                     .as_ref()
                     .ok_or_else(|| anyhow!("FileComplete sin oferta previa"))?;
 
+                if conflict_policy != crate::core::config::FileConflictPolicy::Skip
+                    && part_files.len() != offer.entries.len()
+                {
+                    for (_, (part, _)) in part_files.drain() {
+                        let _ = tokio::fs::remove_file(part).await;
+                    }
+                    state.inbound_transfers.write().await.remove(&transfer_id);
+                    state.transfer_controls.write().await.remove(&transfer_id);
+                    state
+                        .emit(NetEvent::FileTransferFailed {
+                            transfer_id,
+                            reason: "Transferencia incompleta (faltan archivos declarados)"
+                                .to_string(),
+                        })
+                        .await;
+                    return Err(anyhow!("Transferencia incompleta"));
+                }
+
                 let mut first_saved: Option<(PathBuf, String)> = None;
                 for (idx, (part_path, final_path)) in part_files.drain() {
                     let entry = &offer.entries[idx as usize];
@@ -482,10 +535,7 @@ pub(super) async fn handle_inbound_file_stream(
                             .await;
                         return Err(anyhow!("Hash BLAKE3 final inválido"));
                     }
-                    if final_path.exists() {
-                        let _ = tokio::fs::remove_file(&final_path).await;
-                    }
-                    tokio::fs::rename(&part_path, &final_path).await?;
+                    atomic_replace_part_file(&part_path, &final_path).await?;
                     if idx == 0 || first_saved.is_none() {
                         first_saved = Some((final_path, entry.relative_path.clone()));
                     }
@@ -594,4 +644,17 @@ pub fn is_audio_file_ext(name: &str) -> bool {
         ext.as_deref(),
         Some("wav" | "ogg" | "mp3" | "m4a" | "flac" | "opus" | "aac")
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_chunk_bounds;
+
+    #[test]
+    fn rejects_out_of_range_and_overflowing_chunks() {
+        assert!(validate_chunk_bounds(0, 100, 100).is_ok());
+        assert!(validate_chunk_bounds(50, 50, 100).is_ok());
+        assert!(validate_chunk_bounds(51, 50, 100).is_err());
+        assert!(validate_chunk_bounds(u64::MAX - 4, 16, u64::MAX).is_err());
+    }
 }

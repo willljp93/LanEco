@@ -10,6 +10,15 @@ const AUDIO_BODY_PREFIX: &str = "[[AUDIO:";
 pub const QUOTE_BODY_PREFIX: &str = "[[QUOTE:";
 const POLL_BODY_PREFIX: &str = "[[POLL:";
 
+/// Neutraliza etiquetas internas de adjuntos o encuestas en texto remoto no confiable.
+pub fn neutralize_untrusted_media_tags(text: &str) -> String {
+    text.replace(IMAGE_BODY_PREFIX, "[\u{200B}[IMAGE:")
+        .replace(FILE_BODY_PREFIX, "[\u{200B}[FILE:")
+        .replace(AUDIO_BODY_PREFIX, "[\u{200B}[AUDIO:")
+        .replace(FOLDER_BODY_PREFIX, "[\u{200B}[FOLDER:")
+        .replace(POLL_BODY_PREFIX, "[\u{200B}[POLL:")
+}
+
 /// Genera un identificador de mensaje CSPRNG no nulo de 63 bits compatible con `i64` en SQLite.
 pub fn random_wire_id() -> u64 {
     loop {

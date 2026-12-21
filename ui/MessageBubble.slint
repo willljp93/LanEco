@@ -173,8 +173,7 @@ export component MessageBubble inherits VerticalLayout {
         }
 
         Rectangle {
-            width: Math.min(Math.max(120px, root.row-width - root.h-pad * 2), Math.max(120px, sys-probe.preferred-width + (root.msg.link-url != "" ? 96px : 32px)));
-            clip: true;
+            width: Math.min(Math.max(120px, root.row-width - root.h-pad * 2 - 4px), Math.max(120px, sys-probe.preferred-width + (root.msg.link-url != "" ? 104px : 48px)));
             border-radius: Theme.radius-md;
             background: root.highlighted-active ? Theme.warning-bg :
                 root.is-messenger ? Theme.msg-messenger-peer-bg :
@@ -199,7 +198,7 @@ export component MessageBubble inherits VerticalLayout {
                     color: root.is-messenger ? Theme.msg-messenger-muted : Theme.text-secondary;
                     font-size: Theme.type-secondary;
                     wrap: word-wrap;
-                    horizontal-alignment: center;
+                    horizontal-alignment: sys-probe.preferred-width > (root.row-width - root.h-pad * 2 - 48px) ? left : center;
                 }
 
                 if root.msg.link-url != "": VerticalLayout {
@@ -1914,75 +1913,182 @@ export component MessageBubble inherits VerticalLayout {
                                 font-size: Theme.type-caption;
                             }
 
-                            for opt[oidx] in [
-                                { txt: root.msg.poll-opt-0-text, votes: root.msg.poll-opt-0-votes, pct: root.msg.poll-opt-0-pct, mine: root.msg.poll-opt-0-mine },
-                                { txt: root.msg.poll-opt-1-text, votes: root.msg.poll-opt-1-votes, pct: root.msg.poll-opt-1-pct, mine: root.msg.poll-opt-1-mine },
-                                { txt: root.msg.poll-opt-2-text, votes: root.msg.poll-opt-2-votes, pct: root.msg.poll-opt-2-pct, mine: root.msg.poll-opt-2-mine },
-                                { txt: root.msg.poll-opt-3-text, votes: root.msg.poll-opt-3-votes, pct: root.msg.poll-opt-3-pct, mine: root.msg.poll-opt-3-mine },
-                            ]: Rectangle {
-                                visible: opt.txt != "";
-                                height: opt.txt != "" ? 32px : 0px;
+                            if root.msg.poll-opt-0-text != "": Rectangle {
+                                height: 32px;
                                 border-radius: Theme.radius-sm;
                                 clip: true;
-                                background: opt.mine ? Theme.bg-selected : (poll-o-t.has-hover ? Theme.bg-hover : Theme.surface-med);
+                                background: root.msg.poll-opt-0-mine ? Theme.bg-selected : (poll-o0-t.has-hover ? Theme.bg-hover : Theme.surface-med);
                                 border-width: 1px;
-                                border-color: opt.mine ? Theme.accent-ink : Theme.border-subtle;
+                                border-color: root.msg.poll-opt-0-mine ? Theme.accent-ink : Theme.border-subtle;
                                 animate background, border-color { duration: Theme.dur-fast; }
-
                                 Rectangle {
-                                    x: 0px;
-                                    y: 0px;
-                                    width: parent.width * Math.max(0, Math.min(100, opt.pct)) / 100;
+                                    x: 0px; y: 0px;
+                                    width: parent.width * Math.max(0, Math.min(100, root.msg.poll-opt-0-pct)) / 100;
                                     height: parent.height;
-                                    background: opt.mine ? Theme.accent-ink.transparentize(0.78) : Theme.accent-ink.transparentize(0.88);
+                                    background: root.msg.poll-opt-0-mine ? Theme.accent-ink.transparentize(0.78) : Theme.accent-ink.transparentize(0.88);
                                     animate width { duration: Theme.dur-med; easing: ease-out; }
                                 }
-
                                 HorizontalLayout {
-                                    min-width: 0px;
-                                    padding-left: 8px;
-                                    padding-right: 8px;
-                                    spacing: 6px;
-                                    if opt.mine: VerticalLayout {
+                                    min-width: 0px; padding-left: 8px; padding-right: 8px; spacing: 6px;
+                                    if root.msg.poll-opt-0-mine: VerticalLayout {
                                         alignment: center;
                                         FluentIcon { width: 12px; height: 12px; icon-name: "check"; icon-color: Theme.accent-ink; }
                                     }
                                     Text {
-                                        text: opt.txt;
-                                        color: root.msg-text-color;
-                                        font-size: Theme.type-secondary;
-                                        font-weight: opt.mine ? 700 : 500;
-                                        overflow: elide;
-                                        min-width: 0px;
-                                        horizontal-stretch: 1;
-                                        vertical-alignment: center;
+                                        text: root.msg.poll-opt-0-text; color: root.msg-text-color;
+                                        font-size: Theme.type-secondary; font-weight: root.msg.poll-opt-0-mine ? 700 : 500;
+                                        overflow: elide; min-width: 0px; horizontal-stretch: 1; vertical-alignment: center;
                                     }
                                     Text {
-                                        text: opt.pct + "% (" + opt.votes + ")";
-                                        color: root.msg-muted-color;
-                                        font-size: Theme.type-caption;
-                                        font-weight: 600;
-                                        vertical-alignment: center;
+                                        text: root.msg.poll-opt-0-pct + "% (" + root.msg.poll-opt-0-votes + ")";
+                                        color: root.msg-muted-color; font-size: Theme.type-caption; font-weight: 600; vertical-alignment: center;
                                     }
                                 }
-
-                                poll-o-t := TouchArea {
-                                    enabled: opt.txt != "";
+                                poll-o0-t := TouchArea {
                                     mouse-cursor: pointer;
                                     changed has-hover => { row-wrap.sub-hover = self.has-hover; }
                                     clicked => {
-                                        if (root.selection-mode) {
-                                            root.toggle-select();
-                                        } else {
-                                            root.vote-poll-clicked(root.msg.poll-id, oidx);
-                                        }
+                                        if (root.selection-mode) { root.toggle-select(); }
+                                        else { root.vote-poll-clicked(root.msg.poll-id, 0); }
                                     }
                                     pointer-event(event) => {
                                         if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
-                                            root.request-context(
-                                                self.absolute-position.x + self.mouse-x,
-                                                self.absolute-position.y + self.mouse-y,
-                                            );
+                                            root.request-context(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                                        }
+                                    }
+                                }
+                            }
+                            if root.msg.poll-opt-1-text != "": Rectangle {
+                                height: 32px;
+                                border-radius: Theme.radius-sm;
+                                clip: true;
+                                background: root.msg.poll-opt-1-mine ? Theme.bg-selected : (poll-o1-t.has-hover ? Theme.bg-hover : Theme.surface-med);
+                                border-width: 1px;
+                                border-color: root.msg.poll-opt-1-mine ? Theme.accent-ink : Theme.border-subtle;
+                                animate background, border-color { duration: Theme.dur-fast; }
+                                Rectangle {
+                                    x: 0px; y: 0px;
+                                    width: parent.width * Math.max(0, Math.min(100, root.msg.poll-opt-1-pct)) / 100;
+                                    height: parent.height;
+                                    background: root.msg.poll-opt-1-mine ? Theme.accent-ink.transparentize(0.78) : Theme.accent-ink.transparentize(0.88);
+                                    animate width { duration: Theme.dur-med; easing: ease-out; }
+                                }
+                                HorizontalLayout {
+                                    min-width: 0px; padding-left: 8px; padding-right: 8px; spacing: 6px;
+                                    if root.msg.poll-opt-1-mine: VerticalLayout {
+                                        alignment: center;
+                                        FluentIcon { width: 12px; height: 12px; icon-name: "check"; icon-color: Theme.accent-ink; }
+                                    }
+                                    Text {
+                                        text: root.msg.poll-opt-1-text; color: root.msg-text-color;
+                                        font-size: Theme.type-secondary; font-weight: root.msg.poll-opt-1-mine ? 700 : 500;
+                                        overflow: elide; min-width: 0px; horizontal-stretch: 1; vertical-alignment: center;
+                                    }
+                                    Text {
+                                        text: root.msg.poll-opt-1-pct + "% (" + root.msg.poll-opt-1-votes + ")";
+                                        color: root.msg-muted-color; font-size: Theme.type-caption; font-weight: 600; vertical-alignment: center;
+                                    }
+                                }
+                                poll-o1-t := TouchArea {
+                                    mouse-cursor: pointer;
+                                    changed has-hover => { row-wrap.sub-hover = self.has-hover; }
+                                    clicked => {
+                                        if (root.selection-mode) { root.toggle-select(); }
+                                        else { root.vote-poll-clicked(root.msg.poll-id, 1); }
+                                    }
+                                    pointer-event(event) => {
+                                        if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
+                                            root.request-context(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                                        }
+                                    }
+                                }
+                            }
+                            if root.msg.poll-opt-2-text != "": Rectangle {
+                                height: 32px;
+                                border-radius: Theme.radius-sm;
+                                clip: true;
+                                background: root.msg.poll-opt-2-mine ? Theme.bg-selected : (poll-o2-t.has-hover ? Theme.bg-hover : Theme.surface-med);
+                                border-width: 1px;
+                                border-color: root.msg.poll-opt-2-mine ? Theme.accent-ink : Theme.border-subtle;
+                                animate background, border-color { duration: Theme.dur-fast; }
+                                Rectangle {
+                                    x: 0px; y: 0px;
+                                    width: parent.width * Math.max(0, Math.min(100, root.msg.poll-opt-2-pct)) / 100;
+                                    height: parent.height;
+                                    background: root.msg.poll-opt-2-mine ? Theme.accent-ink.transparentize(0.78) : Theme.accent-ink.transparentize(0.88);
+                                    animate width { duration: Theme.dur-med; easing: ease-out; }
+                                }
+                                HorizontalLayout {
+                                    min-width: 0px; padding-left: 8px; padding-right: 8px; spacing: 6px;
+                                    if root.msg.poll-opt-2-mine: VerticalLayout {
+                                        alignment: center;
+                                        FluentIcon { width: 12px; height: 12px; icon-name: "check"; icon-color: Theme.accent-ink; }
+                                    }
+                                    Text {
+                                        text: root.msg.poll-opt-2-text; color: root.msg-text-color;
+                                        font-size: Theme.type-secondary; font-weight: root.msg.poll-opt-2-mine ? 700 : 500;
+                                        overflow: elide; min-width: 0px; horizontal-stretch: 1; vertical-alignment: center;
+                                    }
+                                    Text {
+                                        text: root.msg.poll-opt-2-pct + "% (" + root.msg.poll-opt-2-votes + ")";
+                                        color: root.msg-muted-color; font-size: Theme.type-caption; font-weight: 600; vertical-alignment: center;
+                                    }
+                                }
+                                poll-o2-t := TouchArea {
+                                    mouse-cursor: pointer;
+                                    changed has-hover => { row-wrap.sub-hover = self.has-hover; }
+                                    clicked => {
+                                        if (root.selection-mode) { root.toggle-select(); }
+                                        else { root.vote-poll-clicked(root.msg.poll-id, 2); }
+                                    }
+                                    pointer-event(event) => {
+                                        if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
+                                            root.request-context(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                                        }
+                                    }
+                                }
+                            }
+                            if root.msg.poll-opt-3-text != "": Rectangle {
+                                height: 32px;
+                                border-radius: Theme.radius-sm;
+                                clip: true;
+                                background: root.msg.poll-opt-3-mine ? Theme.bg-selected : (poll-o3-t.has-hover ? Theme.bg-hover : Theme.surface-med);
+                                border-width: 1px;
+                                border-color: root.msg.poll-opt-3-mine ? Theme.accent-ink : Theme.border-subtle;
+                                animate background, border-color { duration: Theme.dur-fast; }
+                                Rectangle {
+                                    x: 0px; y: 0px;
+                                    width: parent.width * Math.max(0, Math.min(100, root.msg.poll-opt-3-pct)) / 100;
+                                    height: parent.height;
+                                    background: root.msg.poll-opt-3-mine ? Theme.accent-ink.transparentize(0.78) : Theme.accent-ink.transparentize(0.88);
+                                    animate width { duration: Theme.dur-med; easing: ease-out; }
+                                }
+                                HorizontalLayout {
+                                    min-width: 0px; padding-left: 8px; padding-right: 8px; spacing: 6px;
+                                    if root.msg.poll-opt-3-mine: VerticalLayout {
+                                        alignment: center;
+                                        FluentIcon { width: 12px; height: 12px; icon-name: "check"; icon-color: Theme.accent-ink; }
+                                    }
+                                    Text {
+                                        text: root.msg.poll-opt-3-text; color: root.msg-text-color;
+                                        font-size: Theme.type-secondary; font-weight: root.msg.poll-opt-3-mine ? 700 : 500;
+                                        overflow: elide; min-width: 0px; horizontal-stretch: 1; vertical-alignment: center;
+                                    }
+                                    Text {
+                                        text: root.msg.poll-opt-3-pct + "% (" + root.msg.poll-opt-3-votes + ")";
+                                        color: root.msg-muted-color; font-size: Theme.type-caption; font-weight: 600; vertical-alignment: center;
+                                    }
+                                }
+                                poll-o3-t := TouchArea {
+                                    mouse-cursor: pointer;
+                                    changed has-hover => { row-wrap.sub-hover = self.has-hover; }
+                                    clicked => {
+                                        if (root.selection-mode) { root.toggle-select(); }
+                                        else { root.vote-poll-clicked(root.msg.poll-id, 3); }
+                                    }
+                                    pointer-event(event) => {
+                                        if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
+                                            root.request-context(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
                                         }
                                     }
                                 }

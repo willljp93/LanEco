@@ -37,6 +37,9 @@ export component ChatView inherits Rectangle {
     in property <int> jump-seq: 0;
     in property <int> active-search-index: -1;
     in-out property <string> draft-text: "";
+    in-out property <string> pre-edit-draft: "";
+    in property <bool> enter-to-send: true;
+    in property <bool> draft-is-exact-command: false;
     in property <bool> is-recording: false;
     in property <string> recording-duration: "0:00";
     in-out property <bool> show-in-chat-search: false;
@@ -428,7 +431,7 @@ export component ChatView inherits Rectangle {
                                 height: 28px;
                                 icon-size: 14px;
                                 icon-name: "phone";
-                                tooltip: "Llamada de voz";
+                                tooltip: "Iniciar llamada de voz";
                                 clicked => { root.start-voice-call-clicked(root.callable-peer-id); }
                             }
                             IconButton {
@@ -437,7 +440,7 @@ export component ChatView inherits Rectangle {
                                 icon-size: 14px;
                                 icon-name: "search";
                                 active: root.show-in-chat-search;
-                                tooltip: "Buscar mensajes (Ctrl+F)";
+                                tooltip: "Buscar mensajes en este chat (Ctrl+F)";
                                 clicked => {
                                     root.show-in-chat-search = !root.show-in-chat-search;
                                     if (!root.show-in-chat-search && root.in-chat-search-query != "") {
@@ -451,7 +454,7 @@ export component ChatView inherits Rectangle {
                                 height: 28px;
                                 icon-size: 14px;
                                 icon-name: "trash";
-                                tooltip: "Vaciar historial visible";
+                                tooltip: "Limpiar historial visible de este chat";
                                 clicked => { root.clear-chat-clicked(); }
                             }
                             IconButton {
@@ -485,6 +488,7 @@ export component ChatView inherits Rectangle {
                             panel-focus := FocusScope {
                                 key-pressed(event) => {
                                     if (event.text == Key.Return || event.text == " ") {
+                                        TooltipBar.clear();
                                         root.toggle-details-panel();
                                         return EventResult.accept;
                                     }
@@ -531,7 +535,10 @@ export component ChatView inherits Rectangle {
 
                             panel-t := TouchArea {
                                 mouse-cursor: pointer;
-                                clicked => { root.toggle-details-panel(); }
+                                clicked => {
+                                    TooltipBar.clear();
+                                    root.toggle-details-panel();
+                                }
                                 changed has-hover => {
                                     if (self.has-hover) {
                                         TooltipBar.show(
@@ -878,9 +885,11 @@ export component ChatView inherits Rectangle {
                 if root.pinned-banner-text != "": HorizontalLayout {
                     min-width: 0px;
                     vertical-stretch: 0;
+                    height: 50px;
                     padding-left: Theme.space-3;
                     padding-right: Theme.space-3;
                     padding-top: Theme.space-2;
+                    padding-bottom: Theme.space-1;
                     pin-banner := Rectangle {
                         horizontal-stretch: 1;
                         min-width: 0px;
@@ -1485,6 +1494,7 @@ export component ChatView inherits Rectangle {
                     for msg[idx] in root.messages: msg-row := VerticalLayout {
                         spacing: 4px;
                         if msg.date-label != "": Rectangle {
+                            width: 100%;
                             height: 28px;
                             background: transparent;
                             Rectangle {
@@ -1513,7 +1523,7 @@ export component ChatView inherits Rectangle {
                             show-avatar: root.show-avatars-in-chat;
                             density: root.message-density;
                             radius-mode: root.bubble-radius;
-                            row-width: Math.max(150px, chat-scroll.visible-width - 16px);
+                            row-width: Math.max(150px, chat-scroll.visible-width - 24px);
                             is-search-active: idx == root.active-search-index;
                             is-quote-highlighted: idx == root.quote-highlight-index;
                             jump-trigger: root.jump-seq;
@@ -1541,6 +1551,7 @@ export component ChatView inherits Rectangle {
                             edit-clicked(db-id, wire-id, current-text) => {
                                 root.reply-to-id = 0;
                                 root.reply-to-preview = "";
+                                root.pre-edit-draft = root.draft-text;
                                 root.editing-db-id = db-id;
                                 root.editing-wire-id = wire-id;
                                 root.editing-preview = current-text;
@@ -2508,12 +2519,22 @@ export component ChatView inherits Rectangle {
                                             root.selected-slash-index = Math.min(root.slash-suggestions.length - 1, root.selected-slash-index + 1);
                                             return EventResult.accept;
                                         }
-                                        if (event.text == Key.Tab || (event.text == Key.Return && !event.modifiers.shift)) {
+                                        if (event.text == Key.Tab) {
                                             if (root.selected-slash-index >= 0 && root.selected-slash-index < root.slash-suggestions.length) {
                                                 root.slash-suggestion-selected(root.slash-suggestions[root.selected-slash-index].usage);
                                                 root.show-slash-suggestions = false;
                                                 return EventResult.accept;
                                             }
+                                        }
+                                        if (event.text == Key.Return && !event.modifiers.shift) {
+                                            if (root.selected-slash-index >= 0 && root.selected-slash-index < root.slash-suggestions.length) {
+                                                if (!root.draft-is-exact-command && root.draft-text != root.slash-suggestions[root.selected-slash-index].name) {
+                                                    root.slash-suggestion-selected(root.slash-suggestions[root.selected-slash-index].usage);
+                                                    root.show-slash-suggestions = false;
+                                                    return EventResult.accept;
+                                                }
+                                            }
+                                            root.show-slash-suggestions = false;
                                         }
                                         if (event.text == Key.Escape) {
                                             root.show-slash-suggestions = false;
@@ -2541,13 +2562,14 @@ export component ChatView inherits Rectangle {
                                             return EventResult.accept;
                                         }
                                     }
-                                    if (event.text == Key.Return && !event.modifiers.shift) {
+                                    if (event.text == Key.Return && ((root.enter-to-send && !event.modifiers.shift) || (!root.enter-to-send && event.modifiers.control))) {
                                         if (root.draft-text != "") {
                                             if (root.is-editing) {
                                                 root.edit-message-submitted(root.editing-db-id, root.editing-wire-id, root.draft-text);
                                                 root.editing-db-id = 0;
                                                 root.editing-wire-id = "";
                                                 root.editing-preview = "";
+                                                root.pre-edit-draft = "";
                                             } else {
                                                 root.send-input(root.draft-text);
                                             }

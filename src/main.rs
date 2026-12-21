@@ -9,18 +9,20 @@ use anyhow::{Context, Result};
 use clap::Parser;
 use cli::CliArgs;
 use core::commands::{
-    EMOJI_CATALOG, IrcCommand, ParsedInput, complete_mention_in_draft, completion_text_for_usage,
-    extract_active_mention_query, filter_emojis, filter_slash_commands, format_help_summary,
-    parse_chat_input, text_mentions_nick,
+    EMOJI_CATALOG, IrcCommand, ParsedInput, SLASH_COMMANDS, complete_mention_in_draft,
+    completion_text_for_usage, extract_active_mention_query, filter_emojis, filter_slash_commands,
+    format_help_summary, parse_chat_input, text_mentions_nick,
 };
 use core::config::{
-    AccentSource, AppConfig, AppLanguage, FileConflictPolicy, MessageLayout, ThemeMode, TimeFormat,
-    TransferAcceptPolicy, TrustedPeerEntry, validate_window_geometry,
+    AccentSource, AppConfig, AppLanguage, FileConflictPolicy, MediaAutoDownload, MessageLayout,
+    PerformanceProfile, ThemeMode, TimeFormat, TransferAcceptPolicy, TrustedPeerEntry,
+    normalize_channel_name, validate_window_geometry,
 };
 use core::crypto::{NodeIdentity, bytes_to_hex};
 use core::debug_log::{
     export_debug_log, init_debug_logging, log_startup_banner, record_fatal_error,
 };
+use core::files::{is_dangerous_executable, is_unc_path};
 use core::markdown::parse_markdown_message;
 use core::net::{
     NetCommand, NetEvent, P2pEngine, is_audio_file_ext, is_image_file_ext, list_network_interfaces,
@@ -41,14 +43,16 @@ use platform::windows::{
     attach_or_alloc_console, cancel_voice_recording, copy_text_to_clipboard,
     enable_drag_drop_by_title, enumerate_monitor_work_areas, flash_taskbar_by_title,
     get_window_placement_by_title, idle_seconds, is_firewall_rule_present,
-    is_fullscreen_app_active, is_ptt_hotkey_pressed, is_windows_24h_time, is_windows_dark_mode,
-    is_windows_reduced_motion, local_hour_24, local_utc_offset_secs, open_external_url,
-    open_local_file, open_native_emoji_picker, read_clipboard_text,
-    register_windows_toast_identity, request_firewall_rule_uac, resolve_profile_paths,
-    reveal_in_explorer, save_clipboard_image_to_temp, set_window_appearance_by_title,
-    set_windows_startup, shake_window_by_title, show_toast_notification,
+    is_fullscreen_app_active, is_on_battery_saver, is_ptt_hotkey_pressed, is_windows_24h_time,
+    is_windows_dark_mode, is_windows_high_contrast, is_windows_reduced_motion,
+    is_windows_remote_session, is_windows_transparency_enabled, local_hour_24,
+    local_utc_offset_secs, open_external_url, open_local_file, open_native_emoji_picker,
+    parse_hotkey_spec, read_clipboard_text, register_windows_toast_identity,
+    request_firewall_rule_uac, resolve_profile_paths, reveal_in_explorer,
+    save_clipboard_image_to_temp, set_window_appearance_by_title, set_windows_startup,
+    shake_window_by_title, show_fatal_error_dialog, show_toast_notification,
     start_system_event_listener, start_voice_recording, stop_and_save_voice_recording,
-    windows_accent_color_rgb,
+    system_ram_mb, windows_accent_color_rgb,
 };
 use slint::{CloseRequestResponse, ComponentHandle, Model, ModelRc, PhysicalSize, VecModel};
 use std::collections::HashMap;
@@ -140,10 +144,7 @@ fn sync_clock_prefs(cfg: &AppConfig) {
     );
     LOCAL_UTC_OFFSET_SECS.store(local_utc_offset_secs(), Ordering::Relaxed);
     SYS_IS_24H_TIME.store(is_windows_24h_time(), Ordering::Relaxed);
-    FORCE_SHORT_TS.store(
-        cfg.appearance.message_layout == MessageLayout::Messenger,
-        Ordering::Relaxed,
-    );
+    FORCE_SHORT_TS.store(true, Ordering::Relaxed);
 }
 
 fn format_local_time_from_ms(
@@ -737,7 +738,28 @@ fn apply_tombstone_to_item(row: &mut ChatMessageItem, placeholder: &str) {
     apply_reactions_to_item(row, &[]);
 }
 
+const MAX_SLINT_IMAGE_BYTES: u64 = 25 * 1024 * 1024;
+
 fn load_slint_image(path: &Path) -> Option<slint::Image> {
+    if is_unc_path(path) {
+        warn!(path = %path.display(), "Rechazada imagen en ruta UNC no segura");
+        return None;
+    }
+    let meta = match std::fs::metadata(path) {
+        Ok(m) => m,
+        Err(err) => {
+            warn!(path = %path.display(), error = %err, "No se pudo leer metadatos de imagen");
+            return None;
+        }
+    };
+    if !meta.is_file() || meta.len() > MAX_SLINT_IMAGE_BYTES {
+        warn!(
+            path = %path.display(),
+            bytes = meta.len(),
+            "Imagen omitida por no ser archivo regular o superar límite de tamaño"
+        );
+        return None;
+    }
     match slint::Image::load_from_path(path) {
         Ok(img) => Some(img),
         Err(err) => {
@@ -1188,6 +1210,43 @@ fn build_chat_item(
     has_avatar: bool,
     playing_audio_path: &str,
 ) -> ChatMessageItem {
+    build_chat_item_checked(
+        msg_id,
+        db_id,
+        wire_id,
+        sender_id,
+        sender_full_id,
+        sender,
+        timestamp,
+        body,
+        is_system,
+        is_own,
+        is_edited,
+        avatar,
+        has_avatar,
+        playing_audio_path,
+        true,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_chat_item_checked(
+    msg_id: i32,
+    db_id: i32,
+    wire_id: &str,
+    sender_id: &str,
+    sender_full_id: &str,
+    sender: &str,
+    timestamp: String,
+    body: &str,
+    is_system: bool,
+    is_own: bool,
+    is_edited: bool,
+    avatar: slint::Image,
+    has_avatar: bool,
+    playing_audio_path: &str,
+    allow_media_tags: bool,
+) -> ChatMessageItem {
     let (is_forwarded, forward_sender, unfwd_body) = if is_system {
         (false, String::new(), body)
     } else {
@@ -1225,14 +1284,16 @@ fn build_chat_item(
     item.author_color = slint_rgb(author_color_rgb(akey));
     item.reply_author_color = slint_rgb(author_color_rgb(item.reply_sender.as_str()));
 
-    if !is_system && let Some(poll_id) = parse_poll_body(inner_body) {
+    let parse_media = !is_system && allow_media_tags;
+
+    if parse_media && let Some(poll_id) = parse_poll_body(inner_body) {
         item.has_poll = true;
         item.poll_id = poll_id.into();
         item.poll_question = "Encuesta".into();
         return item;
     }
 
-    if !is_system && let Some((folder_path, count, folder_name)) = parse_folder_body(inner_body) {
+    if parse_media && let Some((folder_path, count, folder_name)) = parse_folder_body(inner_body) {
         let meta = if count > 0 {
             format!("Carpeta · {count} archivo(s)")
         } else {
@@ -1246,7 +1307,7 @@ fn build_chat_item(
         return item;
     }
 
-    if !is_system && let Some((audio_path, secs)) = parse_audio_body(inner_body) {
+    if parse_media && let Some((audio_path, secs)) = parse_audio_body(inner_body) {
         let path_str = audio_path.to_string_lossy().into_owned();
         let file_name = audio_path
             .file_name()
@@ -1268,7 +1329,7 @@ fn build_chat_item(
         return item;
     }
 
-    if !is_system && let Some((file_path, meta, file_name)) = parse_file_body(inner_body) {
+    if parse_media && let Some((file_path, meta, file_name)) = parse_file_body(inner_body) {
         item.display_text = soft_wrap_long_tokens(&file_name).into();
         item.text = file_name.into();
         item.link_url = file_path.to_string_lossy().as_ref().into();
@@ -1277,7 +1338,7 @@ fn build_chat_item(
         return item;
     }
 
-    if !is_system && let Some((img_path, caption)) = parse_image_body(inner_body) {
+    if parse_media && let Some((img_path, caption)) = parse_image_body(inner_body) {
         let img_opt = load_slint_image(&img_path);
         let has_image = img_opt.is_some();
         let display_text = if caption.is_empty() && !has_image {
@@ -1643,6 +1704,43 @@ fn flush_window_geometry(window_title: &str, cfg_arc: &Arc<Mutex<AppConfig>>, cf
     }
 }
 
+fn compute_effective_performance_profile(cfg: &AppConfig) -> (&'static str, bool, bool) {
+    let sys_hc = is_windows_high_contrast();
+    let sys_no_transp = !is_windows_transparency_enabled();
+    let sys_reduced_motion = is_windows_reduced_motion();
+    let ram_mb = system_ram_mb();
+    let cores = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(2);
+    let rdp = is_windows_remote_session();
+    let battery_saver = is_on_battery_saver();
+
+    let profile = match cfg.appearance.performance_profile {
+        PerformanceProfile::Full => PerformanceProfile::Full,
+        PerformanceProfile::Balanced => PerformanceProfile::Balanced,
+        PerformanceProfile::Lite => PerformanceProfile::Lite,
+        PerformanceProfile::Auto => {
+            if rdp || battery_saver || sys_hc || ram_mb.is_some_and(|m| m < 4_096) || cores <= 2 {
+                PerformanceProfile::Lite
+            } else if sys_no_transp || sys_reduced_motion || ram_mb.is_some_and(|m| m < 8_192) {
+                PerformanceProfile::Balanced
+            } else {
+                PerformanceProfile::Full
+            }
+        }
+    };
+
+    let (label, force_solid, force_no_anim) = match profile {
+        PerformanceProfile::Full => ("Completo", false, false),
+        PerformanceProfile::Balanced => ("Equilibrado", false, false),
+        PerformanceProfile::Lite => ("Ligero", true, true),
+        PerformanceProfile::Auto => ("Automático", false, false),
+    };
+    let eff_no_transp = cfg.appearance.reduce_transparency || sys_hc || sys_no_transp || force_solid;
+    let eff_no_anim = cfg.appearance.reduce_animations || sys_reduced_motion || force_no_anim;
+    (label, eff_no_transp, eff_no_anim)
+}
+
 fn apply_saved_appearance(ui: &MainWindow, cfg: &AppConfig, window_title: &str) {
     let os_dark = is_windows_dark_mode();
     let is_dark = match cfg.appearance.theme {
@@ -1651,6 +1749,11 @@ fn apply_saved_appearance(ui: &MainWindow, cfg: &AppConfig, window_title: &str) 
         ThemeMode::System => os_dark,
     };
     sync_clock_prefs(cfg);
+    let (profile_label, eff_no_transp, eff_no_anim) = compute_effective_performance_profile(cfg);
+    ui.set_performance_profile_status(profile_label.into());
+    ui.invoke_set_high_contrast(is_windows_high_contrast());
+    ui.invoke_set_reduce_transparency(eff_no_transp);
+    ui.invoke_set_reduced_motion(eff_no_anim);
     let layout_idx = match cfg.appearance.message_layout {
         MessageLayout::Compact => 0,
         MessageLayout::Bubbles => 1,
@@ -1681,12 +1784,12 @@ fn apply_saved_appearance(ui: &MainWindow, cfg: &AppConfig, window_title: &str) 
         parse_hex_color(&cfg.appearance.chat_bg_custom, is_dark),
     );
     ui.invoke_set_overlay_sidebars(cfg.appearance.overlay_sidebars);
-    let report = set_window_appearance_by_title(
-        window_title,
-        cfg.appearance.window_material,
-        is_dark,
-        false,
-    );
+    let req_material = if eff_no_transp {
+        0
+    } else {
+        cfg.appearance.window_material
+    };
+    let report = set_window_appearance_by_title(window_title, req_material, is_dark, false);
     ui.invoke_apply_material_settings(
         i32::from(cfg.appearance.window_material),
         i32::from(report.effective_material),
@@ -1821,6 +1924,20 @@ fn to_settings_data(
         enable_shared_dropzone: cfg.transfers.enable_shared_dropzone,
         enable_shared_clipboard: cfg.transfers.enable_shared_clipboard,
         dropzone_max_mb: cfg.transfers.dropzone_max_mb.to_string().into(),
+        enter_to_send: cfg.general.enter_to_send,
+        media_auto_download_index: match cfg.transfers.media_auto_download {
+            MediaAutoDownload::Never => 0,
+            MediaAutoDownload::TrustedOnly => 1,
+            MediaAutoDownload::Always => 2,
+        },
+        reduce_transparency: cfg.appearance.reduce_transparency,
+        reduce_animations: cfg.appearance.reduce_animations,
+        performance_profile_index: match cfg.appearance.performance_profile {
+            PerformanceProfile::Auto => 0,
+            PerformanceProfile::Full => 1,
+            PerformanceProfile::Balanced => 2,
+            PerformanceProfile::Lite => 3,
+        },
     }
 }
 
@@ -1831,7 +1948,19 @@ fn sync_muted_channels_to_ui(ui: &MainWindow, cfg: &AppConfig) {
         .iter()
         .map(|ch| slint::SharedString::from(ch.as_str()))
         .collect();
+    let channels_rc = ui.get_channels();
+    let mut flags = Vec::with_capacity(channels_rc.row_count());
+    for i in 0..channels_rc.row_count() {
+        let muted = channels_rc.row_data(i).is_some_and(|ch| {
+            cfg.notifications
+                .muted_channels
+                .iter()
+                .any(|m| m.eq_ignore_ascii_case(ch.as_str()))
+        });
+        flags.push(muted);
+    }
     ui.set_muted_channels(ModelRc::new(VecModel::from(list)));
+    ui.set_channel_muted_flags(ModelRc::new(VecModel::from(flags)));
 }
 
 fn summarize_privacy(cfg: &AppConfig) -> (String, String) {
@@ -1864,6 +1993,20 @@ fn summarize_privacy(cfg: &AppConfig) -> (String, String) {
     };
 
     (trusted, blocked)
+}
+
+fn block_peer_in_config(cfg: &mut AppConfig, peer_hex: &str) {
+    if !cfg
+        .privacy
+        .blocked_peer_ids
+        .iter()
+        .any(|id| id.eq_ignore_ascii_case(peer_hex))
+    {
+        cfg.privacy.blocked_peer_ids.push(peer_hex.to_string());
+    }
+    cfg.privacy
+        .trusted_peers
+        .retain(|t| !t.peer_id.eq_ignore_ascii_case(peer_hex));
 }
 
 fn scroll_chat_to_bottom(ui: &MainWindow) {
@@ -1930,6 +2073,7 @@ fn system_chat(ui: &MainWindow, sender: &str, text: String) {
 }
 
 fn ensure_channel_listed(ui: &MainWindow, channel: &str) {
+    let mut added = false;
     if let Some(model) = ui
         .get_channels()
         .as_any()
@@ -1937,12 +2081,31 @@ fn ensure_channel_listed(ui: &MainWindow, channel: &str) {
     {
         for i in 0..model.row_count() {
             if let Some(existing) = model.row_data(i)
-                && existing.as_str() == channel
+                && existing.as_str().eq_ignore_ascii_case(channel)
             {
                 return;
             }
         }
         model.push(channel.into());
+        added = true;
+    }
+    if added
+        && let Some(flags) = ui
+            .get_channel_muted_flags()
+            .as_any()
+            .downcast_ref::<VecModel<bool>>()
+    {
+        let muted_rc = ui.get_muted_channels();
+        let mut is_muted = false;
+        for i in 0..muted_rc.row_count() {
+            if let Some(m) = muted_rc.row_data(i)
+                && m.as_str().eq_ignore_ascii_case(channel)
+            {
+                is_muted = true;
+                break;
+            }
+        }
+        flags.push(is_muted);
     }
 }
 
@@ -1950,6 +2113,7 @@ fn remove_channel_listed(ui: &MainWindow, channel: &str) {
     if channel == "#Main" {
         return;
     }
+    let mut removed_idx = None;
     if let Some(model) = ui
         .get_channels()
         .as_any()
@@ -1957,12 +2121,22 @@ fn remove_channel_listed(ui: &MainWindow, channel: &str) {
     {
         for i in 0..model.row_count() {
             if let Some(existing) = model.row_data(i)
-                && existing.as_str() == channel
+                && existing.as_str().eq_ignore_ascii_case(channel)
             {
                 model.remove(i);
-                return;
+                removed_idx = Some(i);
+                break;
             }
         }
+    }
+    if let Some(idx) = removed_idx
+        && let Some(flags) = ui
+            .get_channel_muted_flags()
+            .as_any()
+            .downcast_ref::<VecModel<bool>>()
+        && idx < flags.row_count()
+    {
+        flags.remove(idx);
     }
 }
 
@@ -2425,7 +2599,11 @@ fn run() -> Result<()> {
     let (_log_guard, debug_log_path) = init_debug_logging(&paths.logs_dir, args.console);
     let _instance_guard = acquire_profile_mutex(&paths.profile_name)?;
 
-    let mut config = AppConfig::load_or_create(&paths.config_path, &paths.downloads_dir)?;
+    let (mut config, config_warning) =
+        AppConfig::load_or_create_with_warning(&paths.config_path, &paths.downloads_dir)?;
+    if let Some(ref warn_msg) = config_warning {
+        warn!(warning = %warn_msg, "Configuración recuperada");
+    }
     if let Some(port) = args.port {
         config.network.quic_port = port;
     }
@@ -2454,7 +2632,12 @@ fn run() -> Result<()> {
         "Iniciando LanEco"
     );
 
+    let tokio_workers = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(2)
+        .clamp(2, 4);
     let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(tokio_workers)
         .enable_all()
         .thread_name("laneco-tokio")
         .build()
@@ -2512,6 +2695,9 @@ fn run() -> Result<()> {
     main_window.set_status_message(init_status_msg.clone().into());
     main_window.set_debug_log_path(debug_log_path.to_string_lossy().as_ref().into());
     main_window.set_app_build_label(env!("LANECO_BUILD_LABEL").into());
+    if let Some(warn_msg) = config_warning {
+        main_window.set_config_warning_banner(warn_msg.into());
+    }
     sync_muted_channels_to_ui(&main_window, &config);
 
     let mut init_avatar_bytes: Option<Vec<u8>> = None;
@@ -3643,12 +3829,29 @@ fn run() -> Result<()> {
             let res = if url.starts_with("https://") || url.starts_with("http://") {
                 open_external_url(&url)
             } else {
-                open_local_file(Path::new(url.as_str()))
+                let target_path = Path::new(url.as_str());
+                if is_unc_path(target_path) {
+                    Err(anyhow::anyhow!(
+                        "Por seguridad se bloqueó abrir una ruta de red UNC ({}).",
+                        target_path.display()
+                    ))
+                } else if is_dangerous_executable(target_path) {
+                    let _ = reveal_in_explorer(target_path);
+                    Err(anyhow::anyhow!(
+                        "Archivo ejecutable o script ({}). Se abrió su carpeta para que decidas manualmente si ejecutarlo.",
+                        target_path
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("archivo")
+                    ))
+                } else {
+                    open_local_file(target_path)
+                }
             };
             if let Err(err) = res {
                 warn!(url = %url, error = %err, "Error abriendo enlace o archivo local");
                 if let Some(ui) = ui_weak.upgrade() {
-                    system_chat(&ui, "Enlace", err.to_string());
+                    system_chat(&ui, "Seguridad", err.to_string());
                 }
             }
         });
@@ -3753,6 +3956,17 @@ fn run() -> Result<()> {
                 return;
             };
             let matches = filter_slash_commands(&val);
+            let trimmed = val.trim();
+            let exact_cmd = if trimmed.starts_with('/') {
+                let first = trimmed.split_whitespace().next().unwrap_or("");
+                matches!(parse_chat_input(trimmed), ParsedInput::Command(_))
+                    || SLASH_COMMANDS
+                        .iter()
+                        .any(|spec| spec.name.eq_ignore_ascii_case(first))
+            } else {
+                false
+            };
+            ui.set_draft_is_exact_command(exact_cmd);
             if matches.is_empty() {
                 ui.set_show_slash_suggestions(false);
                 ui.set_slash_suggestions(ModelRc::new(VecModel::<SlashCommandItem>::default()));
@@ -3981,14 +4195,8 @@ fn run() -> Result<()> {
         let playing_join = playing_audio_path.clone();
         let topics_join = channel_topics.clone();
         main_window.on_join_channel_clicked(move |raw_ch, raw_pass| {
-            let trimmed = raw_ch.trim();
-            if trimmed.is_empty() {
+            let Some(channel) = normalize_channel_name(raw_ch.as_str()) else {
                 return;
-            }
-            let channel = if trimmed.starts_with('#') {
-                trimmed.to_string()
-            } else {
-                format!("#{trimmed}")
             };
             let pass_opt = if raw_pass.trim().is_empty() {
                 None
@@ -5673,6 +5881,27 @@ fn run() -> Result<()> {
         let playing_save = playing_audio_path.clone();
 
         main_window.on_save_settings(move |s| {
+            let global_spec = s.global_hotkey.trim();
+            if !global_spec.is_empty()
+                && let Err(err) = parse_hotkey_spec(global_spec)
+            {
+                if let Some(ui) = ui_weak.upgrade() {
+                    ui.set_settings_error_text(
+                        format!("Atajo global inválido («{global_spec}»): {err}").into(),
+                    );
+                }
+                return;
+            }
+            let ptt_spec = s.ptt_hotkey.trim();
+            let ptt_effective = if ptt_spec.is_empty() { "F9" } else { ptt_spec };
+            if let Err(err) = parse_hotkey_spec(ptt_effective) {
+                if let Some(ui) = ui_weak.upgrade() {
+                    ui.set_settings_error_text(
+                        format!("Tecla para hablar inválida («{ptt_effective}»): {err}").into(),
+                    );
+                }
+                return;
+            }
             if let Ok(mut cfg) = cfg_save.lock() {
                 cfg.general.nickname = s.nickname.to_string();
                 cfg.general.language = if s.language_index == 1 {
@@ -5684,7 +5913,8 @@ fn run() -> Result<()> {
                 cfg.general.start_minimized = s.start_minimized;
                 cfg.general.close_to_tray = s.close_to_tray;
                 cfg.general.check_firewall_on_startup = s.check_firewall;
-                cfg.general.global_hotkey = s.global_hotkey.to_string();
+                cfg.general.global_hotkey = global_spec.to_string();
+                cfg.general.enter_to_send = s.enter_to_send;
 
                 if let Ok(port) = s.quic_port.trim().parse::<u16>() {
                     cfg.network.quic_port = port;
@@ -5845,6 +6075,19 @@ fn run() -> Result<()> {
                 if let Ok(dz_mb) = s.dropzone_max_mb.trim().parse::<u64>() {
                     cfg.transfers.dropzone_max_mb = dz_mb.max(1);
                 }
+                cfg.transfers.media_auto_download = match s.media_auto_download_index {
+                    1 => MediaAutoDownload::TrustedOnly,
+                    2 => MediaAutoDownload::Always,
+                    _ => MediaAutoDownload::Never,
+                };
+                cfg.appearance.reduce_transparency = s.reduce_transparency;
+                cfg.appearance.reduce_animations = s.reduce_animations;
+                cfg.appearance.performance_profile = match s.performance_profile_index {
+                    1 => PerformanceProfile::Full,
+                    2 => PerformanceProfile::Balanced,
+                    3 => PerformanceProfile::Lite,
+                    _ => PerformanceProfile::Auto,
+                };
 
                 register_windows_toast_identity(&cfg.notifications.toast_app_name);
                 if let Err(err) = set_windows_startup(
@@ -5854,8 +6097,15 @@ fn run() -> Result<()> {
                 ) {
                     warn!(error = %err, "Error configurando inicio automático con Windows");
                 }
-                if let Err(err) = cfg.save(&cfg_path) {
+                let save_res = cfg.save(&cfg_path);
+                if let Err(err) = save_res {
                     warn!(error = %err, "Error guardando config.toml");
+                    if let Some(ui) = ui_weak.upgrade() {
+                        ui.set_settings_error_text(
+                            format!("No se pudo guardar la configuración: {err}").into(),
+                        );
+                    }
+                    return;
                 }
 
                 let new_nick = cfg.general.nickname.clone();
@@ -5876,6 +6126,7 @@ fn run() -> Result<()> {
 
                 let mut status_msg = String::new();
                 if let Some(ui) = ui_weak.upgrade() {
+                    ui.set_settings_error_text("".into());
                     ui.set_nic_options(ModelRc::new(VecModel::from(nic_labels)));
                     ui.set_available_nics_text(if nic_summary.is_empty() {
                         "Solo equipo local".into()
@@ -5888,6 +6139,8 @@ fn run() -> Result<()> {
                     ui.set_nickname(new_nick.clone().into());
                     ui.set_chat_font_px(font_px);
                     apply_saved_appearance(&ui, &cfg, &title_save);
+                    ui.set_settings_dirty(false);
+                    ui.set_show_settings(false);
                     let (stype, sname) = active_scope_tuple(&ui);
                     let cur_play = playing_save.lock().map(|g| g.clone()).unwrap_or_default();
                     load_scope_messages(
@@ -6095,13 +6348,26 @@ fn run() -> Result<()> {
             };
             if let Ok(mut cfg) = cfg_blk.lock() {
                 let hex = entry.peer_id.to_string();
-                if !cfg.privacy.blocked_peer_ids.contains(&hex) {
-                    cfg.privacy.blocked_peer_ids.push(hex);
-                    let _ = cfg.save(&cfg_path);
-                }
-                let (_, blocked_sum) = summarize_privacy(&cfg);
+                block_peer_in_config(&mut cfg, &hex);
+                let _ = cfg.save(&cfg_path);
+                let (trusted_sum, blocked_sum) = summarize_privacy(&cfg);
                 if let Some(ui) = ui_weak.upgrade() {
+                    ui.set_trusted_peers_summary(trusted_sum.into());
                     ui.set_blocked_peers_summary(blocked_sum.into());
+                    if let Some(peers_model) = ui
+                        .get_peers()
+                        .as_any()
+                        .downcast_ref::<VecModel<PeerItem>>()
+                    {
+                        let short_s = short_id.as_str();
+                        for i in (0..peers_model.row_count()).rev() {
+                            if let Some(row) = peers_model.row_data(i)
+                                && row.peer_id.as_str() == short_s
+                            {
+                                peers_model.remove(i);
+                            }
+                        }
+                    }
                 }
                 let priv_clone = cfg.privacy.clone();
                 let tr_clone = cfg.transfers.clone();
@@ -6127,7 +6393,7 @@ fn run() -> Result<()> {
                     &ui,
                     "Seguridad",
                     format!(
-                        "Contacto {} ({short_id}) añadido a la lista de bloqueados.",
+                        "Contacto {} ({short_id}) bloqueado y desconectado.",
                         entry.nickname
                     ),
                 );
@@ -8603,7 +8869,7 @@ fn run() -> Result<()> {
                     sender_peer_id: from_peer.short_hex(),
                     sender_peer_full: from_peer.to_string(),
                     sender_nick: from_nick.clone(),
-                    body: text.clone(),
+                    body: neutralize_untrusted_media_tags(text),
                     is_system: false,
                     timestamp_unix_ms,
                     wire_msg_id: msg_id,
@@ -8639,7 +8905,7 @@ fn run() -> Result<()> {
                     sender_peer_id: from_peer.short_hex(),
                     sender_peer_full: from_peer.to_string(),
                     sender_nick: from_nick.clone(),
-                    body: text.clone(),
+                    body: neutralize_untrusted_media_tags(text),
                     is_system: false,
                     timestamp_unix_ms,
                     wire_msg_id: msg_id,
@@ -9081,14 +9347,25 @@ fn run() -> Result<()> {
                                 show_toast_notification(&format!("Privado · {from_nick}"), body);
                             }
                         }
-                        NetEvent::NudgeReceived { from_nick, .. } => {
+                        NetEvent::NudgeReceived {
+                            from_peer,
+                            from_nick,
+                            scope,
+                        } => {
+                            let _ = from_peer;
                             play_sound_for_event(&cfg.notifications, SoundEvent::Nudge);
                             flash_taskbar_by_title(&title_events);
                             shake_window_by_title(&title_events);
                             if cfg.notifications.enable_toast {
+                                let where_lbl = match &scope {
+                                    ChatScope::Private => "en chat privado".to_string(),
+                                    ChatScope::Channel(ch) | ChatScope::Group(ch) => {
+                                        format!("en {ch}")
+                                    }
+                                };
                                 show_toast_notification(
                                     "Zumbido",
-                                    &format!("{from_nick} te envió un zumbido"),
+                                    &format!("{from_nick} te envió un zumbido {where_lbl}"),
                                 );
                             }
                         }
@@ -9422,7 +9699,7 @@ fn run() -> Result<()> {
                                 resolve_sender_avatar(&ui, Some(&prof_dir_ui), &short, false);
                             push_chat_item(
                                 &ui,
-                                build_chat_item(
+                                build_chat_item_checked(
                                     msg_id as i32,
                                     persisted_db_id,
                                     &msg_id.to_string(),
@@ -9437,6 +9714,7 @@ fn run() -> Result<()> {
                                     av_img,
                                     has_av,
                                     "",
+                                    false,
                                 ),
                             );
                         } else {
@@ -9477,7 +9755,7 @@ fn run() -> Result<()> {
                                 resolve_sender_avatar(&ui, Some(&prof_dir_ui), &short, false);
                             push_chat_item(
                                 &ui,
-                                build_chat_item(
+                                build_chat_item_checked(
                                     msg_id as i32,
                                     persisted_db_id,
                                     &msg_id.to_string(),
@@ -9492,6 +9770,7 @@ fn run() -> Result<()> {
                                     av_img,
                                     has_av,
                                     "",
+                                    false,
                                 ),
                             );
                         } else {
@@ -9628,7 +9907,11 @@ fn run() -> Result<()> {
                             format!("{by_nick} cambió el tema de {channel}: {topic}"),
                         );
                     }
-                    NetEvent::NudgeReceived { from_nick, scope } => {
+                    NetEvent::NudgeReceived {
+                        from_peer,
+                        from_nick,
+                        scope,
+                    } => {
                         let _ = ui.show();
                         ui.window().set_minimized(false);
                         ui.set_is_nudge_shaking(true);
@@ -9638,18 +9921,48 @@ fn run() -> Result<()> {
                                 u.set_is_nudge_shaking(false);
                             }
                         });
+                        let from_short = from_peer.short_hex();
                         let in_active_scope = match &scope {
                             ChatScope::Channel(ch) | ChatScope::Group(ch) => {
                                 ui.get_private_target_id().is_empty()
-                                    && ui.get_active_channel().as_str() == ch
+                                    && ui.get_active_channel().as_str().eq_ignore_ascii_case(ch)
                             }
-                            ChatScope::Private => !ui.get_private_target_id().is_empty(),
+                            ChatScope::Private => {
+                                ui.get_private_target_id().as_str() == from_short
+                            }
                         };
                         if in_active_scope {
-                            system_chat(&ui, "ZUMBIDO", format!("¡{from_nick} envió un zumbido!"));
-                        } else if let ChatScope::Channel(ch) | ChatScope::Group(ch) = scope {
-                            let ch_kind = if ch == "#Main" { "main" } else { "channel" };
-                            increment_tab_unread(&ui, &ch, ch_kind);
+                            let label = match &scope {
+                                ChatScope::Private => {
+                                    format!("¡{from_nick} envió un zumbido en privado!")
+                                }
+                                ChatScope::Channel(ch) | ChatScope::Group(ch) => {
+                                    format!("¡{from_nick} envió un zumbido en {ch}!")
+                                }
+                            };
+                            system_chat(&ui, "ZUMBIDO", label);
+                        } else {
+                            match &scope {
+                                ChatScope::Channel(ch) | ChatScope::Group(ch) => {
+                                    let ch_kind = if ch == "#Main" { "main" } else { "channel" };
+                                    ensure_chat_tab(&ui, ch, ch, ch_kind);
+                                    increment_tab_unread(&ui, ch, ch_kind);
+                                    system_chat(
+                                        &ui,
+                                        "ZUMBIDO",
+                                        format!("¡{from_nick} envió un zumbido en {ch}!"),
+                                    );
+                                }
+                                ChatScope::Private => {
+                                    ensure_chat_tab(&ui, &from_short, &from_nick, "private");
+                                    increment_tab_unread(&ui, &from_short, "private");
+                                    system_chat(
+                                        &ui,
+                                        "ZUMBIDO",
+                                        format!("¡{from_nick} envió un zumbido en privado!"),
+                                    );
+                                }
+                            }
                         }
                     }
                     NetEvent::MassMessageReceived {
@@ -10395,8 +10708,10 @@ fn run() -> Result<()> {
 fn main() {
     core::debug_log::install_panic_hook();
     if let Err(err) = run() {
-        record_fatal_error(&err);
-        eprintln!("Error fatal en LanEco: {err:#}");
+        let log_path = record_fatal_error(&err);
+        let msg = format!("{err:#}");
+        eprintln!("Error fatal en LanEco: {msg}");
+        show_fatal_error_dialog(&msg, log_path.as_deref());
         std::process::exit(1);
     }
 }
@@ -10774,5 +11089,136 @@ mod ui_regression_tests {
         assert_eq!(r2.reply_target_id, 10);
         assert_eq!(r2.reply_author_color, r0.author_color);
         assert!(r2.has_mention);
+    }
+
+    #[test]
+    fn poll_apply_maps_first_and_last_options_accurately() {
+        let mut item = super::empty_chat_message_item();
+        let poll = crate::core::storage::PollRecord {
+            poll_id: "p1".to_string(),
+            scope_type: "channel".to_string(),
+            scope_name: "#Main".to_string(),
+            creator_peer_id: "creator1".to_string(),
+            creator_nick: "Ana".to_string(),
+            question: "¿Seguimos?".to_string(),
+            allow_multiple: false,
+            closed: false,
+            total_votes: 4,
+            created_at_ms: 1_704_207_845_000,
+            options: vec![
+                crate::core::storage::PollOptionRecord {
+                    text: "Si".to_string(),
+                    votes: 1,
+                    voted_by_self: true,
+                },
+                crate::core::storage::PollOptionRecord {
+                    text: "No".to_string(),
+                    votes: 0,
+                    voted_by_self: false,
+                },
+                crate::core::storage::PollOptionRecord {
+                    text: "Luego".to_string(),
+                    votes: 3,
+                    voted_by_self: false,
+                },
+            ],
+        };
+        super::apply_poll_to_item(&mut item, &poll);
+        assert_eq!(item.poll_opt_0_text.as_str(), "Si");
+        assert_eq!(item.poll_opt_0_votes, 1);
+        assert!(item.poll_opt_0_mine);
+        assert_eq!(item.poll_opt_2_text.as_str(), "Luego");
+        assert_eq!(item.poll_opt_2_votes, 3);
+        assert_eq!(item.poll_opt_3_text.as_str(), "");
+    }
+
+    #[test]
+    fn forged_remote_attachment_tags_are_not_rendered_as_media() {
+        for payload in [
+            "[[IMAGE:C:\\Windows\\System32\\fake.png|hola]]",
+            "[[FILE:C:\\evil.exe|1 MB|evil.exe]]",
+            "[[AUDIO:C:\\note.wav|5]]",
+            "[[FOLDER:C:\\Users|3|Users]]",
+            "[[POLL:poll_fake]]",
+        ] {
+            let item = super::build_chat_item_checked(
+                99,
+                99,
+                "99",
+                "peerx",
+                "peerxfull",
+                "Mallory",
+                "12:00".to_string(),
+                payload,
+                false,
+                false,
+                false,
+                slint::Image::default(),
+                false,
+                "",
+                false,
+            );
+            assert!(!item.has_image, "payload={payload}");
+            assert!(!item.has_file, "payload={payload}");
+            assert!(!item.has_audio, "payload={payload}");
+            assert!(!item.has_folder, "payload={payload}");
+            assert!(!item.has_poll, "payload={payload}");
+        }
+        let neutralized =
+            crate::message_codec::neutralize_untrusted_media_tags("[[IMAGE:C:\\a.png]]");
+        assert!(crate::message_codec::parse_image_body(&neutralized).is_none());
+    }
+
+    #[test]
+    fn blocking_peer_removes_trust_and_adds_to_blocked_list() {
+        let mut cfg = crate::core::config::AppConfig::default();
+        cfg.privacy
+            .trusted_peers
+            .push(crate::core::config::TrustedPeerEntry {
+                peer_id: "abcdef123456".to_string(),
+                public_key_hex: "001122".to_string(),
+                alias: Some("Bob".to_string()),
+                verified_at_unix: 1_704_207_845,
+            });
+        super::block_peer_in_config(&mut cfg, "abcdef123456");
+        assert!(
+            cfg.privacy
+                .blocked_peer_ids
+                .contains(&"abcdef123456".to_string())
+        );
+        assert!(cfg.privacy.trusted_peers.is_empty());
+    }
+
+    #[test]
+    fn escape_overlay_and_enter_exact_command_invariants() {
+        let app_slint = include_str!("../ui/app.slint");
+        assert!(app_slint.contains("root.left-overlay-open || root.right-overlay-open"));
+        assert!(app_slint.contains("root.draft-text = root.pre-edit-draft;"));
+        assert!(app_slint.contains("if (root.right-is-overlay)"));
+
+        let chat_slint = include_str!("../ui/ChatView.slint");
+        assert!(chat_slint.contains("!root.draft-is-exact-command"));
+        assert!(chat_slint.contains("height: 50px;"));
+
+        let bubble_slint = include_str!("../ui/MessageBubble.slint");
+        assert!(bubble_slint.contains("vote-poll-clicked(root.msg.poll-id, 0)"));
+        assert!(bubble_slint.contains("vote-poll-clicked(root.msg.poll-id, 3)"));
+        assert!(!bubble_slint.contains("for opt[oidx] in ["));
+    }
+
+    #[test]
+    fn short_time_format_is_forced_for_all_layout_styles() {
+        let mut cfg = crate::core::config::AppConfig::default();
+        for layout in [
+            crate::core::config::MessageLayout::Compact,
+            crate::core::config::MessageLayout::Bubbles,
+            crate::core::config::MessageLayout::Cards,
+            crate::core::config::MessageLayout::Irc,
+            crate::core::config::MessageLayout::Messenger,
+        ] {
+            cfg.appearance.message_layout = layout;
+            super::sync_clock_prefs(&cfg);
+            assert!(super::FORCE_SHORT_TS.load(std::sync::atomic::Ordering::Relaxed));
+        }
     }
 }

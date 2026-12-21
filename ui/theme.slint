@@ -216,6 +216,11 @@ export struct SettingsData {
     enable-shared-dropzone: bool,
     enable-shared-clipboard: bool,
     dropzone-max-mb: string,
+    enter-to-send: bool,
+    media-auto-download-index: int,
+    reduce-transparency: bool,
+    reduce-animations: bool,
+    performance-profile-index: int,
 }
 
 export struct SlashCommandItem {
@@ -313,6 +318,8 @@ export global Theme {
     in-out property <float> surface-tint: 0.55; // 0.10..0.90 intensidad de tinte en superficies
     in-out property <float> floating-opacity: 0.90; // 0.50..1.00 opacidad de capas flotantes
     in-out property <bool> glass-enabled: true;
+    in-out property <bool> reduce-transparency: false;
+    in-out property <bool> high-contrast: false;
     in-out property <bool> reduced-motion: false;
     in-out property <int> chat-bg-preset: 0; // 0=Auto, 1..4=Sólidos, 5..9=Degradados, 10=Personalizado
     in-out property <color> chat-bg-custom-color: #1E293B;
@@ -376,11 +383,11 @@ export global Theme {
     out property <color> text-muted: root.is-dark ? #868D9B : #6B7280;
     out property <color> text-disabled: root.is-dark ? #555B66 : #9CA3AF;
 
-    out property <color> own-bubble-bg: root.accent-ink.transparentize(root.is-dark ? 0.83 : 0.88);
-    out property <color> own-bubble-border: root.accent-ink.transparentize(root.is-dark ? 0.54 : 0.62);
+    out property <color> own-bubble-bg: root.accent-ink.transparentize(root.is-dark ? 0.83 : 0.78);
+    out property <color> own-bubble-border: root.accent-ink.transparentize(root.is-dark ? 0.54 : 0.48);
 
     // Materiales DWM de Windows 11 (Sólido / Mica / Acrylic / Mica Alt) + capas Fluent legibles
-    out property <bool> backdrop-active: root.effective-material > 0;
+    out property <bool> backdrop-active: root.effective-material > 0 && root.glass-enabled && !root.reduce-transparency && !root.high-contrast;
     out property <bool> window-is-acrylic: root.backdrop-active;
     out property <float> tint-clamped: Math.max(0.10, Math.min(0.90, root.surface-tint));
     out property <float> float-op-clamped: Math.max(0.50, Math.min(1.00, root.floating-opacity));
@@ -470,8 +477,8 @@ export global Theme {
     // Bloques de código y tipografía monoespaciada
     out property <color> code-bg: root.is-dark ? #111318 : #F6F8FA;
     out property <color> code-header-bg: root.is-dark ? #1C1F27 : #EAEEF2;
-    out property <string> font-family-ui: "Segoe UI Variable";
-    out property <string> font-family-mono: "Cascadia Code";
+    in-out property <string> font-family-ui: "Segoe UI";
+    in-out property <string> font-family-mono: "Consolas";
     out property <length> type-title: 20px;
     out property <length> type-section: 11px;
     out property <length> type-card: 14px;

@@ -1,7 +1,10 @@
-use crate::core::config::{FileConflictPolicy, TransferAcceptPolicy, TransfersConfig};
+use crate::core::config::{
+    FileConflictPolicy, MediaAutoDownload, TransferAcceptPolicy, TransfersConfig,
+};
 use crate::core::crypto::TofuDecision;
-use crate::core::protocol::{FILE_CHUNK_SIZE, FileOfferEntry};
+use crate::core::protocol::{FILE_CHUNK_SIZE, FileOfferEntry, FileOfferHeader};
 use anyhow::{Context, Result, anyhow};
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
@@ -132,6 +135,137 @@ pub fn sanitize_relative_path(raw: &str) -> Result<PathBuf> {
     Ok(clean)
 }
 
+/// Detecta rutas de red UNC (`\\server\share` o `//server/share` o `\\?\UNC\`).
+pub fn is_unc_path(path: &Path) -> bool {
+    let raw = path.to_string_lossy();
+    let norm = raw.replace('/', "\\");
+    if let Some(rest) = norm.strip_prefix("\\\\?\\") {
+        return rest.starts_with("UNC\\") || rest.starts_with("unc\\");
+    }
+    norm.starts_with("\\\\")
+}
+
+/// Detecta extensiones potencialmente ejecutables que requieren confirmación explícita antes de abrir.
+pub fn is_dangerous_executable(path: &Path) -> bool {
+    let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+        return false;
+    };
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "exe"
+            | "bat"
+            | "cmd"
+            | "com"
+            | "ps1"
+            | "vbs"
+            | "vbe"
+            | "js"
+            | "jse"
+            | "wsf"
+            | "msi"
+            | "msp"
+            | "scr"
+            | "pif"
+            | "hta"
+            | "lnk"
+            | "reg"
+            | "dll"
+    )
+}
+
+/// Verifica que una ruta local existente esté contenida dentro de alguno de los directorios
+/// permitidos tras canonicalizar (bloqueando UNC, `..`, symlinks y junctions de Windows).
+pub fn is_path_contained_in_roots(path: &Path, roots: &[&Path]) -> bool {
+    if is_unc_path(path) {
+        return false;
+    }
+    let Ok(canon_target) = fs::canonicalize(path) else {
+        return false;
+    };
+    if is_unc_path(&canon_target) {
+        return false;
+    }
+    for root in roots {
+        if is_unc_path(root) {
+            continue;
+        }
+        if let Ok(canon_root) = fs::canonicalize(root)
+            && canon_target.starts_with(&canon_root)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Valida integridad de cabecera de oferta de transferencia antes de aceptarla o reservar memoria.
+pub fn validate_file_offer_header(offer: &FileOfferHeader) -> Result<()> {
+    if offer.entries.is_empty() {
+        return Err(anyhow!("La oferta de transferencia no contiene archivos"));
+    }
+    if offer.entries.len() > 20_000 {
+        return Err(anyhow!("La oferta excede el máximo de archivos permitidos"));
+    }
+    let mut sum: u64 = 0;
+    let mut seen: HashSet<String> = HashSet::with_capacity(offer.entries.len());
+    for entry in &offer.entries {
+        let sanitized = sanitize_relative_path(&entry.relative_path)?;
+        let key = sanitized.to_string_lossy().to_ascii_lowercase();
+        if !seen.insert(key) {
+            return Err(anyhow!(
+                "Ruta duplicada en oferta (sin distinguir mayúsculas): {}",
+                entry.relative_path
+            ));
+        }
+        sum = sum
+            .checked_add(entry.size_bytes)
+            .ok_or_else(|| anyhow!("Desbordamiento calculando tamaño total de la oferta"))?;
+    }
+    if sum != offer.total_bytes {
+        return Err(anyhow!(
+            "Tamaño declarado ({}) no coincide con suma real ({})",
+            offer.total_bytes,
+            sum
+        ));
+    }
+    Ok(())
+}
+
+/// Comprueba si un ancestro existente dentro de `download_root` es symlink o junction hacia afuera.
+fn ensure_no_escape_within_root(download_root: &Path, candidate: &Path) -> Result<()> {
+    let _ = fs::create_dir_all(download_root);
+    let canon_root = fs::canonicalize(download_root)
+        .with_context(|| format!("No se pudo resolver directorio {:?}", download_root))?;
+    if is_unc_path(&canon_root) {
+        return Err(anyhow!("El directorio de descargas no puede ser UNC"));
+    }
+    let mut cur = candidate.parent();
+    while let Some(dir) = cur {
+        if dir.exists() {
+            let meta = fs::symlink_metadata(dir)?;
+            if meta.file_type().is_symlink() {
+                return Err(anyhow!("Se rechazó enlace simbólico/junction en {:?}", dir));
+            }
+            let canon_dir = fs::canonicalize(dir)?;
+            if !canon_dir.starts_with(&canon_root) {
+                return Err(anyhow!("La ruta escapa del directorio de descargas"));
+            }
+            break;
+        }
+        if dir == download_root {
+            break;
+        }
+        cur = dir.parent();
+    }
+    if candidate.exists() {
+        let meta = fs::symlink_metadata(candidate)?;
+        if meta.file_type().is_symlink() {
+            return Err(anyhow!("El destino es un enlace simbólico/junction"));
+        }
+    }
+    Ok(())
+}
+
 pub fn resolve_safe_destination(
     download_root: &Path,
     sanitized_rel: &Path,
@@ -145,6 +279,7 @@ pub fn resolve_safe_destination(
     }
 
     let candidate = download_root.join(sanitized_rel);
+    ensure_no_escape_within_root(download_root, &candidate)?;
     if !candidate.exists() {
         return Ok(Some(candidate));
     }
@@ -167,6 +302,7 @@ pub fn resolve_safe_destination(
                 };
                 let next = parent.join(new_name);
                 if !next.exists() {
+                    ensure_no_escape_within_root(download_root, &next)?;
                     return Ok(Some(next));
                 }
             }
@@ -178,7 +314,45 @@ pub fn resolve_safe_destination(
     }
 }
 
-pub fn should_auto_accept(cfg: &TransfersConfig, trust: TofuDecision, total_bytes: u64) -> bool {
+/// Reemplazo atómico de archivo `.part` al destino final sin borrar el archivo previo antes de
+/// que el renombrado tenga éxito.
+pub async fn atomic_replace_part_file(part_path: &Path, final_path: &Path) -> Result<()> {
+    if final_path.exists() {
+        let mut old_os = final_path.as_os_str().to_os_string();
+        old_os.push(".laneco.old");
+        let old_backup = PathBuf::from(old_os);
+        if old_backup.exists() {
+            let _ = tokio::fs::remove_file(&old_backup).await;
+        }
+        tokio::fs::rename(final_path, &old_backup).await?;
+        if let Err(err) = tokio::fs::rename(part_path, final_path).await {
+            let _ = tokio::fs::rename(&old_backup, final_path).await;
+            return Err(err.into());
+        }
+        let _ = tokio::fs::remove_file(&old_backup).await;
+        Ok(())
+    } else {
+        tokio::fs::rename(part_path, final_path).await?;
+        Ok(())
+    }
+}
+
+pub fn should_auto_accept(
+    cfg: &TransfersConfig,
+    trust: TofuDecision,
+    total_bytes: u64,
+    is_chat_media: bool,
+) -> bool {
+    if is_chat_media {
+        return match cfg.media_auto_download {
+            MediaAutoDownload::Never => false,
+            MediaAutoDownload::TrustedOnly => {
+                trust == TofuDecision::VerifiedPinned
+                    && cfg.accept_policy != TransferAcceptPolicy::AskAlways
+            }
+            MediaAutoDownload::Always => cfg.accept_policy != TransferAcceptPolicy::AskAlways,
+        };
+    }
     match cfg.accept_policy {
         TransferAcceptPolicy::AskAlways => false,
         TransferAcceptPolicy::AutoAcceptTrusted => trust == TofuDecision::VerifiedPinned,
@@ -362,5 +536,85 @@ mod tests {
         let (_sz, file_hash) = hash_file_streaming(&tmp).await.expect("hash streaming");
         assert_eq!(file_hash, hash);
         let _ = fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn rejects_lying_total_bytes_and_duplicate_case_entries() {
+        use crate::core::protocol::ChatScope;
+
+        let lying = FileOfferHeader {
+            transfer_id: 1,
+            scope: ChatScope::Private,
+            total_bytes: 999,
+            entries: vec![FileOfferEntry {
+                relative_path: "foto.png".to_string(),
+                size_bytes: 100,
+                blake3_hash: [0u8; 32],
+            }],
+        };
+        assert!(validate_file_offer_header(&lying).is_err());
+
+        let dup_case = FileOfferHeader {
+            transfer_id: 2,
+            scope: ChatScope::Private,
+            total_bytes: 20,
+            entries: vec![
+                FileOfferEntry {
+                    relative_path: "Doc.txt".to_string(),
+                    size_bytes: 10,
+                    blake3_hash: [0u8; 32],
+                },
+                FileOfferEntry {
+                    relative_path: "doc.txt".to_string(),
+                    size_bytes: 10,
+                    blake3_hash: [0u8; 32],
+                },
+            ],
+        };
+        assert!(validate_file_offer_header(&dup_case).is_err());
+
+        let valid = FileOfferHeader {
+            transfer_id: 3,
+            scope: ChatScope::Private,
+            total_bytes: 30,
+            entries: vec![
+                FileOfferEntry {
+                    relative_path: "a.bin".to_string(),
+                    size_bytes: 10,
+                    blake3_hash: [0u8; 32],
+                },
+                FileOfferEntry {
+                    relative_path: "b.bin".to_string(),
+                    size_bytes: 20,
+                    blake3_hash: [0u8; 32],
+                },
+            ],
+        };
+        assert!(validate_file_offer_header(&valid).is_ok());
+    }
+
+    #[test]
+    fn detects_unc_paths_and_dangerous_executables() {
+        assert!(is_unc_path(Path::new(r"\\server\share\file.exe")));
+        assert!(is_unc_path(Path::new("//server/share/file.exe")));
+        assert!(!is_unc_path(Path::new("C:\\Users\\demo\\foto.png")));
+        assert!(is_dangerous_executable(Path::new("setup.exe")));
+        assert!(is_dangerous_executable(Path::new("script.PS1")));
+        assert!(!is_dangerous_executable(Path::new("nota.txt")));
+    }
+
+    #[test]
+    fn media_auto_download_honors_ask_always_policy() {
+        let cfg = TransfersConfig {
+            accept_policy: TransferAcceptPolicy::AskAlways,
+            media_auto_download: MediaAutoDownload::Always,
+            ..TransfersConfig::default()
+        };
+        assert!(!should_auto_accept(
+            &cfg,
+            TofuDecision::VerifiedPinned,
+            1024,
+            true
+        ));
     }
 }

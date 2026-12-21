@@ -15,13 +15,14 @@ export component Sidebar inherits Rectangle {
     in property <[PeerItem]> peers: [];
     in property <string> selected-peer-id: "";
     in property <[string]> muted-channels: [];
+    in property <[bool]> channel-muted-flags: [];
     in property <string> app-build-label: "LanEco v0.1.0 · local (dev)";
 
     callback status-changed(int, string);
     callback status-saved(int, string);
     callback select-avatar-clicked();
     callback channel-selected(string);
-    callback channel-context-requested(string);
+    callback channel-context-requested(string, bool);
     callback leave-channel-clicked(string);
     callback open-join-channel();
     callback exit-private-clicked();
@@ -36,18 +37,10 @@ export component Sidebar inherits Rectangle {
     in property <length> sidebar-width: 248px;
     in property <bool> overlay-mode: false;
     property <string> last-committed-status: "";
+    property <bool> compact-h: root.height < 560px;
 
-    pure function is-channel-muted(name: string) -> bool {
-        (root.muted-channels.length > 0 && root.muted-channels[0] == name) ||
-        (root.muted-channels.length > 1 && root.muted-channels[1] == name) ||
-        (root.muted-channels.length > 2 && root.muted-channels[2] == name) ||
-        (root.muted-channels.length > 3 && root.muted-channels[3] == name) ||
-        (root.muted-channels.length > 4 && root.muted-channels[4] == name) ||
-        (root.muted-channels.length > 5 && root.muted-channels[5] == name) ||
-        (root.muted-channels.length > 6 && root.muted-channels[6] == name) ||
-        (root.muted-channels.length > 7 && root.muted-channels[7] == name) ||
-        (root.muted-channels.length > 8 && root.muted-channels[8] == name) ||
-        (root.muted-channels.length > 9 && root.muted-channels[9] == name)
+    pure function is-idx-muted(idx: int) -> bool {
+        idx >= 0 && idx < root.channel-muted-flags.length && root.channel-muted-flags[idx]
     }
 
     init => {
@@ -84,8 +77,8 @@ export component Sidebar inherits Rectangle {
         VerticalLayout {
             horizontal-stretch: 1;
             min-width: 0px;
-            padding: Theme.space-3;
-            spacing: Theme.space-3;
+            padding: root.compact-h ? Theme.space-2 : Theme.space-3;
+            spacing: root.compact-h ? Theme.space-2 : Theme.space-3;
 
             // Cabecera de marca Fluent 2 + acceso directo a configuración
             HorizontalLayout {
@@ -165,8 +158,8 @@ export component Sidebar inherits Rectangle {
                 VerticalLayout {
                     min-width: 0px;
                     alignment: start;
-                    padding: Theme.space-2 + 2px;
-                    spacing: Theme.space-2;
+                    padding: root.compact-h ? Theme.space-1 + 2px : Theme.space-2 + 2px;
+                    spacing: root.compact-h ? Theme.space-1 : Theme.space-2;
 
                     HorizontalLayout {
                         min-width: 0px;
@@ -176,8 +169,8 @@ export component Sidebar inherits Rectangle {
                         VerticalLayout {
                             alignment: center;
                             avatar-box := Rectangle {
-                                width: 40px;
-                                height: 40px;
+                                width: root.compact-h ? 32px : 40px;
+                                height: root.compact-h ? 32px : 40px;
 
                                 avatar-touch := TouchArea {
                                     mouse-cursor: pointer;
@@ -198,9 +191,9 @@ export component Sidebar inherits Rectangle {
                                 }
 
                                 Rectangle {
-                                    width: 40px;
-                                    height: 40px;
-                                    border-radius: 20px;
+                                    width: parent.width;
+                                    height: parent.height;
+                                    border-radius: parent.width / 2;
                                     clip: true;
                                     background: Theme.accent;
                                     border-width: 1px;
@@ -240,11 +233,11 @@ export component Sidebar inherits Rectangle {
                                 }
 
                                 Rectangle {
-                                    x: 28px;
-                                    y: 28px;
-                                    width: 12px;
-                                    height: 12px;
-                                    border-radius: 6px;
+                                    x: root.compact-h ? 22px : 28px;
+                                    y: root.compact-h ? 22px : 28px;
+                                    width: root.compact-h ? 10px : 12px;
+                                    height: root.compact-h ? 10px : 12px;
+                                    border-radius: root.compact-h ? 5px : 6px;
                                     border-width: 2px;
                                     border-color: Theme.surface-med;
                                     background:
@@ -276,7 +269,7 @@ export component Sidebar inherits Rectangle {
                                 horizontal-stretch: 1;
                                 height: 26px;
                                 dropdown-key: "sidebar-status";
-                                model: ["Disponible", "Ausente", "No molestar", "Invisible"];
+                                model: ["Disponible", "Ausente", "No molestar", "Desconectado (local)"];
                                 current-index <=> root.status-index;
                                 selected => {
                                     root.status-changed(root.status-index, root.status-message);
@@ -352,19 +345,19 @@ export component Sidebar inherits Rectangle {
 
                 channels-scroll := ScrollView {
                     min-width: 0px;
-                    height: Math.min(144px, channels-col.preferred-height);
+                    height: Math.min(root.compact-h ? 96px : 144px, channels-col.preferred-height);
 
                     channels-col := VerticalLayout {
                         width: channels-scroll.visible-width;
                         spacing: 2px;
                         alignment: start;
 
-                        for ch in root.channels: Rectangle {
-                            height: 36px;
+                        for ch[ch-idx] in root.channels: Rectangle {
+                            height: root.compact-h ? 30px : 36px;
                             min-width: 0px;
                             clip: true;
                             accessible-role: button;
-                            accessible-label: root.is-channel-muted(ch) ? (ch + ", silenciado") : ch;
+                            accessible-label: root.is-idx-muted(ch-idx) ? (ch + ", silenciado") : ch;
                             border-radius: Theme.radius-md;
                             background: (ch == root.active-channel && root.private-target-id == "")
                                 ? Theme.bg-selected
@@ -380,7 +373,7 @@ export component Sidebar inherits Rectangle {
                                 clicked => { root.channel-selected(ch); }
                                 pointer-event(event) => {
                                     if (event.kind == PointerEventKind.up && event.button == PointerEventButton.right) {
-                                        root.channel-context-requested(ch);
+                                        root.channel-context-requested(ch, root.is-idx-muted(ch-idx));
                                     }
                                 }
                             }
@@ -425,7 +418,7 @@ export component Sidebar inherits Rectangle {
                                     vertical-alignment: center;
                                 }
 
-                                if root.is-channel-muted(ch): VerticalLayout {
+                                if root.is-idx-muted(ch-idx): VerticalLayout {
                                     alignment: center;
                                     FluentIcon {
                                         width: 13px;
@@ -513,9 +506,9 @@ export component Sidebar inherits Rectangle {
             // Sección: Usuarios en Red (scroll independiente)
             VerticalLayout {
                 vertical-stretch: 1;
-                min-height: 88px;
+                min-height: root.compact-h ? 48px : 88px;
                 min-width: 0px;
-                spacing: Theme.space-2;
+                spacing: root.compact-h ? Theme.space-1 : Theme.space-2;
 
                 HorizontalLayout {
                     min-width: 0px;

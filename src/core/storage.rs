@@ -984,13 +984,18 @@ impl HistoryStore {
         let guard = mutex
             .lock()
             .map_err(|_| anyhow::anyhow!("Mutex de SQLite envenenado"))?;
-        let allow_multiple: i32 = guard
+        let (allow_multiple, options_json): (i32, String) = guard
             .query_row(
-                "SELECT allow_multiple FROM polls WHERE poll_id = ?1",
+                "SELECT allow_multiple, options_json FROM polls WHERE poll_id = ?1",
                 params![poll_id],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
-            .unwrap_or(0);
+            .unwrap_or((0, String::new()));
+
+        let option_count = decode_string_list_json(&options_json).len();
+        if option_count == 0 || (option_index as usize) >= option_count {
+            return Ok(());
+        }
 
         let already: i64 = guard.query_row(
             "SELECT COUNT(*) FROM poll_votes
@@ -1507,6 +1512,47 @@ mod tests {
         assert_eq!(poll.total_votes, 1);
         assert_eq!(poll.options[1].votes, 1);
         assert!(poll.options[1].voted_by_self);
+
+        // Test voting first and last options on a 3-option poll
+        store
+            .create_poll(
+                "poll_multi_opt",
+                "channel",
+                "#Main",
+                "peer1",
+                "William",
+                "¿Color favorito?",
+                &["Rojo".to_string(), "Verde".to_string(), "Azul".to_string()],
+                false,
+                1000,
+            )
+            .expect("poll multi");
+        // Vote first option (index 0)
+        store
+            .cast_poll_vote("poll_multi_opt", "peer1", 0)
+            .expect("vote first");
+        let p_first = store.load_poll("poll_multi_opt", "peer1").unwrap().unwrap();
+        assert_eq!(p_first.options[0].votes, 1);
+        assert!(p_first.options[0].voted_by_self);
+        assert_eq!(p_first.options[1].votes, 0);
+        assert_eq!(p_first.options[2].votes, 0);
+
+        // Vote last option (index 2)
+        store
+            .cast_poll_vote("poll_multi_opt", "peer1", 2)
+            .expect("vote last");
+        let p_last = store.load_poll("poll_multi_opt", "peer1").unwrap().unwrap();
+        assert_eq!(p_last.options[0].votes, 0);
+        assert_eq!(p_last.options[1].votes, 0);
+        assert_eq!(p_last.options[2].votes, 1);
+        assert!(p_last.options[2].voted_by_self);
+
+        // Out-of-range option index must be ignored cleanly
+        store
+            .cast_poll_vote("poll_multi_opt", "peer1", 99)
+            .expect("ignore out of range");
+        let p_same = store.load_poll("poll_multi_opt", "peer1").unwrap().unwrap();
+        assert_eq!(p_same.options[2].votes, 1);
 
         let sample = vec![
             "Opción \"A\" \\ B".to_string(),

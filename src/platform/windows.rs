@@ -228,6 +228,132 @@ pub fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
     era * 146_097 + doe as i64 - 719_468
 }
 
+/// Especificación validada de atajo de teclado (sin fallback silencioso).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ParsedHotkey {
+    pub ctrl: bool,
+    pub alt: bool,
+    pub shift: bool,
+    pub win: bool,
+    pub vk: u32,
+}
+
+/// Convierte un token de tecla (F1-F24, teclas nombradas, dígitos/letras ASCII) a código VK Win32.
+pub fn vk_from_token(token: &str) -> Option<u32> {
+    let t = token.trim().to_ascii_uppercase();
+    if t.is_empty() {
+        return None;
+    }
+    match t.as_str() {
+        "SPACE" | "ESPACIO" | "SPACEBAR" => Some(0x20),
+        "ENTER" | "RETURN" | "INTRO" => Some(0x0D),
+        "TAB" => Some(0x09),
+        "ESC" | "ESCAPE" => Some(0x1B),
+        "BACKSPACE" | "RETROCESO" => Some(0x08),
+        "DELETE" | "DEL" | "SUPR" | "SUPRIMIR" => Some(0x2E),
+        "INSERT" | "INS" => Some(0x2D),
+        "HOME" | "INICIO" => Some(0x24),
+        "END" | "FIN" => Some(0x23),
+        "PAGEUP" | "PGUP" | "REPAG" => Some(0x21),
+        "PAGEDOWN" | "PGDN" | "AVPAG" => Some(0x22),
+        "UP" | "ARRIBA" => Some(0x26),
+        "DOWN" | "ABAJO" => Some(0x28),
+        "LEFT" | "IZQUIERDA" => Some(0x25),
+        "RIGHT" | "DERECHA" => Some(0x27),
+        "PAUSE" | "PAUSA" => Some(0x13),
+        "CAPSLOCK" | "BLOQMAYUS" => Some(0x14),
+        "NUMLOCK" | "BLOQNUM" => Some(0x90),
+        "SCROLLLOCK" | "BLOQDESPL" => Some(0x91),
+        "PRINTSCREEN" | "PRTSC" | "IMPPNT" => Some(0x2C),
+        s if s.starts_with("NUMPAD") && s.len() == 7 => {
+            let d = s.as_bytes()[6];
+            if d.is_ascii_digit() {
+                Some(0x60 + u32::from(d - b'0'))
+            } else {
+                None
+            }
+        }
+        s if s.starts_with('F') && s.len() >= 2 && s.len() <= 3 => {
+            if let Ok(n) = s[1..].parse::<u32>()
+                && (1..=24).contains(&n)
+            {
+                Some(0x70 + n - 1)
+            } else {
+                None
+            }
+        }
+        single if single.len() == 1 => {
+            let b = single.as_bytes()[0];
+            if b.is_ascii_alphanumeric() {
+                Some(u32::from(b))
+            } else {
+                match b {
+                    b';' | b':' => Some(0xBA),
+                    b'=' | b'+' => Some(0xBB),
+                    b',' | b'<' => Some(0xBC),
+                    b'-' | b'_' => Some(0xBD),
+                    b'.' | b'>' => Some(0xBE),
+                    b'/' | b'?' => Some(0xBF),
+                    b'`' | b'~' => Some(0xC0),
+                    b'[' | b'{' => Some(0xDB),
+                    b'\\' | b'|' => Some(0xDC),
+                    b']' | b'}' => Some(0xDD),
+                    b'\'' | b'"' => Some(0xDE),
+                    _ => None,
+                }
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Parsea y valida una combinación como `Ctrl+Alt+L` o `F9`. Nunca hace fallback silencioso.
+pub fn parse_hotkey_spec(spec: &str) -> std::result::Result<ParsedHotkey, String> {
+    let trimmed = spec.trim();
+    if trimmed.is_empty() {
+        return Err("El atajo de teclado no puede estar vacío.".to_string());
+    }
+    let mut ctrl = false;
+    let mut alt = false;
+    let mut shift = false;
+    let mut win = false;
+    let mut main_vk: Option<u32> = None;
+
+    for raw_token in trimmed.split('+') {
+        let token = raw_token.trim().to_ascii_uppercase();
+        if token.is_empty() {
+            return Err(format!("Combinación de atajo inválida: '{trimmed}'"));
+        }
+        match token.as_str() {
+            "CTRL" | "CONTROL" => ctrl = true,
+            "ALT" => alt = true,
+            "SHIFT" | "MAYUS" => shift = true,
+            "WIN" | "SUPER" | "META" => win = true,
+            other => {
+                if main_vk.is_some() {
+                    return Err(format!(
+                        "Solo se permite una tecla principal en el atajo '{trimmed}'."
+                    ));
+                }
+                let code = vk_from_token(other)
+                    .ok_or_else(|| format!("Tecla no reconocida '{other}' en '{trimmed}'."))?;
+                main_vk = Some(code);
+            }
+        }
+    }
+
+    let vk = main_vk.ok_or_else(|| {
+        format!("El atajo '{trimmed}' necesita una tecla principal (p. ej. F9, L o Space).")
+    })?;
+    Ok(ParsedHotkey {
+        ctrl,
+        alt,
+        shift,
+        win,
+        vk,
+    })
+}
+
 #[cfg(windows)]
 mod win32_impl {
     use super::{BackdropReport, WinSystemEvent, WindowPlacementSnapshot};
@@ -254,13 +380,16 @@ mod win32_impl {
         HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, REG_DWORD, REG_SZ, REG_VALUE_TYPE,
         RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
     };
-    use windows::Win32::System::SystemInformation::{GetLocalTime, GetTickCount};
+    use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+    use windows::Win32::System::SystemInformation::{
+        GetLocalTime, GetTickCount, GlobalMemoryStatusEx, MEMORYSTATUSEX,
+    };
     use windows::Win32::System::Threading::CreateMutexW;
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         GetAsyncKeyState, GetLastInputInfo, HOT_KEY_MODIFIERS, INPUT, INPUT_0, INPUT_KEYBOARD,
         KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, LASTINPUTINFO, MOD_ALT, MOD_CONTROL,
-        MOD_NOREPEAT, MOD_SHIFT, RegisterHotKey, SendInput, UnregisterHotKey, VIRTUAL_KEY,
-        VK_CONTROL, VK_LWIN, VK_MENU, VK_OEM_PERIOD, VK_SHIFT, VK_SPACE,
+        MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, RegisterHotKey, SendInput, UnregisterHotKey,
+        VIRTUAL_KEY, VK_CONTROL, VK_LWIN, VK_MENU, VK_OEM_PERIOD, VK_RWIN, VK_SHIFT,
     };
     use windows::Win32::UI::Shell::{
         DragAcceptFiles, DragFinish, DragQueryFileW, HDROP,
@@ -270,13 +399,13 @@ mod win32_impl {
         CallWindowProcW, CreateWindowExW, DefWindowProcW, DispatchMessageW, FLASHW_TIMERNOFG,
         FLASHW_TRAY, FLASHWINFO, FindWindowW, FlashWindowEx, GWL_EXSTYLE, GWL_STYLE, GWLP_WNDPROC,
         GetForegroundWindow, GetMessageW, GetSystemMetrics, GetWindowLongPtrW, GetWindowRect,
-        IsIconic, IsZoomed, MINMAXINFO, MSG, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND,
-        RegisterClassExW, SM_CXSCREEN, SM_CYSCREEN, SPI_GETCLIENTAREAANIMATION, SW_HIDE,
-        SW_MAXIMIZE, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
-        SYSTEM_PARAMETERS_INFO_ACTION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetWindowLongPtrW,
-        SetWindowPos, ShowWindow, SystemParametersInfoW, TranslateMessage, WM_DROPFILES,
-        WM_GETMINMAXINFO, WM_HOTKEY, WM_POWERBROADCAST, WNDCLASSEXW, WNDPROC, WS_CAPTION,
-        WS_EX_LAYERED, WS_OVERLAPPEDWINDOW,
+        IsIconic, IsZoomed, MB_ICONERROR, MB_OK, MINMAXINFO, MSG, MessageBoxW,
+        PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, RegisterClassExW, SM_CXSCREEN, SM_CYSCREEN,
+        SM_REMOTESESSION, SPI_GETCLIENTAREAANIMATION, SW_HIDE, SW_MAXIMIZE, SW_SHOWNORMAL,
+        SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_ACTION,
+        SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+        SystemParametersInfoW, TranslateMessage, WM_DROPFILES, WM_GETMINMAXINFO, WM_HOTKEY,
+        WM_POWERBROADCAST, WNDCLASSEXW, WNDPROC, WS_CAPTION, WS_EX_LAYERED, WS_OVERLAPPEDWINDOW,
     };
     use windows::core::{BOOL, HSTRING, PCWSTR, PWSTR, s, w};
 
@@ -1295,24 +1424,64 @@ mod win32_impl {
         }
     }
 
-    fn parse_hotkey(spec: &str) -> (HOT_KEY_MODIFIERS, u32) {
+    fn parse_hotkey(spec: &str) -> Option<(HOT_KEY_MODIFIERS, u32)> {
+        let parsed = super::parse_hotkey_spec(spec).ok()?;
         let mut mods = MOD_NOREPEAT;
-        let mut vk: u32 = 0x56;
-        for token in spec.split('+') {
-            let t = token.trim().to_ascii_uppercase();
-            match t.as_str() {
-                "CTRL" | "CONTROL" => mods |= MOD_CONTROL,
-                "ALT" => mods |= MOD_ALT,
-                "SHIFT" => mods |= MOD_SHIFT,
-                single if single.len() == 1 => {
-                    if let Some(b) = single.as_bytes().first() {
-                        vk = u32::from(*b);
-                    }
-                }
-                _ => {}
-            }
+        if parsed.ctrl {
+            mods |= MOD_CONTROL;
         }
-        (mods, vk)
+        if parsed.alt {
+            mods |= MOD_ALT;
+        }
+        if parsed.shift {
+            mods |= MOD_SHIFT;
+        }
+        if parsed.win {
+            mods |= MOD_WIN;
+        }
+        Some((mods, parsed.vk))
+    }
+
+    pub fn is_windows_remote_session() -> bool {
+        // SAFETY: Consulta estándar de sesión remota (RDP).
+        unsafe { GetSystemMetrics(SM_REMOTESESSION) != 0 }
+    }
+
+    pub fn is_on_battery_saver() -> bool {
+        let mut status = SYSTEM_POWER_STATUS::default();
+        // SAFETY: Puntero válido a estructura en pila.
+        if unsafe { GetSystemPowerStatus(&mut status) }.is_ok() {
+            status.SystemStatusFlag == 1 || (status.ACLineStatus == 0 && status.BatteryLifePercent <= 30)
+        } else {
+            false
+        }
+    }
+
+    pub fn system_ram_mb() -> u64 {
+        let mut mem = MEMORYSTATUSEX {
+            dwLength: size_of::<MEMORYSTATUSEX>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: Puntero válido a MEMORYSTATUSEX con dwLength inicializado.
+        if unsafe { GlobalMemoryStatusEx(&mut mem) }.is_ok() {
+            mem.ullTotalPhys / (1024 * 1024)
+        } else {
+            0
+        }
+    }
+
+    pub fn show_fatal_error_dialog(message: &str, log_path: Option<&std::path::Path>) {
+        let body = if let Some(p) = log_path {
+            format!("{message}\n\nRegistro técnico guardado en:\n{}", p.display())
+        } else {
+            message.to_string()
+        };
+        let title = HSTRING::from("LanEco — Error al iniciar");
+        let text = HSTRING::from(body);
+        // SAFETY: MessageBoxW sin HWND propietario es seguro en arranque/error fatal.
+        unsafe {
+            let _ = MessageBoxW(None, &text, &title, MB_OK | MB_ICONERROR);
+        }
     }
 
     unsafe extern "system" fn hidden_wnd_proc(
@@ -1376,8 +1545,9 @@ mod win32_impl {
                         return;
                     };
 
-                    let (mods, vk) = parse_hotkey(&hotkey_spec);
-                    let _ = RegisterHotKey(Some(hwnd), 1, mods, vk);
+                    if let Some((mods, vk)) = parse_hotkey(&hotkey_spec) {
+                        let _ = RegisterHotKey(Some(hwnd), 1, mods, vk);
+                    }
 
                     let mut msg = MSG::default();
                     while GetMessageW(&mut msg, None, 0, 0).as_bool() {
@@ -1574,39 +1744,28 @@ mod win32_impl {
     }
 
     pub fn is_ptt_hotkey_pressed(spec: &str) -> bool {
-        let mut need_ctrl = false;
-        let mut need_alt = false;
-        let mut need_shift = false;
-        let mut main_vk: i32 = i32::from(VK_SPACE.0);
-        for token in spec.split('+') {
-            let t = token.trim().to_ascii_uppercase();
-            match t.as_str() {
-                "CTRL" | "CONTROL" => need_ctrl = true,
-                "ALT" => need_alt = true,
-                "SHIFT" => need_shift = true,
-                "SPACE" | "ESPACIO" => main_vk = i32::from(VK_SPACE.0),
-                single if single.len() == 1 => {
-                    if let Some(b) = single.as_bytes().first() {
-                        main_vk = i32::from(*b);
-                    }
-                }
-                _ => {}
-            }
-        }
+        let Ok(parsed) = super::parse_hotkey_spec(spec) else {
+            return false;
+        };
         let is_down = |vk: i32| -> bool {
             // SAFETY: GetAsyncKeyState consulta el estado asíncrono de tecla virtual Win32.
             (unsafe { GetAsyncKeyState(vk) } as u16 & 0x8000) != 0
         };
-        if need_ctrl && !is_down(i32::from(VK_CONTROL.0)) {
+        if parsed.ctrl && !is_down(i32::from(VK_CONTROL.0)) {
             return false;
         }
-        if need_alt && !is_down(i32::from(VK_MENU.0)) {
+        if parsed.alt && !is_down(i32::from(VK_MENU.0)) {
             return false;
         }
-        if need_shift && !is_down(i32::from(VK_SHIFT.0)) {
+        if parsed.shift && !is_down(i32::from(VK_SHIFT.0)) {
             return false;
         }
-        is_down(main_vk)
+        if parsed.win
+            && !(is_down(i32::from(VK_LWIN.0)) || is_down(i32::from(VK_RWIN.0)))
+        {
+            return false;
+        }
+        is_down(parsed.vk as i32)
     }
 
     #[repr(C, packed(1))]
@@ -1998,6 +2157,28 @@ mod win32_impl {
     pub fn is_windows_reduced_motion() -> bool {
         false
     }
+    pub fn is_windows_transparency_enabled() -> bool {
+        false
+    }
+    pub fn is_windows_high_contrast() -> bool {
+        false
+    }
+    pub fn is_windows_remote_session() -> bool {
+        false
+    }
+    pub fn is_on_battery_saver() -> bool {
+        false
+    }
+    pub fn system_ram_mb() -> u64 {
+        0
+    }
+    pub fn show_fatal_error_dialog(message: &str, log_path: Option<&std::path::Path>) {
+        if let Some(p) = log_path {
+            eprintln!("Error fatal: {message}\nLog: {}", p.display());
+        } else {
+            eprintln!("Error fatal: {message}");
+        }
+    }
     pub fn set_windows_startup(_e: bool, _p: &str, _m: bool) -> Result<()> {
         Ok(())
     }
@@ -2087,13 +2268,15 @@ pub use win32_impl::{
     LiveMicCapture, acquire_profile_mutex, apply_window_geometry_by_title, attach_or_alloc_console,
     cancel_voice_recording, dpapi_protect, dpapi_unprotect, enable_drag_drop_by_title,
     enumerate_monitor_work_areas, flash_taskbar_by_title, get_window_placement_by_title,
-    idle_seconds, is_firewall_rule_present, is_fullscreen_app_active, is_ptt_hotkey_pressed,
-    is_windows_24h_time, is_windows_dark_mode, is_windows_reduced_motion, local_hour_24,
-    local_utc_offset_secs, open_external_url, open_local_file, open_native_emoji_picker,
-    register_windows_toast_identity, request_firewall_rule_uac, restrict_profile_dir_acl,
-    reveal_in_explorer, set_window_appearance_by_title, set_windows_startup, shake_window_by_title,
-    show_toast_notification, start_system_event_listener, start_voice_recording,
-    stop_and_save_voice_recording, windows_accent_color_rgb,
+    idle_seconds, is_firewall_rule_present, is_fullscreen_app_active, is_on_battery_saver,
+    is_ptt_hotkey_pressed, is_windows_24h_time, is_windows_dark_mode, is_windows_high_contrast,
+    is_windows_reduced_motion, is_windows_remote_session, is_windows_transparency_enabled,
+    local_hour_24, local_utc_offset_secs, open_external_url, open_local_file,
+    open_native_emoji_picker, register_windows_toast_identity, request_firewall_rule_uac,
+    restrict_profile_dir_acl, reveal_in_explorer, set_window_appearance_by_title,
+    set_windows_startup, shake_window_by_title, show_fatal_error_dialog, show_toast_notification,
+    start_system_event_listener, start_voice_recording, stop_and_save_voice_recording,
+    system_ram_mb, windows_accent_color_rgb,
 };
 
 #[cfg(test)]
@@ -2129,5 +2312,29 @@ mod tests {
     fn computes_days_from_civil_correctly() {
         assert_eq!(days_from_civil(1970, 1, 1), 0);
         assert_eq!(days_from_civil(2022, 1, 8), 19_000);
+    }
+
+    #[test]
+    fn parses_f9_function_keys_named_keys_and_rejects_invalid_specs() {
+        let f9 = parse_hotkey_spec("F9").expect("F9 válido");
+        assert_eq!(f9.vk, 0x78);
+        assert!(!f9.ctrl && !f9.alt && !f9.shift && !f9.win);
+
+        let f1 = parse_hotkey_spec("F1").expect("F1 válido");
+        assert_eq!(f1.vk, 0x70);
+        let f24 = parse_hotkey_spec("Ctrl+Alt+F24").expect("Ctrl+Alt+F24 válido");
+        assert_eq!(f24.vk, 0x87);
+        assert!(f24.ctrl && f24.alt);
+
+        let sp = parse_hotkey_spec("Espacio").expect("Espacio válido");
+        assert_eq!(sp.vk, 0x20);
+        let combo = parse_hotkey_spec("Ctrl+Shift+L").expect("Ctrl+Shift+L válido");
+        assert_eq!(combo.vk, u32::from(b'L'));
+        assert!(combo.ctrl && combo.shift);
+
+        assert!(parse_hotkey_spec("").is_err());
+        assert!(parse_hotkey_spec("Ctrl+Alt").is_err());
+        assert!(parse_hotkey_spec("TeclaInventada").is_err());
+        assert!(parse_hotkey_spec("F25").is_err());
     }
 }

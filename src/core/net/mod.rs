@@ -16,7 +16,7 @@ use crate::core::crypto::{
     decrypt_channel_message_with_key, derive_channel_key_for_channel,
     encrypt_channel_message_with_key, evaluate_peer_trust, verify_tls_binding,
 };
-use crate::core::files::{TransferControl, should_auto_accept};
+use crate::core::files::{TransferControl, should_auto_accept, validate_file_offer_header};
 use crate::core::protocol::{
     CAP_ALL, ChannelBody, ChatScope, MAX_FRAME_BYTES, PROTOCOL_VERSION, PeerId, PresenceStatus,
     VoiceSignalKind, WireEnvelope, WirePayload, decode_envelope_body, encode_envelope,
@@ -97,6 +97,7 @@ pub enum NetEvent {
         by_nick: String,
     },
     NudgeReceived {
+        from_peer: PeerId,
         from_nick: String,
         scope: ChatScope,
     },
@@ -978,8 +979,57 @@ impl P2pEngine {
                                 transfers,
                                 static_peers,
                             } => {
+                                let blocked_set: HashSet<String> = privacy
+                                    .blocked_peer_ids
+                                    .iter()
+                                    .map(|s| s.to_ascii_lowercase())
+                                    .collect();
+                                let trusted_set: HashSet<String> = privacy
+                                    .trusted_peers
+                                    .iter()
+                                    .map(|t| t.peer_id.to_ascii_lowercase())
+                                    .collect();
+                                let mut to_disconnect: Vec<(PeerId, Connection, Vec<String>)> =
+                                    Vec::new();
+                                {
+                                    let mut peers = state.peers.write().await;
+                                    let blocked_ids: Vec<PeerId> = peers
+                                        .keys()
+                                        .filter(|pid| {
+                                            blocked_set.contains(&pid.to_string().to_ascii_lowercase())
+                                        })
+                                        .copied()
+                                        .collect();
+                                    for pid in blocked_ids {
+                                        if let Some(sess) = peers.remove(&pid) {
+                                            to_disconnect.push((
+                                                pid,
+                                                sess.connection,
+                                                Vec::new(),
+                                            ));
+                                        }
+                                    }
+                                    for (pid, sess) in peers.iter_mut() {
+                                        if sess.info.trust == TofuDecision::VerifiedPinned
+                                            && !trusted_set
+                                                .contains(&pid.to_string().to_ascii_lowercase())
+                                        {
+                                            sess.info.trust = TofuDecision::New;
+                                        }
+                                    }
+                                }
                                 *state.privacy_cfg.write().await = privacy;
                                 *state.transfers_cfg.write().await = transfers;
+                                for (pid, conn, channels) in to_disconnect {
+                                    conn.close(0u32.into(), b"blocked");
+                                    state
+                                        .emit(NetEvent::PeerDisconnected {
+                                            peer_id: pid,
+                                            reason: "Contacto bloqueado".to_string(),
+                                            channels,
+                                        })
+                                        .await;
+                                }
                                 static_targets = static_peers;
                                 for addr in &static_targets {
                                     let st = state.clone();
@@ -1848,12 +1898,30 @@ async fn run_peer_session(
                                 }
                             }
                             WirePayload::PresenceUpdate { nickname, status, status_message } => {
+                                let safe_nick: String = nickname.trim().chars().take(48).collect();
+                                let safe_status: String =
+                                    status_message.trim().chars().take(160).collect();
+                                if safe_nick.is_empty() {
+                                    warn!(
+                                        peer = %peer_id.short_hex(),
+                                        "PresenceUpdate con nickname vacío descartado"
+                                    );
+                                    continue;
+                                }
+                                if nickname.chars().count() > 48
+                                    || status_message.chars().count() > 160
+                                {
+                                    warn!(
+                                        peer = %peer_id.short_hex(),
+                                        "PresenceUpdate truncado por exceso de longitud"
+                                    );
+                                }
                                 let updated = {
                                     let mut peers = state.peers.write().await;
                                     if let Some(session) = peers.get_mut(&peer_id) {
-                                        session.info.nickname = nickname;
+                                        session.info.nickname = safe_nick;
                                         session.info.status = status;
-                                        session.info.status_message = status_message;
+                                        session.info.status_message = safe_status;
                                         Some(session.info.clone())
                                     } else {
                                         None
@@ -2006,7 +2074,11 @@ async fn run_peer_session(
                                     };
                                     if allow {
                                         state
-                                            .emit(NetEvent::NudgeReceived { from_nick, scope })
+                                            .emit(NetEvent::NudgeReceived {
+                                                from_peer: peer_id,
+                                                from_nick,
+                                                scope,
+                                            })
                                             .await;
                                     }
                                 }
@@ -2036,6 +2108,14 @@ async fn run_peer_session(
                                 }
                             }
                             WirePayload::FileOffer(offer) => {
+                                if let Err(err) = validate_file_offer_header(&offer) {
+                                    warn!(
+                                        peer = %peer_id.short_hex(),
+                                        error = %err,
+                                        "FileOffer inválido rechazado"
+                                    );
+                                    continue;
+                                }
                                 let transfer_id = offer.transfer_id;
                                 let is_folder = offer_is_folder(&offer.entries);
                                 let summary = if is_folder {
@@ -2060,9 +2140,14 @@ async fn run_peer_session(
                                     && (is_image_file_ext(&summary)
                                         || is_audio_file_ext(&summary));
 
-                                let auto_accepted = is_chat_media || {
+                                let auto_accepted = {
                                     let cfg = state.transfers_cfg.read().await;
-                                    should_auto_accept(&cfg, peer_trust, total_bytes)
+                                    should_auto_accept(
+                                        &cfg,
+                                        peer_trust,
+                                        total_bytes,
+                                        is_chat_media,
+                                    )
                                 };
 
                                 let ctrl = TransferControl::new();
@@ -2242,14 +2327,20 @@ async fn run_peer_session(
                                     ChatScope::Private => true,
                                 };
                                 if allowed && !options.is_empty() {
+                                    let safe_q: String = question.chars().take(240).collect();
+                                    let safe_opts: Vec<String> = options
+                                        .into_iter()
+                                        .take(4)
+                                        .map(|o| o.chars().take(120).collect())
+                                        .collect();
                                     state
                                         .emit(NetEvent::PollCreated {
                                             from_peer: peer_id,
                                             from_nick,
                                             scope,
                                             poll_id,
-                                            question,
-                                            options,
+                                            question: safe_q,
+                                            options: safe_opts,
                                             allow_multiple,
                                             timestamp_unix_ms: env.timestamp_unix_ms,
                                         })

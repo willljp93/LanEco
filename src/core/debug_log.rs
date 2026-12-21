@@ -170,8 +170,13 @@ pub fn init_debug_logging(logs_dir: &Path, with_console: bool) -> (WorkerGuard, 
     let file_appender = tracing_appender::rolling::daily(logs_dir, "laneco.log");
     let (non_blocking_file, guard) = tracing_appender::non_blocking(file_appender);
 
+    let default_level = if cfg!(debug_assertions) || with_console {
+        "laneco=debug,warn"
+    } else {
+        "laneco=info,warn"
+    };
     let env_filter =
-        EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("laneco=debug,warn"));
+        EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(default_level));
 
     let rolling_layer = tracing_subscriber::fmt::layer()
         .with_writer(non_blocking_file)
@@ -238,10 +243,11 @@ NICs: {nics}\n\
     append_raw_block(&banner);
 }
 
-pub fn record_fatal_error(err: &anyhow::Error) {
+pub fn record_fatal_error(err: &anyhow::Error) -> Option<PathBuf> {
     let ts = format_utc_timestamp(now_unix_ms());
     let block = format!("\n=== ERROR FATAL [{ts}] ===\n{err:#}\n");
     append_raw_block(&block);
+    DEBUG_LOG_PATH.get().cloned()
 }
 
 pub fn export_debug_log(src_path: &Path, dest_path: &Path) -> Result<u64> {

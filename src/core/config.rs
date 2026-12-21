@@ -1,7 +1,9 @@
 use crate::core::protocol::PresenceStatus;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -51,6 +53,9 @@ pub struct GeneralConfig {
     pub dnd_end_hour: u8,
     pub dnd_auto_fullscreen: bool,
     pub dnd_allow_trusted_urgent: bool,
+    pub enter_to_send: bool,
+    pub drafts: BTreeMap<String, String>,
+    pub saved_channels: Vec<String>,
 }
 
 impl Default for GeneralConfig {
@@ -72,7 +77,31 @@ impl Default for GeneralConfig {
             dnd_end_hour: 8,
             dnd_auto_fullscreen: false,
             dnd_allow_trusted_urgent: true,
+            enter_to_send: true,
+            drafts: BTreeMap::new(),
+            saved_channels: vec!["#Main".to_string()],
         }
+    }
+}
+
+/// Normaliza un nombre de canal (`#canal`) para deduplicar de forma insensible a mayúsculas.
+pub fn normalize_channel_name(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().trim_start_matches('#').trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let clean: String = trimmed
+        .chars()
+        .filter(|c| !c.is_control() && !c.is_whitespace())
+        .take(40)
+        .collect();
+    if clean.is_empty() {
+        return None;
+    }
+    if clean.eq_ignore_ascii_case("main") {
+        Some("#Main".to_string())
+    } else {
+        Some(format!("#{}", clean.to_lowercase()))
     }
 }
 
@@ -249,11 +278,21 @@ pub enum FileConflictPolicy {
     Skip,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum MediaAutoDownload {
+    Never,
+    #[default]
+    TrustedOnly,
+    Always,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TransfersConfig {
     pub download_dir: Option<PathBuf>,
     pub accept_policy: TransferAcceptPolicy,
+    pub media_auto_download: MediaAutoDownload,
     pub auto_accept_max_mb: u64,
     pub bandwidth_limit_kbps: Option<u32>,
     pub conflict_policy: FileConflictPolicy,
@@ -267,6 +306,7 @@ impl Default for TransfersConfig {
         Self {
             download_dir: None,
             accept_policy: TransferAcceptPolicy::AskAlways,
+            media_auto_download: MediaAutoDownload::TrustedOnly,
             auto_accept_max_mb: 25,
             bandwidth_limit_kbps: None,
             conflict_policy: FileConflictPolicy::Rename,
@@ -443,6 +483,19 @@ pub struct AppearanceConfig {
     pub chat_bg_preset: u8,
     pub chat_bg_custom: String,
     pub recent_emojis: Vec<String>,
+    pub reduce_transparency: bool,
+    pub reduce_animations: bool,
+    pub performance_profile: PerformanceProfile,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum PerformanceProfile {
+    #[default]
+    Auto,
+    Full,
+    Balanced,
+    Lite,
 }
 
 impl Default for AppearanceConfig {
@@ -451,7 +504,7 @@ impl Default for AppearanceConfig {
             theme: ThemeMode::System,
             chat_font_size: 14,
             show_timestamps: true,
-            short_timestamps: false,
+            short_timestamps: true,
             time_format: TimeFormat::System,
             message_layout: MessageLayout::Bubbles,
             accent_source: AccentSource::System,
@@ -466,6 +519,9 @@ impl Default for AppearanceConfig {
             chat_bg_preset: 0,
             chat_bg_custom: "#1E293B".to_string(),
             recent_emojis: Vec::new(),
+            reduce_transparency: false,
+            reduce_animations: false,
+            performance_profile: PerformanceProfile::Auto,
         }
     }
 }
@@ -491,6 +547,9 @@ struct AppearanceConfigRaw {
     chat_bg_preset: Option<u8>,
     chat_bg_custom: Option<String>,
     recent_emojis: Option<Vec<String>>,
+    reduce_transparency: Option<bool>,
+    reduce_animations: Option<bool>,
+    performance_profile: Option<PerformanceProfile>,
     // Campos heredados para migración transparente sin perder configuración previa
     glass_effect: Option<bool>,
     acrylic_opacity: Option<u8>,
@@ -587,6 +646,9 @@ impl From<AppearanceConfigRaw> for AppearanceConfig {
             chat_bg_preset: raw.chat_bg_preset.unwrap_or(def.chat_bg_preset).min(10),
             chat_bg_custom: raw.chat_bg_custom.unwrap_or(def.chat_bg_custom),
             recent_emojis,
+            reduce_transparency: raw.reduce_transparency.unwrap_or(def.reduce_transparency),
+            reduce_animations: raw.reduce_animations.unwrap_or(def.reduce_animations),
+            performance_profile: raw.performance_profile.unwrap_or(def.performance_profile),
         }
     }
 }
@@ -640,37 +702,112 @@ pub enum MessageLayout {
 }
 
 impl AppConfig {
-    /// Carga `config.toml` o crea uno nuevo con valores por defecto si no existe.
-    pub fn load_or_create(path: &Path, default_downloads_dir: &Path) -> Result<Self> {
+    /// Carga `config.toml` respaldando a `.bak` si está corrupto y volviendo a valores por defecto.
+    pub fn load_or_create_with_warning(
+        path: &Path,
+        default_downloads_dir: &Path,
+    ) -> Result<(Self, Option<String>)> {
         if path.exists() {
-            let content = fs::read_to_string(path)
-                .with_context(|| format!("No se pudo leer configuración en {:?}", path))?;
-            let mut cfg: AppConfig = toml::from_str(&content)
-                .with_context(|| format!("Error parseando TOML en {:?}", path))?;
-            if cfg.transfers.download_dir.is_none() {
-                cfg.transfers.download_dir = Some(default_downloads_dir.to_path_buf());
+            let content = match fs::read_to_string(path) {
+                Ok(c) => c,
+                Err(err) => {
+                    let bak_path = path.with_extension("toml.bak");
+                    let _ = fs::copy(path, &bak_path);
+                    let mut cfg = AppConfig::default();
+                    cfg.transfers.download_dir = Some(default_downloads_dir.to_path_buf());
+                    let _ = cfg.save(path);
+                    let msg = format!(
+                        "No se pudo leer la configuración ({err}). Se respaldó en {} \
+                         y se restauraron los valores por defecto.",
+                        bak_path.display()
+                    );
+                    return Ok((cfg, Some(msg)));
+                }
+            };
+            match toml::from_str::<AppConfig>(&content) {
+                Ok(mut cfg) => {
+                    if cfg.transfers.download_dir.is_none() {
+                        cfg.transfers.download_dir = Some(default_downloads_dir.to_path_buf());
+                    }
+                    Ok((cfg, None))
+                }
+                Err(err) => {
+                    let bak_path = path.with_extension("toml.bak");
+                    let _ = fs::copy(path, &bak_path);
+                    let mut cfg = AppConfig::default();
+                    cfg.transfers.download_dir = Some(default_downloads_dir.to_path_buf());
+                    let _ = cfg.save(path);
+                    let msg = format!(
+                        "La configuración estaba dañada ({err}). Se guardó una copia en {} \
+                         y se usaron los valores por defecto.",
+                        bak_path.display()
+                    );
+                    Ok((cfg, Some(msg)))
+                }
             }
-            Ok(cfg)
         } else {
             let mut cfg = AppConfig::default();
             cfg.transfers.download_dir = Some(default_downloads_dir.to_path_buf());
             cfg.save(path)?;
-            Ok(cfg)
+            Ok((cfg, None))
         }
     }
 
-    /// Guardado atómico en disco (escribe archivo temporal y reemplaza).
+    /// Carga `config.toml` o crea uno nuevo con valores por defecto si no existe.
+    #[allow(dead_code)]
+    pub fn load_or_create(path: &Path, default_downloads_dir: &Path) -> Result<Self> {
+        Ok(Self::load_or_create_with_warning(path, default_downloads_dir)?.0)
+    }
+
+    /// Guardado atómico en disco con copia `.bak` sin borrar el archivo destino antes de renombrar.
     pub fn save(&self, path: &Path) -> Result<()> {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)
+                .with_context(|| format!("Error creando directorio de config {:?}", parent))?;
+        }
         let serialized = toml::to_string_pretty(self)
             .context("No se pudo serializar AppConfig a formato TOML")?;
         let tmp_path = path.with_extension("toml.tmp");
-        fs::write(&tmp_path, serialized)
-            .with_context(|| format!("Error escribiendo archivo temporal {:?}", tmp_path))?;
-        if path.exists() {
-            let _ = fs::remove_file(path);
+        let bak_path = path.with_extension("toml.bak");
+        {
+            let mut file = fs::File::create(&tmp_path)
+                .with_context(|| format!("Error creando archivo temporal {:?}", tmp_path))?;
+            file.write_all(serialized.as_bytes())
+                .with_context(|| format!("Error escribiendo archivo temporal {:?}", tmp_path))?;
+            file.sync_all()
+                .with_context(|| format!("Error sincronizando archivo temporal {:?}", tmp_path))?;
         }
-        fs::rename(&tmp_path, path)
-            .with_context(|| format!("Error renombrando {:?} a {:?}", tmp_path, path))?;
+        if path.exists() {
+            let _ = fs::copy(path, &bak_path);
+        }
+        #[cfg(windows)]
+        {
+            // En Windows, rename no siempre reemplaza un destino existente; movemos el destino
+            // a un respaldo temporal (sin borrarlo) y si rename falla restauramos inmediatamente.
+            let old_swap = path.with_extension("toml.old");
+            if path.exists() {
+                if old_swap.exists() {
+                    let _ = fs::remove_file(&old_swap);
+                }
+                fs::rename(path, &old_swap)
+                    .with_context(|| format!("Error preparando reemplazo de {:?}", path))?;
+                if let Err(err) = fs::rename(&tmp_path, path) {
+                    let _ = fs::rename(&old_swap, path);
+                    let _ = fs::remove_file(&tmp_path);
+                    return Err(err)
+                        .with_context(|| format!("Error reemplazando config en {:?}", path));
+                }
+                let _ = fs::remove_file(&old_swap);
+            } else {
+                fs::rename(&tmp_path, path)
+                    .with_context(|| format!("Error renombrando {:?} a {:?}", tmp_path, path))?;
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            fs::rename(&tmp_path, path)
+                .with_context(|| format!("Error renombrando {:?} a {:?}", tmp_path, path))?;
+        }
         Ok(())
     }
 }
@@ -896,5 +1033,40 @@ blur_intensity = 0
         .expect("Debe respetar accent_source explicito");
         assert_eq!(explicit_sys.accent_source, AccentSource::System);
         assert_eq!(explicit_sys.recent_emojis, vec!["👍".to_string()]);
+    }
+
+    #[test]
+    fn corrupt_config_backs_up_to_bak_and_atomic_save_preserves_bak() {
+        let dir = std::env::temp_dir().join(format!("laneco_cfg_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("crear tmp dir");
+        let cfg_path = dir.join("config.toml");
+        let dl_dir = dir.join("downloads");
+        fs::write(&cfg_path, "esto = [no es toml valido").expect("escribir corrupto");
+
+        let (cfg, warning) =
+            AppConfig::load_or_create_with_warning(&cfg_path, &dl_dir).expect("recuperar");
+        assert!(warning.is_some());
+        assert!(cfg_path.with_extension("toml.bak").exists());
+        assert_eq!(cfg.transfers.download_dir, Some(dl_dir));
+
+        let mut updated = cfg.clone();
+        updated.general.nickname = "Segundo".to_string();
+        updated.save(&cfg_path).expect("guardado atómico");
+        let bak_text = fs::read_to_string(cfg_path.with_extension("toml.bak")).expect("leer bak");
+        assert!(!bak_text.is_empty());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn normalizes_channel_names_consistently() {
+        assert_eq!(normalize_channel_name("main"), Some("#Main".to_string()));
+        assert_eq!(normalize_channel_name("  #MAIN "), Some("#Main".to_string()));
+        assert_eq!(
+            normalize_channel_name("Soporte Técnico"),
+            Some("#soportetécnico".to_string())
+        );
+        assert_eq!(normalize_channel_name("###   "), None);
     }
 }
