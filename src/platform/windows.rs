@@ -1515,12 +1515,8 @@ mod win32_impl {
                 unsafe {
                     if wparam.0 != 0 {
                         let mods = MOD_CONTROL | MOD_ALT | MOD_NOREPEAT;
-                        let _ = RegisterHotKey(
-                            Some(hwnd),
-                            HOTKEY_ID_REMOTE_STOP,
-                            mods,
-                            VK_END_CODE,
-                        );
+                        let _ =
+                            RegisterHotKey(Some(hwnd), HOTKEY_ID_REMOTE_STOP, mods, VK_END_CODE);
                     } else {
                         let _ = UnregisterHotKey(Some(hwnd), HOTKEY_ID_REMOTE_STOP);
                     }

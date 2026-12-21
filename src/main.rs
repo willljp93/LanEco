@@ -342,9 +342,10 @@ fn spawn_remote_capture_thread(cfg: RemoteCaptureLaunch) {
                         if enc.used_raw_fallback && !raw_notified {
                             raw_notified = true;
                             let hc = p2p.clone();
-                            let msg = "Codificador Media Foundation no disponible; usando respaldo \
+                            let msg =
+                                "Codificador Media Foundation no disponible; usando respaldo \
                                        compatible."
-                                .to_string();
+                                    .to_string();
                             rt_handle.spawn(async move {
                                 let _ = hc
                                     .send_command(NetCommand::SendRemoteControl {
@@ -362,9 +363,10 @@ fn spawn_remote_capture_thread(cfg: RemoteCaptureLaunch) {
                             if black_streak >= 3 && !black_notified {
                                 black_notified = true;
                                 let hc = p2p.clone();
-                                let msg = "Pantalla en negro o bloqueada (UAC, pantalla de bloqueo \
+                                let msg =
+                                    "Pantalla en negro o bloqueada (UAC, pantalla de bloqueo \
                                            o contenido protegido)."
-                                    .to_string();
+                                        .to_string();
                                 rt_handle.spawn(async move {
                                     let _ = hc
                                         .send_command(NetCommand::SendRemoteControl {
@@ -397,13 +399,11 @@ fn spawn_remote_capture_thread(cfg: RemoteCaptureLaunch) {
                             payload_len: enc.payload.len() as u32,
                         };
                         seq = seq.wrapping_add(1);
-                        let _ = rt_handle.block_on(p2p.send_command(
-                            NetCommand::SendRemoteFrame {
-                                target_peer,
-                                header,
-                                payload: enc.payload,
-                            },
-                        ));
+                        let _ = rt_handle.block_on(p2p.send_command(NetCommand::SendRemoteFrame {
+                            target_peer,
+                            header,
+                            payload: enc.payload,
+                        }));
                     }
                     Ok(None) => {}
                     Err(err) => {
@@ -10685,25 +10685,23 @@ fn run() -> Result<()> {
                     }
                 }
                 if let Some(dec_arc) = dec_arc_opt {
-                    let decoded = dec_arc
-                        .lock()
-                        .ok()
-                        .and_then(|mut opt| {
-                            opt.as_mut().and_then(|d| {
-                                d.decode(
-                                    header.flags,
-                                    header.width as u32,
-                                    header.height as u32,
-                                    payload,
-                                )
-                                .transpose()
-                            })
-                        });
+                    let decoded = dec_arc.lock().ok().and_then(|mut opt| {
+                        opt.as_mut().and_then(|d| {
+                            d.decode(
+                                header.flags,
+                                header.width as u32,
+                                header.height as u32,
+                                payload,
+                            )
+                            .transpose()
+                        })
+                    });
                     match decoded {
                         Some(Ok((w, h, rgba))) => {
                             let sw_fb = (header.flags & REMOTE_FLAG_SW_FALLBACK) != 0;
                             if let Ok(mut rs) = remote_events.lock() {
-                                rs.decoded_slot.push(header.seq, (rgba, w, h, header.seq, sw_fb));
+                                rs.decoded_slot
+                                    .push(header.seq, (rgba, w, h, header.seq, sw_fb));
                             }
                         }
                         Some(Err(_)) => {
@@ -12206,10 +12204,8 @@ fn run() -> Result<()> {
                             }
                             RemoteControlPayload::Notice { message, .. } => {
                                 ui.set_remote_viewer_status(message.clone().into());
-                                let vw = remote_ui
-                                    .lock()
-                                    .ok()
-                                    .and_then(|rs| rs.viewer_weak.clone());
+                                let vw =
+                                    remote_ui.lock().ok().and_then(|rs| rs.viewer_weak.clone());
                                 if let Some(w) = vw.and_then(|x| x.upgrade()) {
                                     w.set_status_text(message.into());
                                 }

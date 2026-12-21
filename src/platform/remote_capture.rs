@@ -160,8 +160,8 @@ pub fn bgra_to_nv12(bgra: &[u8], width: u32, height: u32) -> Vec<u8> {
             let p01 = p00 + 4;
             let p10 = r1 + col * 4;
             let p11 = p10 + 4;
-            let b = (bgra[p00] as i32 + bgra[p01] as i32 + bgra[p10] as i32 + bgra[p11] as i32)
-                >> 2;
+            let b =
+                (bgra[p00] as i32 + bgra[p01] as i32 + bgra[p10] as i32 + bgra[p11] as i32) >> 2;
             let g = (bgra[p00 + 1] as i32
                 + bgra[p01 + 1] as i32
                 + bgra[p10 + 1] as i32
@@ -274,9 +274,9 @@ mod impl_os {
         D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_11_0,
     };
     use windows::Win32::Graphics::Direct3D11::{
-        D3D11CreateDevice, D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-        D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_READ, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC,
-        D3D11_USAGE_STAGING, ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D,
+        D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_MAP_READ,
+        D3D11_MAPPED_SUBRESOURCE, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING,
+        D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D,
     };
     use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
     use windows::Win32::Graphics::Dxgi::{
@@ -285,27 +285,27 @@ mod impl_os {
         IDXGIOutputDuplication,
     };
     use windows::Win32::Graphics::Gdi::{
-        BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC,
+        BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC,
         DIB_RGB_COLORS, DeleteDC, DeleteObject, EnumDisplayMonitors, GetDC, GetDIBits,
         GetMonitorInfoW, HALFTONE, HDC, HMONITOR, MONITORINFO, ReleaseDC, SRCCOPY, SelectObject,
         SetStretchBltMode, StretchBlt,
     };
     use windows::Win32::Media::MediaFoundation::{
-        ICodecAPI, IMF2DBuffer, IMFActivate, IMFMediaBuffer, IMFMediaEvent,
-        IMFMediaEventGenerator, IMFMediaType, IMFSample, IMFTransform,
-        MEDIA_EVENT_GENERATOR_GET_EVENT_FLAGS, METransformHaveOutput, METransformNeedInput,
-        MFCreateMediaType, MFCreateMemoryBuffer, MFCreateSample, MFMediaType_Video,
-        MFSTARTUP_NOSOCKET, MFSampleExtension_CleanPoint, MFShutdown, MFStartup, MFTEnumEx,
-        MFT_CATEGORY_VIDEO_DECODER, MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG_ASYNCMFT,
-        MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_LOCALMFT, MFT_ENUM_FLAG_SORTANDFILTER,
-        MFT_ENUM_FLAG_SYNCMFT, MFT_MESSAGE_COMMAND_FLUSH, MFT_MESSAGE_COMMAND_START_OF_STREAM,
-        MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, MFT_OUTPUT_DATA_BUFFER,
-        MFT_OUTPUT_STREAM_PROVIDES_SAMPLES, MFT_REGISTER_TYPE_INFO, MFVideoFormat_AV1,
-        MFVideoFormat_H264, MFVideoFormat_HEVC, MFVideoFormat_NV12, MFVideoInterlace_Progressive,
-        MF_E_NO_EVENTS_AVAILABLE, MF_E_TRANSFORM_NEED_MORE_INPUT, MF_E_TRANSFORM_STREAM_CHANGE,
-        MF_MT_AVG_BITRATE, MF_MT_DEFAULT_STRIDE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE,
-        MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE,
-        MF_TRANSFORM_ASYNC, MF_TRANSFORM_ASYNC_UNLOCK, MF_VERSION,
+        ICodecAPI, IMF2DBuffer, IMFActivate, IMFMediaBuffer, IMFMediaEvent, IMFMediaEventGenerator,
+        IMFMediaType, IMFSample, IMFTransform, MEDIA_EVENT_GENERATOR_GET_EVENT_FLAGS,
+        METransformHaveOutput, METransformNeedInput, MF_E_NO_EVENTS_AVAILABLE,
+        MF_E_TRANSFORM_NEED_MORE_INPUT, MF_E_TRANSFORM_STREAM_CHANGE, MF_MT_AVG_BITRATE,
+        MF_MT_DEFAULT_STRIDE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE,
+        MF_MT_MAJOR_TYPE, MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE, MF_TRANSFORM_ASYNC,
+        MF_TRANSFORM_ASYNC_UNLOCK, MF_VERSION, MFCreateMediaType, MFCreateMemoryBuffer,
+        MFCreateSample, MFMediaType_Video, MFSTARTUP_NOSOCKET, MFSampleExtension_CleanPoint,
+        MFShutdown, MFStartup, MFT_CATEGORY_VIDEO_DECODER, MFT_CATEGORY_VIDEO_ENCODER,
+        MFT_ENUM_FLAG_ASYNCMFT, MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_LOCALMFT,
+        MFT_ENUM_FLAG_SORTANDFILTER, MFT_ENUM_FLAG_SYNCMFT, MFT_MESSAGE_COMMAND_FLUSH,
+        MFT_MESSAGE_COMMAND_START_OF_STREAM, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
+        MFT_OUTPUT_DATA_BUFFER, MFT_OUTPUT_STREAM_PROVIDES_SAMPLES, MFT_REGISTER_TYPE_INFO,
+        MFTEnumEx, MFVideoFormat_AV1, MFVideoFormat_H264, MFVideoFormat_HEVC, MFVideoFormat_NV12,
+        MFVideoInterlace_Progressive,
     };
     use windows::Win32::System::Com::{
         COINIT_MULTITHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize,
@@ -319,14 +319,10 @@ mod impl_os {
     // GUIDs estándar de <codecapi.h> para configuración de latencia baja y keyframe por demanda.
     const CODECAPI_RATE_CONTROL_MODE: GUID =
         GUID::from_u128(0x1c0608e9_370c_4710_8a58_cb6181c42423);
-    const CODECAPI_MEAN_BITRATE: GUID =
-        GUID::from_u128(0xf7222374_2144_4815_b550_a37f8e12ee52);
-    const CODECAPI_LOW_LATENCY: GUID =
-        GUID::from_u128(0x9d3ecd55_89e8_490a_970a_0c9548d5a56e);
-    const CODECAPI_FORCE_KEY_FRAME: GUID =
-        GUID::from_u128(0x398c1b98_8353_475a_9ef2_8f265d260345);
-    const CODECAPI_GOP_SIZE: GUID =
-        GUID::from_u128(0x95f31b26_95a4_41aa_9303_246a7fc6eef1);
+    const CODECAPI_MEAN_BITRATE: GUID = GUID::from_u128(0xf7222374_2144_4815_b550_a37f8e12ee52);
+    const CODECAPI_LOW_LATENCY: GUID = GUID::from_u128(0x9d3ecd55_89e8_490a_970a_0c9548d5a56e);
+    const CODECAPI_FORCE_KEY_FRAME: GUID = GUID::from_u128(0x398c1b98_8353_475a_9ef2_8f265d260345);
+    const CODECAPI_GOP_SIZE: GUID = GUID::from_u128(0x95f31b26_95a4_41aa_9303_246a7fc6eef1);
 
     struct MfGuard {
         com_inited: bool,
@@ -380,16 +376,7 @@ mod impl_os {
         let in_ptr = input_type.map(|t| t as *const MFT_REGISTER_TYPE_INFO);
         let out_ptr = output_type.map(|t| t as *const MFT_REGISTER_TYPE_INFO);
         // SAFETY: MFTEnumEx asigna un array COM liberado con CoTaskMemFree debajo.
-        let hr = unsafe {
-            MFTEnumEx(
-                category,
-                flags,
-                in_ptr,
-                out_ptr,
-                &mut ptr,
-                &mut count,
-            )
-        };
+        let hr = unsafe { MFTEnumEx(category, flags, in_ptr, out_ptr, &mut ptr, &mut count) };
         if hr.is_err() || ptr.is_null() || count == 0 {
             if !ptr.is_null() {
                 unsafe { CoTaskMemFree(Some(ptr.cast())) };
@@ -767,13 +754,16 @@ mod impl_os {
                     MiscFlags: 0,
                 };
                 let mut st = None;
-                unsafe { self.device.CreateTexture2D(&staging_desc, None, Some(&mut st)) }
-                    .map_err(|e| {
-                        unsafe {
-                            let _ = self.duplication.ReleaseFrame();
-                        }
-                        anyhow!("Error creando textura staging D3D11: {e}")
-                    })?;
+                unsafe {
+                    self.device
+                        .CreateTexture2D(&staging_desc, None, Some(&mut st))
+                }
+                .map_err(|e| {
+                    unsafe {
+                        let _ = self.duplication.ReleaseFrame();
+                    }
+                    anyhow!("Error creando textura staging D3D11: {e}")
+                })?;
                 self.staging = st;
                 self.staging_w = desc.Width;
                 self.staging_h = desc.Height;
@@ -1096,8 +1086,8 @@ mod impl_os {
             buf.SetCurrentLength(data.len() as u32)
                 .map_err(|e| anyhow!("SetCurrentLength falló: {e}"))?;
         }
-        let sample = unsafe { MFCreateSample() }
-            .map_err(|e| anyhow!("MFCreateSample falló: {e}"))?;
+        let sample =
+            unsafe { MFCreateSample() }.map_err(|e| anyhow!("MFCreateSample falló: {e}"))?;
         unsafe {
             sample
                 .AddBuffer(&buf)
@@ -1111,8 +1101,8 @@ mod impl_os {
     fn make_out_sample(cb_size: u32) -> Result<IMFSample> {
         let buf = unsafe { MFCreateMemoryBuffer(cb_size.max(65_536)) }
             .map_err(|e| anyhow!("MFCreateMemoryBuffer salida falló: {e}"))?;
-        let sample = unsafe { MFCreateSample() }
-            .map_err(|e| anyhow!("MFCreateSample salida falló: {e}"))?;
+        let sample =
+            unsafe { MFCreateSample() }.map_err(|e| anyhow!("MFCreateSample salida falló: {e}"))?;
         unsafe {
             sample
                 .AddBuffer(&buf)
@@ -1361,10 +1351,9 @@ mod impl_os {
                 let mut guard_iters = 0usize;
                 while self.async_need_input == 0 && guard_iters < 32 {
                     guard_iters += 1;
-                    let ev: IMFMediaEvent = unsafe {
-                        event_gen_ref.GetEvent(MEDIA_EVENT_GENERATOR_GET_EVENT_FLAGS(0))
-                    }
-                    .map_err(|e| anyhow!("Error esperando METransformNeedInput: {e}"))?;
+                    let ev: IMFMediaEvent =
+                        unsafe { event_gen_ref.GetEvent(MEDIA_EVENT_GENERATOR_GET_EVENT_FLAGS(0)) }
+                            .map_err(|e| anyhow!("Error esperando METransformNeedInput: {e}"))?;
                     let et = unsafe { ev.GetType() }.unwrap_or(0);
                     if et == METransformNeedInput.0 as u32 {
                         self.async_need_input += 1;
@@ -1553,8 +1542,12 @@ mod impl_os {
             };
             dec.negotiate_nv12_output()?;
             unsafe {
-                let _ = dec.mft.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0);
-                let _ = dec.mft.ProcessMessage(MFT_MESSAGE_COMMAND_START_OF_STREAM, 0);
+                let _ = dec
+                    .mft
+                    .ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0);
+                let _ = dec
+                    .mft
+                    .ProcessMessage(MFT_MESSAGE_COMMAND_START_OF_STREAM, 0);
             }
             Ok(dec)
         }
@@ -1635,10 +1628,9 @@ mod impl_os {
                 let mut iters = 0usize;
                 while self.async_need_input == 0 && iters < 32 {
                     iters += 1;
-                    let ev = unsafe {
-                        event_gen_ref.GetEvent(MEDIA_EVENT_GENERATOR_GET_EVENT_FLAGS(0))
-                    }
-                    .map_err(|e| anyhow!("Error esperando entrada decoder: {e}"))?;
+                    let ev =
+                        unsafe { event_gen_ref.GetEvent(MEDIA_EVENT_GENERATOR_GET_EVENT_FLAGS(0)) }
+                            .map_err(|e| anyhow!("Error esperando entrada decoder: {e}"))?;
                     let et = unsafe { ev.GetType() }.unwrap_or(0);
                     if et == METransformNeedInput.0 as u32 {
                         self.async_need_input += 1;
@@ -1868,7 +1860,11 @@ mod impl_os {
                 }
             };
 
-            if self.encoder.as_ref().is_none_or(|e| e.width != w || e.height != h) {
+            if self
+                .encoder
+                .as_ref()
+                .is_none_or(|e| e.width != w || e.height != h)
+            {
                 self.encoder = MfVideoEncoder::new(
                     self.negotiated.codec,
                     self.negotiated.encode_hw,

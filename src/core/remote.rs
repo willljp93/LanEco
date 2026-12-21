@@ -488,9 +488,7 @@ pub fn negotiate_codec(
     for codec in candidates {
         let s = sharer.entry(codec);
         let v = viewer.entry(codec);
-        if let Some((enc_hw, dec_hw)) =
-            pick_best_mode(s, v, sharer.accel_pref, viewer.accel_pref)
-        {
+        if let Some((enc_hw, dec_hw)) = pick_best_mode(s, v, sharer.accel_pref, viewer.accel_pref) {
             return Ok(compute_profile(
                 codec, enc_hw, dec_hw, s, v, quality, rtt_ms,
             ));
@@ -498,11 +496,9 @@ pub fn negotiate_codec(
     }
 
     if manual_pair != (CodecPreference::Auto, CodecPreference::Auto) {
-        return Err(
-            "No fue posible usar el códec forzado con tu contacto. \
+        return Err("No fue posible usar el códec forzado con tu contacto. \
              Cambia a Automático en Ajustes para usar un modo compatible."
-                .to_string(),
-        );
+            .to_string());
     }
 
     Err(
@@ -730,9 +726,7 @@ impl RemoteSessionController {
                 *expires_at,
             ),
             _ => {
-                return Err(
-                    "No hay una solicitud pendiente válida para aceptar.".to_string(),
-                );
+                return Err("No hay una solicitud pendiente válida para aceptar.".to_string());
             }
         };
         if sid != session_id {
@@ -1050,8 +1044,14 @@ mod tests {
                 t0,
             )
             .unwrap();
-        assert_eq!(ctrl.remaining_request_secs(t0 + Duration::from_secs(10)), 35);
-        assert!(ctrl.expire_if_needed(t0 + Duration::from_secs(44)).is_none());
+        assert_eq!(
+            ctrl.remaining_request_secs(t0 + Duration::from_secs(10)),
+            35
+        );
+        assert!(
+            ctrl.expire_if_needed(t0 + Duration::from_secs(44))
+                .is_none()
+        );
         let exp = ctrl.expire_if_needed(t0 + REMOTE_REQUEST_TTL).unwrap();
         assert_eq!(exp.0, sid);
         assert!(ctrl.is_idle());
@@ -1071,8 +1071,14 @@ mod tests {
             dpi_scale_pct: 100,
         };
 
-        assert!(ctrl.start_sharing(1, src.clone(), "H.264".into(), t0).is_err());
-        assert!(ctrl.start_viewing(1, "Monitor 1".into(), "H.264".into(), t0).is_err());
+        assert!(
+            ctrl.start_sharing(1, src.clone(), "H.264".into(), t0)
+                .is_err()
+        );
+        assert!(
+            ctrl.start_viewing(1, "Monitor 1".into(), "H.264".into(), t0)
+                .is_err()
+        );
         assert!(
             ctrl.begin_outgoing(false, false, "p", "Ana", RemoteRequestKind::AskToView, t0)
                 .is_err()
@@ -1085,7 +1091,10 @@ mod tests {
         ctrl.receive_incoming(true, false, 7, "p", "Ana", RemoteRequestKind::AskToView, t0)
             .unwrap();
         assert!(ctrl.accept_incoming(99, t0).is_err());
-        assert!(ctrl.start_sharing(7, src.clone(), "H.264".into(), t0).is_err());
+        assert!(
+            ctrl.start_sharing(7, src.clone(), "H.264".into(), t0)
+                .is_err()
+        );
         ctrl.accept_incoming(7, t0).unwrap();
         ctrl.start_sharing(7, src, "H.264".into(), t0).unwrap();
         assert!(ctrl.is_active());
@@ -1100,8 +1109,16 @@ mod tests {
             RemoteStopReason::PeerDisconnected,
         ] {
             let mut ctrl = RemoteSessionController::new();
-            ctrl.receive_incoming(true, false, 4, "p", "Ana", RemoteRequestKind::OfferToShare, t0)
-                .unwrap();
+            ctrl.receive_incoming(
+                true,
+                false,
+                4,
+                "p",
+                "Ana",
+                RemoteRequestKind::OfferToShare,
+                t0,
+            )
+            .unwrap();
             ctrl.start_viewing(4, "Monitor 1".into(), "HEVC".into(), t0)
                 .unwrap();
             assert!(ctrl.is_active());
