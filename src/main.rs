@@ -3877,7 +3877,10 @@ fn run() -> Result<()> {
         let prof_dir = paths.profile_dir.clone();
         main_window.on_reveal_path_clicked(move |path| {
             let target_path = Path::new(path.as_str());
-            let cfg_dl = cfg_rev.lock().ok().and_then(|c| c.transfers.download_dir.clone());
+            let cfg_dl = cfg_rev
+                .lock()
+                .ok()
+                .and_then(|c| c.transfers.download_dir.clone());
             let mut roots: Vec<&Path> = vec![dl_fallback.as_path(), prof_dir.as_path()];
             if let Some(ref custom_dl) = cfg_dl {
                 roots.push(custom_dl.as_path());
