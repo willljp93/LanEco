@@ -376,11 +376,11 @@ mod win32_impl {
     };
     use windows::Win32::System::Console::{ATTACH_PARENT_PROCESS, AllocConsole, AttachConsole};
     use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
+    use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
     use windows::Win32::System::Registry::{
         HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, REG_DWORD, REG_SZ, REG_VALUE_TYPE,
         RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
     };
-    use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
     use windows::Win32::System::SystemInformation::{
         GetLocalTime, GetTickCount, GlobalMemoryStatusEx, MEMORYSTATUSEX,
     };
@@ -388,8 +388,8 @@ mod win32_impl {
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         GetAsyncKeyState, GetLastInputInfo, HOT_KEY_MODIFIERS, INPUT, INPUT_0, INPUT_KEYBOARD,
         KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, LASTINPUTINFO, MOD_ALT, MOD_CONTROL,
-        MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, RegisterHotKey, SendInput, UnregisterHotKey,
-        VIRTUAL_KEY, VK_CONTROL, VK_LWIN, VK_MENU, VK_OEM_PERIOD, VK_RWIN, VK_SHIFT,
+        MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, RegisterHotKey, SendInput, UnregisterHotKey, VIRTUAL_KEY,
+        VK_CONTROL, VK_LWIN, VK_MENU, VK_OEM_PERIOD, VK_RWIN, VK_SHIFT,
     };
     use windows::Win32::UI::Shell::{
         DragAcceptFiles, DragFinish, DragQueryFileW, HDROP,
@@ -1473,7 +1473,10 @@ mod win32_impl {
 
     pub fn show_fatal_error_dialog(message: &str, log_path: Option<&std::path::Path>) {
         let body = if let Some(p) = log_path {
-            format!("{message}\n\nRegistro técnico guardado en:\n{}", p.display())
+            format!(
+                "{message}\n\nRegistro técnico guardado en:\n{}",
+                p.display()
+            )
         } else {
             message.to_string()
         };
@@ -1761,9 +1764,7 @@ mod win32_impl {
         if parsed.shift && !is_down(i32::from(VK_SHIFT.0)) {
             return false;
         }
-        if parsed.win
-            && !(is_down(i32::from(VK_LWIN.0)) || is_down(i32::from(VK_RWIN.0)))
-        {
+        if parsed.win && !(is_down(i32::from(VK_LWIN.0)) || is_down(i32::from(VK_RWIN.0))) {
             return false;
         }
         is_down(parsed.vk as i32)

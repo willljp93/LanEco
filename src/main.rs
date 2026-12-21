@@ -6355,10 +6355,8 @@ fn run() -> Result<()> {
                 if let Some(ui) = ui_weak.upgrade() {
                     ui.set_trusted_peers_summary(trusted_sum.into());
                     ui.set_blocked_peers_summary(blocked_sum.into());
-                    if let Some(peers_model) = ui
-                        .get_peers()
-                        .as_any()
-                        .downcast_ref::<VecModel<PeerItem>>()
+                    if let Some(peers_model) =
+                        ui.get_peers().as_any().downcast_ref::<VecModel<PeerItem>>()
                     {
                         let short_s = short_id.as_str();
                         for i in (0..peers_model.row_count()).rev() {
@@ -9928,9 +9926,7 @@ fn run() -> Result<()> {
                                 ui.get_private_target_id().is_empty()
                                     && ui.get_active_channel().as_str().eq_ignore_ascii_case(ch)
                             }
-                            ChatScope::Private => {
-                                ui.get_private_target_id().as_str() == from_short
-                            }
+                            ChatScope::Private => ui.get_private_target_id().as_str() == from_short,
                         };
                         if in_active_scope {
                             let label = match &scope {

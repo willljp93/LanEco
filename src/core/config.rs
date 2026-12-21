@@ -1062,7 +1062,10 @@ blur_intensity = 0
     #[test]
     fn normalizes_channel_names_consistently() {
         assert_eq!(normalize_channel_name("main"), Some("#Main".to_string()));
-        assert_eq!(normalize_channel_name("  #MAIN "), Some("#Main".to_string()));
+        assert_eq!(
+            normalize_channel_name("  #MAIN "),
+            Some("#Main".to_string())
+        );
         assert_eq!(
             normalize_channel_name("Soporte Técnico"),
             Some("#soportetécnico".to_string())
