@@ -1720,9 +1720,9 @@ fn compute_effective_performance_profile(cfg: &AppConfig) -> (&'static str, bool
         PerformanceProfile::Balanced => PerformanceProfile::Balanced,
         PerformanceProfile::Lite => PerformanceProfile::Lite,
         PerformanceProfile::Auto => {
-            if rdp || battery_saver || sys_hc || ram_mb.is_some_and(|m| m < 4_096) || cores <= 2 {
+            if rdp || battery_saver || sys_hc || (ram_mb > 0 && ram_mb < 4_096) || cores <= 2 {
                 PerformanceProfile::Lite
-            } else if sys_no_transp || sys_reduced_motion || ram_mb.is_some_and(|m| m < 8_192) {
+            } else if sys_no_transp || sys_reduced_motion || (ram_mb > 0 && ram_mb < 8_192) {
                 PerformanceProfile::Balanced
             } else {
                 PerformanceProfile::Full

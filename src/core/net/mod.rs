@@ -1036,7 +1036,7 @@ impl P2pEngine {
                                             && !trusted_set
                                                 .contains(&pid.to_string().to_ascii_lowercase())
                                         {
-                                            sess.info.trust = TofuDecision::New;
+                                            sess.info.trust = TofuDecision::FirstUseUnpinned;
                                         }
                                     }
                                 }
