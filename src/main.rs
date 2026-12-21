@@ -22,7 +22,7 @@ use core::crypto::{NodeIdentity, bytes_to_hex};
 use core::debug_log::{
     export_debug_log, init_debug_logging, log_startup_banner, record_fatal_error,
 };
-use core::files::{is_dangerous_executable, is_unc_path};
+use core::files::{is_dangerous_executable, is_path_contained_in_roots, is_unc_path};
 use core::markdown::parse_markdown_message;
 use core::net::{
     NetCommand, NetEvent, P2pEngine, is_audio_file_ext, is_image_file_ext, list_network_interfaces,
@@ -3826,15 +3826,27 @@ fn run() -> Result<()> {
 
     {
         let ui_weak = main_window.as_weak();
+        let cfg_open = shared_config.clone();
+        let dl_fallback = paths.downloads_dir.clone();
+        let prof_dir = paths.profile_dir.clone();
         main_window.on_open_url_clicked(move |url| {
             let res = if url.starts_with("https://") || url.starts_with("http://") {
                 open_external_url(&url)
             } else {
                 let target_path = Path::new(url.as_str());
+                let cfg_dl = cfg_open.lock().ok().and_then(|c| c.transfers.download_dir.clone());
+                let mut roots: Vec<&Path> = vec![dl_fallback.as_path(), prof_dir.as_path()];
+                if let Some(ref custom_dl) = cfg_dl {
+                    roots.push(custom_dl.as_path());
+                }
                 if is_unc_path(target_path) {
                     Err(anyhow::anyhow!(
                         "Por seguridad se bloqueó abrir una ruta de red UNC ({}).",
                         target_path.display()
+                    ))
+                } else if !is_path_contained_in_roots(target_path, &roots) {
+                    Err(anyhow::anyhow!(
+                        "Por seguridad se bloqueó abrir una ruta fuera de descargas o perfil."
                     ))
                 } else if is_dangerous_executable(target_path) {
                     let _ = reveal_in_explorer(target_path);
@@ -3860,8 +3872,25 @@ fn run() -> Result<()> {
 
     {
         let ui_weak = main_window.as_weak();
+        let cfg_rev = shared_config.clone();
+        let dl_fallback = paths.downloads_dir.clone();
+        let prof_dir = paths.profile_dir.clone();
         main_window.on_reveal_path_clicked(move |path| {
-            if let Err(err) = reveal_in_explorer(Path::new(path.as_str())) {
+            let target_path = Path::new(path.as_str());
+            let cfg_dl = cfg_rev.lock().ok().and_then(|c| c.transfers.download_dir.clone());
+            let mut roots: Vec<&Path> = vec![dl_fallback.as_path(), prof_dir.as_path()];
+            if let Some(ref custom_dl) = cfg_dl {
+                roots.push(custom_dl.as_path());
+            }
+            if is_unc_path(target_path) || !is_path_contained_in_roots(target_path, &roots) {
+                let msg = "Por seguridad se bloqueó mostrar una ruta UNC o fuera de descargas.";
+                warn!(path = %path, "{msg}");
+                if let Some(ui) = ui_weak.upgrade() {
+                    system_chat(&ui, "Seguridad", msg.to_string());
+                }
+                return;
+            }
+            if let Err(err) = reveal_in_explorer(target_path) {
                 warn!(path = %path, error = %err, "Error abriendo ubicación en el Explorador");
                 if let Some(ui) = ui_weak.upgrade() {
                     system_chat(&ui, "Ubicación", err.to_string());
