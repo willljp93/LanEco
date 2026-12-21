@@ -9255,7 +9255,7 @@ fn run() -> Result<()> {
     }
 
     let ui_weak_events = main_window.as_weak();
-    let dir_events = peer_directory;
+    let dir_events = peer_directory.clone();
     let hist_events = history;
     let cfg_events = shared_config.clone();
     let status_events = current_status;

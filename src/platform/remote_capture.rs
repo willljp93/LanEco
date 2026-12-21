@@ -375,7 +375,7 @@ mod impl_os {
         let mut count: u32 = 0;
         let in_ptr = input_type.map(|t| t as *const MFT_REGISTER_TYPE_INFO);
         let out_ptr = output_type.map(|t| t as *const MFT_REGISTER_TYPE_INFO);
-        let flags = MFT_ENUM_FLAG(flags);
+        let flags = MFT_ENUM_FLAG(flags as i32);
         // SAFETY: MFTEnumEx asigna un array COM liberado con CoTaskMemFree debajo.
         let hr = unsafe { MFTEnumEx(category, flags, in_ptr, out_ptr, &mut ptr, &mut count) };
         if hr.is_err() || ptr.is_null() || count == 0 {
