@@ -310,7 +310,6 @@ pub enum EncoderFallbackAction {
 #[derive(Debug, Clone)]
 pub struct EncoderStallTracker {
     stage: EncoderStage,
-    started_at: Instant,
     stage_started_at: Instant,
     frames_submitted: u32,
     frames_emitted: u32,
@@ -327,7 +326,6 @@ impl EncoderStallTracker {
         };
         Self {
             stage,
-            started_at: now,
             stage_started_at: now,
             frames_submitted: 0,
             frames_emitted: 0,
@@ -397,10 +395,6 @@ impl EncoderStallTracker {
             }
             EncoderStage::RawCompatible => EncoderFallbackAction::None,
         }
-    }
-
-    pub fn total_elapsed(&self, now: Instant) -> Duration {
-        now.duration_since(self.started_at)
     }
 }
 

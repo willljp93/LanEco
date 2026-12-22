@@ -9900,8 +9900,14 @@ fn run() -> Result<()> {
                         mode_ex(false);
                     }
                 });
-                let drag_anchor: Arc<Mutex<Option<(i32, i32, i32, i32)>>> =
-                    Arc::new(Mutex::new(None));
+                #[derive(Clone, Copy)]
+                struct PillDragAnchor {
+                    sx: i32,
+                    sy: i32,
+                    wx: i32,
+                    wy: i32,
+                }
+                let drag_anchor: Arc<Mutex<Option<PillDragAnchor>>> = Arc::new(Mutex::new(None));
                 let da_start = drag_anchor.clone();
                 pill.on_drag_started(move || {
                     if let (Some((cx, cy)), Some((wx, wy, _, _))) = (
@@ -9909,13 +9915,18 @@ fn run() -> Result<()> {
                         get_raw_window_rect_by_title(PILL_WINDOW_TITLE),
                     ) && let Ok(mut g) = da_start.lock()
                     {
-                        *g = Some((cx, cy, wx, wy));
+                        *g = Some(PillDragAnchor {
+                            sx: cx,
+                            sy: cy,
+                            wx,
+                            wy,
+                        });
                     }
                 });
                 let da_move = drag_anchor.clone();
                 let pill_mv = pill.as_weak();
                 pill.on_drag_moved(move || {
-                    let Some((sx, sy, wx, wy)) = da_move.lock().ok().and_then(|g| *g) else {
+                    let Some(anchor) = da_move.lock().ok().and_then(|g| *g) else {
                         return;
                     };
                     let Some((cx, cy)) = get_cursor_screen_pos() else {
@@ -9924,8 +9935,8 @@ fn run() -> Result<()> {
                     let minimized = pill_mv.upgrade().is_some_and(|p| p.get_pill_minimized());
                     let (w, h) = pill_bounds_for_mode(minimized);
                     let work = work_area_for_point(cx, cy);
-                    let nx = wx.saturating_add(cx.saturating_sub(sx));
-                    let ny = wy.saturating_add(cy.saturating_sub(sy));
+                    let nx = anchor.wx.saturating_add(cx.saturating_sub(anchor.sx));
+                    let ny = anchor.wy.saturating_add(cy.saturating_sub(anchor.sy));
                     let (px, py) = clamp_pill_position(nx, ny, w, h, work);
                     position_and_round_pill_window(PILL_WINDOW_TITLE, px, py, w, h, h / 2);
                 });
