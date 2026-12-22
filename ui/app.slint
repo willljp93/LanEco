@@ -774,7 +774,6 @@ export component MainWindow inherits Window {
         VerticalLayout {
             width: 100%;
             height: 100%;
-            min-height: 0px;
 
             if root.config-warning-banner != "": Rectangle {
                 vertical-stretch: 0;
@@ -5195,8 +5194,7 @@ export component MainWindow inherits Window {
                     }
                 }
                 Rectangle {
-                    min-height: 36px;
-                    height: rm-ask-row.preferred-height + 12px;
+                    height: Math.max(36px, rm-ask-row.preferred-height + 12px);
                     border-radius: Theme.radius-sm;
                     background: rm-ask.has-hover ? Theme.bg-hover : transparent;
                     rm-ask-row := HorizontalLayout {
@@ -5226,8 +5224,7 @@ export component MainWindow inherits Window {
                     }
                 }
                 Rectangle {
-                    min-height: 36px;
-                    height: rm-off-row.preferred-height + 12px;
+                    height: Math.max(36px, rm-off-row.preferred-height + 12px);
                     border-radius: Theme.radius-sm;
                     background: rm-off.has-hover ? Theme.bg-hover : transparent;
                     rm-off-row := HorizontalLayout {
@@ -5258,8 +5255,7 @@ export component MainWindow inherits Window {
                 }
                 Rectangle { height: 1px; background: Theme.divider; }
                 Rectangle {
-                    min-height: 38px;
-                    height: rm-blk-row.preferred-height + 12px;
+                    height: Math.max(38px, rm-blk-row.preferred-height + 12px);
                     border-radius: Theme.radius-sm;
                     background: rm-blk.has-hover ? Theme.bg-hover : transparent;
                     rm-blk-row := HorizontalLayout {
@@ -5292,8 +5288,7 @@ export component MainWindow inherits Window {
                 }
                 if root.remote-active: Rectangle { height: 1px; background: Theme.divider; }
                 if root.remote-active: Rectangle {
-                    min-height: 36px;
-                    height: rm-stop-row.preferred-height + 12px;
+                    height: Math.max(36px, rm-stop-row.preferred-height + 12px);
                     border-radius: Theme.radius-sm;
                     background: rm-stop.has-hover ? Theme.danger-bg : transparent;
                     rm-stop-row := HorizontalLayout {
@@ -6100,6 +6095,11 @@ export component RemoteViewerWindow inherits Window {
     }
 
     FocusScope {
+        x: 0px;
+        y: 0px;
+        width: 100%;
+        height: 100%;
+
         key-pressed(event) => {
             if (event.text == Key.Escape) {
                 if (root.is-fullscreen) {
@@ -6112,236 +6112,254 @@ export component RemoteViewerWindow inherits Window {
             return EventResult.reject;
         }
 
-        VerticalLayout {
-            width: 100%;
-            height: 100%;
-
-            Rectangle {
-                height: 44px;
-                background: root.backdrop-applied ? Theme.window-surface-low : Theme.surface-low;
+        Rectangle {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: 44px;
+            background: root.backdrop-applied ? Theme.window-surface-low : Theme.surface-low;
+            HorizontalLayout {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: parent.height;
+                padding-left: 12px;
+                padding-right: 12px;
+                spacing: 8px;
+                alignment: space-between;
                 HorizontalLayout {
-                    padding-left: 12px;
-                    padding-right: 12px;
-                    spacing: 8px;
-                    alignment: space-between;
-                    HorizontalLayout {
-                        spacing: 7px;
+                    spacing: 7px;
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 24px;
+                            height: 24px;
+                            border-radius: Theme.radius-sm;
+                            background: Theme.bg-selected;
+                            FluentIcon {
+                                width: 14px;
+                                height: 14px;
+                                icon-name: "eye";
+                                icon-color: Theme.accent-ink;
+                            }
+                        }
+                    }
+                    Text {
+                        text: "Solo ver";
+                        color: Theme.text-primary;
+                        font-size: 12px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                    if root.viewer-title != "": Text {
+                        text: "· " + root.viewer-title;
+                        color: Theme.text-secondary;
+                        font-size: 12px;
+                        overflow: elide;
+                        vertical-alignment: center;
                         horizontal-stretch: 1;
                         min-width: 0px;
-                        VerticalLayout {
-                            alignment: center;
-                            Rectangle {
-                                width: 24px;
-                                height: 24px;
-                                border-radius: Theme.radius-sm;
-                                background: Theme.bg-selected;
-                                FluentIcon {
-                                    width: 14px;
-                                    height: 14px;
-                                    icon-name: "eye";
-                                    icon-color: Theme.accent-ink;
-                                }
-                            }
-                        }
-                        Text {
-                            text: "Solo ver";
-                            color: Theme.text-primary;
-                            font-size: 12px;
-                            font-weight: 600;
-                            vertical-alignment: center;
-                        }
-                        if root.viewer-title != "": Text {
-                            text: "· " + root.viewer-title;
-                            color: Theme.text-secondary;
-                            font-size: 12px;
-                            overflow: elide;
-                            vertical-alignment: center;
-                            horizontal-stretch: 1;
-                            min-width: 0px;
-                        }
-                    }
-                    HorizontalLayout {
-                        spacing: 6px;
-                        alignment: center;
-                        ViewerToolButton {
-                            icon-name: "poll";
-                            label: root.width >= 760px ? "Estadísticas" : "";
-                            tooltip: root.show-stats ? "Ocultar estadísticas" : "Mostrar estadísticas";
-                            active: root.show-stats;
-                            clicked => { root.toggle-stats-requested(); }
-                            hover-changed(s, t, x, y) => { root.update-tip(s, t, x, y + 36px); }
-                        }
-                        ViewerToolButton {
-                            icon-name: "arrow-left";
-                            label: "Volver a LanEco";
-                            tooltip: "Volver a integrar el visor en LanEco";
-                            clicked => { root.attach-requested(); }
-                            hover-changed(s, t, x, y) => { root.update-tip(s, t, x, y + 36px); }
-                        }
-                        ViewerToolButton {
-                            icon-name: root.is-fullscreen ? "minimize" : "maximize";
-                            tooltip: root.is-fullscreen ? "Salir de pantalla completa" : "Pantalla completa";
-                            active: root.is-fullscreen;
-                            clicked => { root.toggle-fullscreen-requested(); }
-                            hover-changed(s, t, x, y) => { root.update-tip(s, t, x, y + 36px); }
-                        }
-                        ViewerToolButton {
-                            icon-name: "stop";
-                            label: "Cortar";
-                            tooltip: "Terminar la sesión remota";
-                            danger: true;
-                            clicked => { root.stop-requested(); }
-                            hover-changed(s, t, x, y) => { root.update-tip(s, t, x, y + 36px); }
-                        }
                     }
                 }
-            }
-
-            Rectangle {
-                height: 1px;
-                background: Theme.divider;
-            }
-
-            Rectangle {
-                vertical-stretch: 1;
-                background: Theme.is-dark ? #0B0D12 : #111827;
-                clip: true;
-
-                Image {
-                    width: root.fit-mode ? parent.width : Math.max(parent.width, 640px) * root.zoom-level;
-                    height: root.fit-mode ? parent.height : Math.max(parent.height, 360px) * root.zoom-level;
-                    x: (parent.width - self.width) / 2;
-                    y: (parent.height - self.height) / 2;
-                    source: root.frame-image;
-                    image-fit: root.fit-mode ? contain : fill;
-                }
-
-                if root.show-stats && root.stats-text != "": Rectangle {
-                    x: 12px;
-                    y: 12px;
-                    width: Math.min(parent.width - 24px, win-stat-t.preferred-width + 18px);
-                    height: 26px;
-                    border-radius: Theme.radius-sm;
-                    background: #0F172AD8;
-                    border-width: 1px;
-                    border-color: #FFFFFF22;
-                    win-stat-t := Text {
-                        text: root.stats-text;
-                        color: #F1F5F9;
-                        font-size: 11px;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                    }
-                }
-
-                if root.status-text != "": Rectangle {
-                    x: (parent.width - self.width) / 2;
-                    y: parent.height - self.height - 12px;
-                    width: Math.min(parent.width - 24px, win-st-t.preferred-width + 22px);
-                    height: 28px;
-                    border-radius: Theme.radius-sm;
-                    background: #0F172AD8;
-                    border-width: 1px;
-                    border-color: #FFFFFF22;
-                    win-st-t := Text {
-                        text: root.status-text;
-                        color: #FFFFFF;
-                        font-size: Theme.type-caption;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                    }
-                }
-            }
-
-            Rectangle {
-                height: 1px;
-                background: Theme.divider;
-            }
-
-            Rectangle {
-                height: 44px;
-                background: root.backdrop-applied ? Theme.window-surface-low : Theme.surface-low;
                 HorizontalLayout {
-                    padding-left: 12px;
-                    padding-right: 12px;
-                    spacing: 8px;
-                    alignment: space-between;
-                    HorizontalLayout {
-                        spacing: 4px;
-                        alignment: center;
-                        ViewerToolButton {
-                            icon-name: root.fit-mode ? "maximize" : "monitor";
-                            label: root.fit-mode ? "1:1" : "Ajustar";
-                            tooltip: root.fit-mode
-                                ? "Cambiar a escala 1:1 para activar el zoom"
-                                : "Ajustar la imagen al tamaño de la ventana";
-                            clicked => {
-                                root.fit-mode = !root.fit-mode;
-                                if (root.fit-mode) { root.zoom-level = 1.0; }
-                            }
-                            hover-changed(s, t, x, y) => { root.update-tip(s, t, x, y - 34px); }
-                        }
-                        ViewerToolButton {
-                            label: "−";
-                            tooltip: root.fit-mode
-                                ? "Zoom disponible al pulsar 1:1"
-                                : "Reducir zoom";
-                            enabled: !root.fit-mode;
-                            clicked => { root.zoom-level = Math.max(0.5, root.zoom-level - 0.25); }
-                            hover-changed(s, t, x, y) => { root.update-tip(s, t, x, y - 34px); }
-                        }
-                        ViewerToolButton {
-                            label: "+";
-                            tooltip: root.fit-mode
-                                ? "Zoom disponible al pulsar 1:1"
-                                : "Aumentar zoom";
-                            enabled: !root.fit-mode;
-                            clicked => { root.zoom-level = Math.min(3.0, root.zoom-level + 0.25); }
-                            hover-changed(s, t, x, y) => { root.update-tip(s, t, x, y - 34px); }
-                        }
+                    spacing: 6px;
+                    alignment: center;
+                    ViewerToolButton {
+                        icon-name: "poll";
+                        label: "Estadísticas";
+                        tooltip: root.show-stats ? "Ocultar estadísticas" : "Mostrar estadísticas";
+                        active: root.show-stats;
+                        clicked => { root.toggle-stats-requested(); }
+                        hover-changed(s, t, x, y) => { root.update-tip(s, t, x, y + 36px); }
                     }
-                    HorizontalLayout {
-                        spacing: 6px;
-                        alignment: center;
-                        if root.width >= 600px: Text {
-                            text: "Calidad";
-                            color: Theme.text-secondary;
-                            font-size: Theme.type-caption;
-                            vertical-alignment: center;
+                    ViewerToolButton {
+                        icon-name: "arrow-left";
+                        label: "Volver a LanEco";
+                        tooltip: "Volver a integrar el visor en LanEco";
+                        clicked => { root.attach-requested(); }
+                        hover-changed(s, t, x, y) => { root.update-tip(s, t, x, y + 36px); }
+                    }
+                    ViewerToolButton {
+                        icon-name: root.is-fullscreen ? "minimize" : "maximize";
+                        tooltip: root.is-fullscreen ? "Salir de pantalla completa" : "Pantalla completa";
+                        active: root.is-fullscreen;
+                        clicked => { root.toggle-fullscreen-requested(); }
+                        hover-changed(s, t, x, y) => { root.update-tip(s, t, x, y + 36px); }
+                    }
+                    ViewerToolButton {
+                        icon-name: "stop";
+                        label: "Cortar";
+                        tooltip: "Terminar la sesión remota";
+                        danger: true;
+                        clicked => { root.stop-requested(); }
+                        hover-changed(s, t, x, y) => { root.update-tip(s, t, x, y + 36px); }
+                    }
+                }
+            }
+        }
+
+        Rectangle {
+            x: 0px;
+            y: 44px;
+            width: parent.width;
+            height: 1px;
+            background: Theme.divider;
+        }
+
+        Rectangle {
+            x: 0px;
+            y: 45px;
+            width: parent.width;
+            height: Math.max(0px, parent.height - 90px);
+            background: Theme.is-dark ? #0B0D12 : #111827;
+            clip: true;
+
+            Image {
+                width: root.fit-mode ? parent.width : Math.max(parent.width, 640px) * root.zoom-level;
+                height: root.fit-mode ? parent.height : Math.max(parent.height, 360px) * root.zoom-level;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                source: root.frame-image;
+                image-fit: root.fit-mode ? contain : fill;
+            }
+
+            if root.show-stats && root.stats-text != "": Rectangle {
+                x: 12px;
+                y: 12px;
+                width: Math.min(parent.width - 24px, win-stat-t.preferred-width + 18px);
+                height: 26px;
+                border-radius: Theme.radius-sm;
+                background: #0F172AD8;
+                border-width: 1px;
+                border-color: #FFFFFF22;
+                win-stat-t := Text {
+                    text: root.stats-text;
+                    color: #F1F5F9;
+                    font-size: 11px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+
+            if root.status-text != "": Rectangle {
+                x: (parent.width - self.width) / 2;
+                y: parent.height - self.height - 12px;
+                width: Math.min(parent.width - 24px, win-st-t.preferred-width + 22px);
+                height: 28px;
+                border-radius: Theme.radius-sm;
+                background: #0F172AD8;
+                border-width: 1px;
+                border-color: #FFFFFF22;
+                win-st-t := Text {
+                    text: root.status-text;
+                    color: #FFFFFF;
+                    font-size: Theme.type-caption;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        Rectangle {
+            x: 0px;
+            y: parent.height - 45px;
+            width: parent.width;
+            height: 1px;
+            background: Theme.divider;
+        }
+
+        Rectangle {
+            x: 0px;
+            y: parent.height - 44px;
+            width: parent.width;
+            height: 44px;
+            background: root.backdrop-applied ? Theme.window-surface-low : Theme.surface-low;
+            HorizontalLayout {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: parent.height;
+                padding-left: 12px;
+                padding-right: 12px;
+                spacing: 8px;
+                alignment: space-between;
+                HorizontalLayout {
+                    spacing: 4px;
+                    alignment: center;
+                    ViewerToolButton {
+                        icon-name: root.fit-mode ? "maximize" : "monitor";
+                        label: root.fit-mode ? "1:1" : "Ajustar";
+                        tooltip: root.fit-mode
+                            ? "Cambiar a escala 1:1 para activar el zoom"
+                            : "Ajustar la imagen al tamaño de la ventana";
+                        clicked => {
+                            root.fit-mode = !root.fit-mode;
+                            if (root.fit-mode) { root.zoom-level = 1.0; }
                         }
-                        Rectangle {
-                            height: 30px;
-                            border-radius: Theme.radius-md;
-                            background: Theme.is-dark ? #FFFFFF10 : #0000000A;
-                            border-width: 1px;
-                            border-color: Theme.border-subtle;
-                            HorizontalLayout {
-                                padding: 3px;
-                                spacing: 2px;
-                                ViewerQualityChip {
-                                    label: "Automática";
-                                    selected: root.quality-index == 0;
-                                    clicked => { root.quality-index = 0; root.quality-changed(0); }
-                                    hover-changed(s, t, x, y) => { root.update-tip(s, t, x, y - 34px); }
-                                }
-                                ViewerQualityChip {
-                                    label: "Bajo";
-                                    selected: root.quality-index == 1;
-                                    clicked => { root.quality-index = 1; root.quality-changed(1); }
-                                    hover-changed(s, t, x, y) => { root.update-tip(s, t, x, y - 34px); }
-                                }
-                                ViewerQualityChip {
-                                    label: "Medio";
-                                    selected: root.quality-index == 2;
-                                    clicked => { root.quality-index = 2; root.quality-changed(2); }
-                                    hover-changed(s, t, x, y) => { root.update-tip(s, t, x, y - 34px); }
-                                }
-                                ViewerQualityChip {
-                                    label: "Alto";
-                                    selected: root.quality-index == 3;
-                                    clicked => { root.quality-index = 3; root.quality-changed(3); }
-                                    hover-changed(s, t, x, y) => { root.update-tip(s, t, x, y - 34px); }
-                                }
+                        hover-changed(s, t, x, y) => { root.update-tip(s, t, x, y - 34px); }
+                    }
+                    ViewerToolButton {
+                        label: "−";
+                        tooltip: root.fit-mode
+                            ? "Zoom disponible al pulsar 1:1"
+                            : "Reducir zoom";
+                        enabled: !root.fit-mode;
+                        clicked => { root.zoom-level = Math.max(0.5, root.zoom-level - 0.25); }
+                        hover-changed(s, t, x, y) => { root.update-tip(s, t, x, y - 34px); }
+                    }
+                    ViewerToolButton {
+                        label: "+";
+                        tooltip: root.fit-mode
+                            ? "Zoom disponible al pulsar 1:1"
+                            : "Aumentar zoom";
+                        enabled: !root.fit-mode;
+                        clicked => { root.zoom-level = Math.min(3.0, root.zoom-level + 0.25); }
+                        hover-changed(s, t, x, y) => { root.update-tip(s, t, x, y - 34px); }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 6px;
+                    alignment: center;
+                    Text {
+                        text: "Calidad";
+                        color: Theme.text-secondary;
+                        font-size: Theme.type-caption;
+                        vertical-alignment: center;
+                    }
+                    Rectangle {
+                        height: 30px;
+                        border-radius: Theme.radius-md;
+                        background: Theme.is-dark ? #FFFFFF10 : #0000000A;
+                        border-width: 1px;
+                        border-color: Theme.border-subtle;
+                        HorizontalLayout {
+                            padding: 3px;
+                            spacing: 2px;
+                            ViewerQualityChip {
+                                label: "Automática";
+                                selected: root.quality-index == 0;
+                                clicked => { root.quality-index = 0; root.quality-changed(0); }
+                                hover-changed(s, t, x, y) => { root.update-tip(s, t, x, y - 34px); }
+                            }
+                            ViewerQualityChip {
+                                label: "Bajo";
+                                selected: root.quality-index == 1;
+                                clicked => { root.quality-index = 1; root.quality-changed(1); }
+                                hover-changed(s, t, x, y) => { root.update-tip(s, t, x, y - 34px); }
+                            }
+                            ViewerQualityChip {
+                                label: "Medio";
+                                selected: root.quality-index == 2;
+                                clicked => { root.quality-index = 2; root.quality-changed(2); }
+                                hover-changed(s, t, x, y) => { root.update-tip(s, t, x, y - 34px); }
+                            }
+                            ViewerQualityChip {
+                                label: "Alto";
+                                selected: root.quality-index == 3;
+                                clicked => { root.quality-index = 3; root.quality-changed(3); }
+                                hover-changed(s, t, x, y) => { root.update-tip(s, t, x, y - 34px); }
                             }
                         }
                     }
