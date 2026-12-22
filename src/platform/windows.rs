@@ -370,10 +370,11 @@ mod win32_impl {
     use tauri_winrt_notification::Toast;
     use windows::Win32::Foundation::{
         CloseHandle, ERROR_ALREADY_EXISTS, ERROR_SUCCESS, GetLastError, HANDLE, HMODULE, HWND,
-        LPARAM, LRESULT, RECT, WPARAM,
+        LPARAM, LRESULT, POINT, RECT, WPARAM,
     };
     use windows::Win32::Graphics::Gdi::{
-        EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO,
+        CreateRoundRectRgn, DeleteObject, EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR,
+        MONITORINFO, SetWindowRgn,
     };
     use windows::Win32::System::Console::{ATTACH_PARENT_PROCESS, AllocConsole, AttachConsole};
     use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
@@ -399,14 +400,15 @@ mod win32_impl {
     use windows::Win32::UI::WindowsAndMessaging::{
         CallWindowProcW, CreateWindowExW, DefWindowProcW, DispatchMessageW, FLASHW_TIMERNOFG,
         FLASHW_TRAY, FLASHWINFO, FindWindowW, FlashWindowEx, GWL_EXSTYLE, GWL_STYLE, GWLP_WNDPROC,
-        GetForegroundWindow, GetMessageW, GetSystemMetrics, GetWindowLongPtrW, GetWindowRect,
-        IsIconic, IsZoomed, MB_ICONERROR, MB_OK, MINMAXINFO, MSG, MessageBoxW,
-        PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PostMessageW, RegisterClassExW, SM_CXSCREEN,
-        SM_CYSCREEN, SM_REMOTESESSION, SPI_GETCLIENTAREAANIMATION, SW_HIDE, SW_MAXIMIZE,
-        SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_ACTION,
-        SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-        SystemParametersInfoW, TranslateMessage, WM_APP, WM_DROPFILES, WM_GETMINMAXINFO, WM_HOTKEY,
-        WM_POWERBROADCAST, WNDCLASSEXW, WNDPROC, WS_CAPTION, WS_EX_LAYERED, WS_OVERLAPPEDWINDOW,
+        GetCursorPos, GetForegroundWindow, GetMessageW, GetSystemMetrics, GetWindowLongPtrW,
+        GetWindowRect, HWND_TOPMOST, IsIconic, IsZoomed, LoadIconW, MB_ICONERROR, MB_OK,
+        MINMAXINFO, MSG, MessageBoxW, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PostMessageW,
+        RegisterClassExW, SM_CXSCREEN, SM_CYSCREEN, SM_REMOTESESSION, SPI_GETCLIENTAREAANIMATION,
+        SW_HIDE, SW_MAXIMIZE, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
+        SYSTEM_PARAMETERS_INFO_ACTION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SendMessageW,
+        SetWindowLongPtrW, SetWindowPos, ShowWindow, SystemParametersInfoW, TranslateMessage,
+        WM_APP, WM_DROPFILES, WM_GETMINMAXINFO, WM_HOTKEY, WM_POWERBROADCAST, WM_SETICON,
+        WNDCLASSEXW, WNDPROC, WS_CAPTION, WS_EX_LAYERED, WS_OVERLAPPEDWINDOW,
     };
     use windows::core::{BOOL, HSTRING, PCWSTR, PWSTR, s, w};
 
@@ -1110,6 +1112,84 @@ mod win32_impl {
             2 => "Cristal esmerilado",
             3 => "Translúcido intenso",
             _ => "Sólido",
+        }
+    }
+
+    /// Aplica el icono incrustado de LanEco (recurso ID 1) a la barra de título y barra de tareas.
+    pub fn set_window_icon_by_title(window_title: &str) {
+        let title_w = HSTRING::from(window_title);
+        let Ok(hwnd) = (unsafe { FindWindowW(PCWSTR::null(), &title_w) }) else {
+            return;
+        };
+        if hwnd.0.is_null() {
+            return;
+        }
+        unsafe {
+            let Ok(hmod) = GetModuleHandleW(None) else {
+                return;
+            };
+            // winresource incrusta assets/icon.ico bajo el ID de recurso 1.
+            let Ok(hicon) = LoadIconW(Some(hmod.into()), PCWSTR(1 as *const u16)) else {
+                return;
+            };
+            let _ = SendMessageW(hwnd, WM_SETICON, Some(WPARAM(0)), Some(LPARAM(hicon.0 as isize)));
+            let _ = SendMessageW(hwnd, WM_SETICON, Some(WPARAM(1)), Some(LPARAM(hicon.0 as isize)));
+        }
+    }
+
+    pub fn get_cursor_screen_pos() -> Option<(i32, i32)> {
+        let mut pt = POINT::default();
+        unsafe {
+            if GetCursorPos(&mut pt).is_ok() {
+                Some((pt.x, pt.y))
+            } else {
+                None
+            }
+        }
+    }
+
+    pub fn get_raw_window_rect_by_title(window_title: &str) -> Option<(i32, i32, u32, u32)> {
+        let title_w = HSTRING::from(window_title);
+        let hwnd = unsafe { FindWindowW(PCWSTR::null(), &title_w) }.ok()?;
+        if hwnd.0.is_null() {
+            return None;
+        }
+        let mut rect = RECT::default();
+        unsafe {
+            if GetWindowRect(hwnd, &mut rect).is_err() {
+                return None;
+            }
+        }
+        let w = u32::try_from((rect.right - rect.left).max(0)).unwrap_or(0);
+        let h = u32::try_from((rect.bottom - rect.top).max(0)).unwrap_or(0);
+        Some((rect.left, rect.top, w, h))
+    }
+
+    /// Posiciona y recorta con esquinas redondeadas nativas la píldora flotante siempre encima.
+    pub fn position_and_round_pill_window(
+        window_title: &str,
+        x: i32,
+        y: i32,
+        w: u32,
+        h: u32,
+        corner_radius: u32,
+    ) {
+        let title_w = HSTRING::from(window_title);
+        let Ok(hwnd) = (unsafe { FindWindowW(PCWSTR::null(), &title_w) }) else {
+            return;
+        };
+        if hwnd.0.is_null() {
+            return;
+        }
+        let wi = i32::try_from(w).unwrap_or(420);
+        let hi = i32::try_from(h).unwrap_or(52);
+        let diam = i32::try_from(corner_radius.saturating_mul(2)).unwrap_or(hi);
+        unsafe {
+            let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), x, y, wi, hi, SWP_NOACTIVATE);
+            let rgn = CreateRoundRectRgn(0, 0, wi + 1, hi + 1, diam, diam);
+            if !rgn.is_invalid() && SetWindowRgn(hwnd, Some(rgn), true) == 0 {
+                let _ = DeleteObject(rgn.into());
+            }
         }
     }
 
@@ -2246,6 +2326,22 @@ mod win32_impl {
         Ok(())
     }
     pub fn enable_drag_drop_by_title(_title: &str) {}
+    pub fn set_window_icon_by_title(_title: &str) {}
+    pub fn get_cursor_screen_pos() -> Option<(i32, i32)> {
+        None
+    }
+    pub fn get_raw_window_rect_by_title(_title: &str) -> Option<(i32, i32, u32, u32)> {
+        None
+    }
+    pub fn position_and_round_pill_window(
+        _title: &str,
+        _x: i32,
+        _y: i32,
+        _w: u32,
+        _h: u32,
+        _corner_radius: u32,
+    ) {
+    }
     pub fn set_window_appearance_by_title(
         _title: &str,
         _requested_material: u8,
@@ -2312,16 +2408,18 @@ mod win32_impl {
 pub use win32_impl::{
     LiveMicCapture, acquire_profile_mutex, apply_window_geometry_by_title, attach_or_alloc_console,
     cancel_voice_recording, dpapi_protect, dpapi_unprotect, enable_drag_drop_by_title,
-    enumerate_monitor_work_areas, flash_taskbar_by_title, get_window_placement_by_title,
-    idle_seconds, is_firewall_rule_present, is_fullscreen_app_active, is_on_battery_saver,
-    is_ptt_hotkey_pressed, is_windows_24h_time, is_windows_dark_mode, is_windows_high_contrast,
-    is_windows_reduced_motion, is_windows_remote_session, is_windows_transparency_enabled,
-    local_hour_24, local_utc_offset_secs, open_external_url, open_local_file,
-    open_native_emoji_picker, register_windows_toast_identity, request_firewall_rule_uac,
+    enumerate_monitor_work_areas, flash_taskbar_by_title, get_cursor_screen_pos,
+    get_raw_window_rect_by_title, get_window_placement_by_title, idle_seconds,
+    is_firewall_rule_present, is_fullscreen_app_active, is_on_battery_saver, is_ptt_hotkey_pressed,
+    is_windows_24h_time, is_windows_dark_mode, is_windows_high_contrast, is_windows_reduced_motion,
+    is_windows_remote_session, is_windows_transparency_enabled, local_hour_24,
+    local_utc_offset_secs, open_external_url, open_local_file, open_native_emoji_picker,
+    position_and_round_pill_window, register_windows_toast_identity, request_firewall_rule_uac,
     restrict_profile_dir_acl, reveal_in_explorer, set_remote_stop_hotkey_active,
-    set_window_appearance_by_title, set_windows_startup, shake_window_by_title,
-    show_fatal_error_dialog, show_toast_notification, start_system_event_listener,
-    start_voice_recording, stop_and_save_voice_recording, system_ram_mb, windows_accent_color_rgb,
+    set_window_appearance_by_title, set_window_icon_by_title, set_windows_startup,
+    shake_window_by_title, show_fatal_error_dialog, show_toast_notification,
+    start_system_event_listener, start_voice_recording, stop_and_save_voice_recording,
+    system_ram_mb, windows_accent_color_rgb,
 };
 
 #[cfg(test)]

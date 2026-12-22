@@ -20,6 +20,42 @@ pub struct AppConfig {
     pub remote: RemoteAssistanceConfig,
 }
 
+pub const PILL_EXPANDED_W: u32 = 420;
+pub const PILL_EXPANDED_H: u32 = 52;
+pub const PILL_MINI_SIZE: u32 = 48;
+
+pub fn pill_bounds_for_mode(minimized: bool) -> (u32, u32) {
+    if minimized {
+        (PILL_MINI_SIZE, PILL_MINI_SIZE)
+    } else {
+        (PILL_EXPANDED_W, PILL_EXPANDED_H)
+    }
+}
+
+pub fn clamp_pill_position(
+    x: i32,
+    y: i32,
+    pill_w: u32,
+    pill_h: u32,
+    work: MonitorRect,
+) -> (i32, i32) {
+    let margin = 8;
+    let pw = i32::try_from(pill_w).unwrap_or(0);
+    let ph = i32::try_from(pill_h).unwrap_or(0);
+    let min_x = work.left.saturating_add(margin);
+    let min_y = work.top.saturating_add(margin);
+    let max_x = work.right.saturating_sub(pw + margin).max(min_x);
+    let max_y = work.bottom.saturating_sub(ph + margin).max(min_y);
+    (x.clamp(min_x, max_x), y.clamp(min_y, max_y))
+}
+
+pub fn default_pill_position(pill_w: u32, pill_h: u32, work: MonitorRect) -> (i32, i32) {
+    let pw = i32::try_from(pill_w).unwrap_or(0);
+    let centered_x = work.left + (work.right - work.left - pw) / 2;
+    let top_y = work.top.saturating_add(16);
+    clamp_pill_position(centered_x, top_y, pill_w, pill_h, work)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RemoteAssistanceConfig {
@@ -29,6 +65,9 @@ pub struct RemoteAssistanceConfig {
     pub default_quality: RemoteQuality,
     pub show_stats_by_default: bool,
     pub blocked_peer_ids: Vec<String>,
+    pub pill_x: Option<i32>,
+    pub pill_y: Option<i32>,
+    pub pill_minimized: bool,
 }
 
 impl Default for RemoteAssistanceConfig {
@@ -40,6 +79,9 @@ impl Default for RemoteAssistanceConfig {
             default_quality: RemoteQuality::Auto,
             show_stats_by_default: false,
             blocked_peer_ids: Vec::new(),
+            pill_x: None,
+            pill_y: None,
+            pill_minimized: false,
         }
     }
 }
@@ -104,6 +146,7 @@ pub struct GeneralConfig {
     pub launch_on_windows_startup: bool,
     pub start_minimized: bool,
     pub close_to_tray: bool,
+    pub close_to_tray_notice_shown: bool,
     pub check_firewall_on_startup: bool,
     pub global_hotkey: String,
     pub ptt_hotkey: String,
@@ -127,7 +170,8 @@ impl Default for GeneralConfig {
             avatar_path: None,
             launch_on_windows_startup: false,
             start_minimized: false,
-            close_to_tray: true,
+            close_to_tray: false,
+            close_to_tray_notice_shown: false,
             check_firewall_on_startup: true,
             global_hotkey: "Ctrl+Alt+L".to_string(),
             ptt_hotkey: "F9".to_string(),
@@ -140,6 +184,26 @@ impl Default for GeneralConfig {
             drafts: BTreeMap::new(),
             saved_channels: vec!["#Main".to_string()],
         }
+    }
+}
+
+/// Decisión determinista al cerrar la ventana principal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowCloseDecision {
+    QuitApp,
+    MinimizeToTray { show_first_time_notice: bool },
+}
+
+pub fn decide_window_close_action(
+    close_to_tray: bool,
+    notice_already_shown: bool,
+) -> WindowCloseDecision {
+    if close_to_tray {
+        WindowCloseDecision::MinimizeToTray {
+            show_first_time_notice: !notice_already_shown,
+        }
+    } else {
+        WindowCloseDecision::QuitApp
     }
 }
 
@@ -1130,5 +1194,83 @@ blur_intensity = 0
             Some("#soportetécnico".to_string())
         );
         assert_eq!(normalize_channel_name("###   "), None);
+    }
+
+    #[test]
+    fn close_to_tray_defaults_false_and_persists_with_notice_flag() {
+        let def = GeneralConfig::default();
+        assert!(!def.close_to_tray);
+        assert!(!def.close_to_tray_notice_shown);
+
+        assert_eq!(
+            decide_window_close_action(false, false),
+            WindowCloseDecision::QuitApp
+        );
+        assert_eq!(
+            decide_window_close_action(false, true),
+            WindowCloseDecision::QuitApp
+        );
+        assert_eq!(
+            decide_window_close_action(true, false),
+            WindowCloseDecision::MinimizeToTray {
+                show_first_time_notice: true
+            }
+        );
+        assert_eq!(
+            decide_window_close_action(true, true),
+            WindowCloseDecision::MinimizeToTray {
+                show_first_time_notice: false
+            }
+        );
+
+        let mut cfg = AppConfig::default();
+        cfg.general.close_to_tray = true;
+        cfg.general.close_to_tray_notice_shown = true;
+        let raw = toml::to_string(&cfg).expect("serializar config");
+        let parsed: AppConfig = toml::from_str(&raw).expect("deserializar config");
+        assert!(parsed.general.close_to_tray);
+        assert!(parsed.general.close_to_tray_notice_shown);
+    }
+
+    #[test]
+    fn pill_position_clamps_to_screen_and_persists_state() {
+        let laptop = MonitorRect {
+            left: 0,
+            top: 0,
+            right: 1366,
+            bottom: 728,
+        };
+        let (ew, eh) = pill_bounds_for_mode(false);
+        assert_eq!((ew, eh), (PILL_EXPANDED_W, PILL_EXPANDED_H));
+        let (mw, mh) = pill_bounds_for_mode(true);
+        assert_eq!((mw, mh), (PILL_MINI_SIZE, PILL_MINI_SIZE));
+
+        // Expandir un círculo guardado cerca del borde derecho reubica la píldora completa dentro.
+        let (cx, cy) = clamp_pill_position(1340, 700, ew, eh, laptop);
+        assert_eq!(cx, 1366 - ew as i32 - 8);
+        assert_eq!(cy, 728 - eh as i32 - 8);
+
+        // Valores negativos (monitor desconectado) regresan al margen visible.
+        let (nx, ny) = clamp_pill_position(-500, -200, ew, eh, laptop);
+        assert_eq!((nx, ny), (8, 8));
+
+        // Posición por defecto centrada arriba dentro del área útil.
+        let (dx, dy) = default_pill_position(ew, eh, laptop);
+        assert!(dx >= 8 && dx + ew as i32 <= 1366 - 8);
+        assert_eq!(dy, 16);
+
+        // Persistencia TOML de posición y estado minimizado.
+        let mut cfg = AppConfig::default();
+        assert!(!cfg.remote.pill_minimized);
+        assert_eq!(cfg.remote.pill_x, None);
+        assert_eq!(cfg.remote.pill_y, None);
+        cfg.remote.pill_x = Some(912);
+        cfg.remote.pill_y = Some(640);
+        cfg.remote.pill_minimized = true;
+        let raw = toml::to_string(&cfg).expect("serializar config pill");
+        let parsed: AppConfig = toml::from_str(&raw).expect("deserializar config pill");
+        assert_eq!(parsed.remote.pill_x, Some(912));
+        assert_eq!(parsed.remote.pill_y, Some(640));
+        assert!(parsed.remote.pill_minimized);
     }
 }

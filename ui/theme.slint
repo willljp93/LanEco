@@ -326,6 +326,7 @@ export global Theme {
     in-out property <color> system-accent-base-dark: #0078D4;
     in-out property <int> accent-index: 0; // 0=Azul, 1=Esmeralda, 2=Violeta, 3=Ámbar, 4=Coral
     in-out property <bool> system-is-dark: false;
+    in-out property <int> active-theme-mode: 0; // 0=Sistema, 1=Claro, 2=Oscuro
     in-out property <int> window-material: 1; // 0=Sólido, 1=Mica, 2=Acrylic, 3=Mica Alt
     in-out property <int> effective-material: 1; // Material realmente activo según DWM/accesibilidad
     in-out property <float> surface-tint: 0.55; // 0.10..0.90 intensidad de tinte en superficies
@@ -338,8 +339,11 @@ export global Theme {
     in-out property <color> chat-bg-custom-color: #1E293B;
 
     out property <bool> is-dark:
-        Palette.color-scheme == ColorScheme.dark ||
-        (Palette.color-scheme == ColorScheme.unknown && root.system-is-dark);
+        root.active-theme-mode == 2 ||
+        (root.active-theme-mode == 0 && (
+            Palette.color-scheme == ColorScheme.dark ||
+            (Palette.color-scheme == ColorScheme.unknown && root.system-is-dark)
+        ));
 
     // Acento dinámico (Sistema de Windows o preestablecido Fluent 2) calibrado para Claro y Oscuro
     out property <color> custom-accent:
@@ -1272,5 +1276,119 @@ export component AppComboBox inherits Rectangle {
     }
 }
 
+export component ViewerToolButton inherits Rectangle {
+    in property <string> icon-name: "";
+    in property <string> label: "";
+    in property <string> tooltip: "";
+    in property <bool> active: false;
+    in property <bool> danger: false;
+    in property <bool> enabled: true;
+    callback clicked();
+    callback hover-changed(bool, string, length, length);
 
+    height: 30px;
+    min-width: root.label != "" ? 0px : 30px;
+    horizontal-stretch: 0;
+    border-radius: Theme.radius-md;
+    background:
+        !root.enabled ? transparent :
+        root.danger ? (vtb-ta.pressed ? #B91C1C : vtb-ta.has-hover ? #DC2626 : #EF4444) :
+        root.active ? (vtb-ta.pressed ? Theme.accent-ink.transparentize(0.70) : Theme.bg-selected) :
+        vtb-ta.pressed ? Theme.surface-pressed :
+        vtb-ta.has-hover ? Theme.bg-hover : transparent;
+    border-width: 1px;
+    border-color:
+        !root.enabled ? (vtb-ta.has-hover ? Theme.border-subtle : transparent) :
+        root.danger ? transparent :
+        root.active ? Theme.accent-ink.transparentize(Theme.is-dark ? 0.55 : 0.48) :
+        vtb-ta.has-hover ? Theme.border-subtle : transparent;
+    preferred-width: vtb-row.preferred-width + (root.label != "" ? 16px : 12px);
+    accessible-role: button;
+    accessible-label: root.tooltip != "" ? root.tooltip : root.label;
+    animate background, border-color { duration: Theme.dur-fast; easing: ease-out; }
 
+    vtb-row := HorizontalLayout {
+        padding-left: root.label != "" ? 8px : 6px;
+        padding-right: root.label != "" ? 8px : 6px;
+        spacing: 5px;
+        alignment: center;
+
+        if root.icon-name != "": VerticalLayout {
+            alignment: center;
+            FluentIcon {
+                width: 14px;
+                height: 14px;
+                icon-name: root.icon-name;
+                icon-color:
+                    !root.enabled ? Theme.text-disabled :
+                    root.danger ? #FFFFFF :
+                    root.active ? Theme.accent-ink : Theme.text-primary;
+            }
+        }
+        if root.label != "": Text {
+            text: root.label;
+            color:
+                !root.enabled ? Theme.text-disabled :
+                root.danger ? #FFFFFF :
+                root.active ? Theme.accent-ink : Theme.text-primary;
+            font-size: 12px;
+            font-weight: root.danger || root.active ? 600 : 500;
+            vertical-alignment: center;
+        }
+    }
+
+    vtb-ta := TouchArea {
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => {
+            if (root.enabled) {
+                root.clicked();
+            }
+        }
+        changed has-hover => {
+            root.hover-changed(
+                self.has-hover && root.tooltip != "",
+                root.tooltip,
+                root.absolute-position.x + root.width / 2,
+                root.absolute-position.y
+            );
+        }
+    }
+}
+
+export component ViewerQualityChip inherits Rectangle {
+    in property <string> label: "";
+    in property <bool> selected: false;
+    callback clicked();
+    callback hover-changed(bool, string, length, length);
+
+    height: 24px;
+    border-radius: Theme.radius-sm;
+    preferred-width: vqc-t.preferred-width + 14px;
+    background:
+        root.selected ? (Theme.is-dark ? #2563EB : #1D4ED8) :
+        vqc-ta.pressed ? Theme.surface-pressed :
+        vqc-ta.has-hover ? Theme.bg-hover : transparent;
+    animate background { duration: Theme.dur-fast; easing: ease-out; }
+
+    vqc-t := Text {
+        text: root.label;
+        color: root.selected ? #FFFFFF : Theme.text-secondary;
+        font-size: 11px;
+        font-weight: root.selected ? 600 : 500;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    vqc-ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+        changed has-hover => {
+            root.hover-changed(
+                self.has-hover,
+                "Calidad: " + root.label,
+                root.absolute-position.x + root.width / 2,
+                root.absolute-position.y
+            );
+        }
+    }
+}

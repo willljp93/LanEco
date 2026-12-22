@@ -1,7 +1,7 @@
 import { Button, LineEdit, ScrollView } from "std-widgets.slint";
 import {
     ChatMessageItem, ChatTabItem, Theme, FluentIcon, IconButton, TooltipBar, AppComboBox,
-    SlashCommandItem, EmojiItem, MentionSuggestionItem,
+    SlashCommandItem, EmojiItem, MentionSuggestionItem, ViewerToolButton, ViewerQualityChip,
 } from "./theme.slint";
 import { MessageBubble } from "./MessageBubble.slint";
 
@@ -34,6 +34,7 @@ export component ChatView inherits Rectangle {
     in-out property <string> editing-preview: "";
     in property <int> quote-highlight-index: -1;
     in property <int> scroll-seq: 0;
+    in property <int> focus-composer-seq: 0;
     in property <int> jump-seq: 0;
     in property <int> active-search-index: -1;
     in-out property <string> draft-text: "";
@@ -169,6 +170,10 @@ export component ChatView inherits Rectangle {
     in-out property <bool> is-nudge-shaking: false;
     in-out property <int> active-quick-react-idx: -1;
 
+    changed focus-composer-seq => {
+        msg-input.focus();
+    }
+
     changed scroll-seq => {
         root.active-quick-react-idx = -1;
         chat-scroll.content-y = Math.min(0px, chat-scroll.visible-height - chat-scroll.content-height);
@@ -192,6 +197,14 @@ export component ChatView inherits Rectangle {
     public function scroll-to-bottom() {
         root.active-quick-react-idx = -1;
         chat-scroll.content-y = Math.min(0px, chat-scroll.visible-height - chat-scroll.content-height);
+    }
+
+    function viewer-hover-tip(show: bool, txt: string, cx: length, ay: length) {
+        if (show) {
+            TooltipBar.show(txt, cx - 16px, ay, 32px, 30px);
+        } else {
+            TooltipBar.hide(txt);
+        }
     }
 
     public function scroll-to-item(item-y: length, item-h: length) {
@@ -1673,8 +1686,8 @@ export component ChatView inherits Rectangle {
 
                         Rectangle {
                             width: root.remote-viewer-maximized
-                                ? Math.max(240px, chat-scroll.visible-width - Theme.space-3 * 2 - 4px)
-                                : Math.min(Math.max(240px, chat-scroll.visible-width - Theme.space-3 * 2 - 12px), 480px);
+                                ? Math.max(280px, chat-scroll.visible-width - Theme.space-3 * 2 - 4px)
+                                : Math.min(Math.max(300px, chat-scroll.visible-width - Theme.space-3 * 2 - 12px), 560px);
                             height: rv-card-col.preferred-height;
                             border-radius: Theme.radius-lg;
                             clip: true;
@@ -1689,76 +1702,94 @@ export component ChatView inherits Rectangle {
                                 width: parent.width;
 
                                 Rectangle {
-                                    height: 36px;
+                                    height: 44px;
                                     background: Theme.surface-low;
                                     HorizontalLayout {
                                         padding-left: 10px;
-                                        padding-right: 8px;
-                                        spacing: 6px;
+                                        padding-right: 10px;
+                                        spacing: 8px;
                                         alignment: space-between;
 
                                         HorizontalLayout {
-                                            spacing: 6px;
+                                            spacing: 7px;
                                             horizontal-stretch: 1;
                                             min-width: 0px;
                                             VerticalLayout {
                                                 alignment: center;
-                                                FluentIcon {
-                                                    width: 14px;
-                                                    height: 14px;
-                                                    icon-name: "eye";
-                                                    icon-color: Theme.accent-ink;
+                                                Rectangle {
+                                                    width: 24px;
+                                                    height: 24px;
+                                                    border-radius: Theme.radius-sm;
+                                                    background: Theme.bg-selected;
+                                                    FluentIcon {
+                                                        width: 14px;
+                                                        height: 14px;
+                                                        icon-name: "eye";
+                                                        icon-color: Theme.accent-ink;
+                                                    }
                                                 }
                                             }
                                             Text {
                                                 text: root.remote-viewer-title != "" ? root.remote-viewer-title : "Asistencia remota";
                                                 color: Theme.text-primary;
-                                                font-size: Theme.type-caption;
-                                                font-weight: 700;
+                                                font-size: 12px;
+                                                font-weight: 600;
                                                 min-width: 0px;
+                                                horizontal-stretch: 1;
                                                 overflow: elide;
                                                 vertical-alignment: center;
                                             }
-                                            Text {
-                                                text: "· Solo ver";
-                                                color: Theme.text-muted;
-                                                font-size: Theme.type-micro;
-                                                vertical-alignment: center;
+                                            VerticalLayout {
+                                                alignment: center;
+                                                Rectangle {
+                                                    height: 20px;
+                                                    preferred-width: rvc-ro.preferred-width + 12px;
+                                                    border-radius: Theme.radius-xs;
+                                                    background: Theme.bg-surface-alt;
+                                                    border-width: 1px;
+                                                    border-color: Theme.border-subtle;
+                                                    rvc-ro := Text {
+                                                        text: "Solo ver";
+                                                        color: Theme.text-secondary;
+                                                        font-size: 10px;
+                                                        font-weight: 600;
+                                                        horizontal-alignment: center;
+                                                        vertical-alignment: center;
+                                                    }
+                                                }
                                             }
                                         }
 
                                         HorizontalLayout {
-                                            spacing: 3px;
-                                            IconButton {
-                                                width: 26px;
-                                                height: 26px;
-                                                icon-size: 13px;
-                                                icon-name: "info";
-                                                tooltip: "Mostrar u ocultar estadísticas";
+                                            spacing: 5px;
+                                            alignment: center;
+                                            ViewerToolButton {
+                                                icon-name: "poll";
+                                                tooltip: root.remote-viewer-show-stats ? "Ocultar estadísticas" : "Mostrar estadísticas";
                                                 active: root.remote-viewer-show-stats;
                                                 clicked => { root.remote-toggle-stats-clicked(); }
+                                                hover-changed(s, t, x, y) => { root.viewer-hover-tip(s, t, x, y); }
                                             }
-                                            IconButton {
-                                                width: 26px;
-                                                height: 26px;
-                                                icon-size: 13px;
+                                            ViewerToolButton {
                                                 icon-name: root.remote-viewer-maximized ? "minimize" : "maximize";
                                                 tooltip: root.remote-viewer-maximized ? "Restaurar vista previa" : "Maximizar en el chat";
                                                 active: root.remote-viewer-maximized;
                                                 clicked => { root.remote-viewer-maximized = !root.remote-viewer-maximized; }
+                                                hover-changed(s, t, x, y) => { root.viewer-hover-tip(s, t, x, y); }
                                             }
-                                            IconButton {
-                                                width: 26px;
-                                                height: 26px;
-                                                icon-size: 13px;
+                                            ViewerToolButton {
                                                 icon-name: "external";
                                                 tooltip: "Separar a ventana propia";
                                                 clicked => { root.remote-detach-viewer-clicked(); }
+                                                hover-changed(s, t, x, y) => { root.viewer-hover-tip(s, t, x, y); }
                                             }
-                                            Button {
-                                                text: "Cortar";
-                                                primary: true;
+                                            ViewerToolButton {
+                                                icon-name: "stop";
+                                                label: "Cortar";
+                                                tooltip: "Terminar la sesión remota";
+                                                danger: true;
                                                 clicked => { root.remote-stop-clicked(); }
+                                                hover-changed(s, t, x, y) => { root.viewer-hover-tip(s, t, x, y); }
                                             }
                                         }
                                     }
@@ -1771,8 +1802,8 @@ export component ChatView inherits Rectangle {
 
                                 Rectangle {
                                     height: root.remote-viewer-maximized
-                                        ? Math.max(270px, chat-scroll.visible-height - 130px)
-                                        : 240px;
+                                        ? Math.max(270px, chat-scroll.visible-height - 140px)
+                                        : 260px;
                                     background: Theme.is-dark ? #0B0D12 : #111827;
                                     clip: true;
 
@@ -1788,13 +1819,15 @@ export component ChatView inherits Rectangle {
                                     if root.remote-viewer-show-stats && root.remote-viewer-stats != "": Rectangle {
                                         x: 8px;
                                         y: 8px;
-                                        width: Math.min(parent.width - 16px, rvc-stat-t.preferred-width + 14px);
-                                        height: 22px;
+                                        width: Math.min(parent.width - 16px, rvc-stat-t.preferred-width + 16px);
+                                        height: 24px;
                                         border-radius: Theme.radius-sm;
-                                        background: #000000C8;
+                                        background: #0F172AD8;
+                                        border-width: 1px;
+                                        border-color: #FFFFFF22;
                                         rvc-stat-t := Text {
                                             text: root.remote-viewer-stats;
-                                            color: #E2E8F0;
+                                            color: #F1F5F9;
                                             font-size: 11px;
                                             horizontal-alignment: center;
                                             vertical-alignment: center;
@@ -1804,10 +1837,12 @@ export component ChatView inherits Rectangle {
                                     if root.remote-viewer-status != "": Rectangle {
                                         x: (parent.width - self.width) / 2;
                                         y: parent.height - self.height - 8px;
-                                        width: Math.min(parent.width - 16px, rvc-st-t.preferred-width + 16px);
-                                        height: 24px;
+                                        width: Math.min(parent.width - 16px, rvc-st-t.preferred-width + 18px);
+                                        height: 26px;
                                         border-radius: Theme.radius-sm;
-                                        background: #000000B0;
+                                        background: #0F172AD8;
+                                        border-width: 1px;
+                                        border-color: #FFFFFF22;
                                         rvc-st-t := Text {
                                             text: root.remote-viewer-status;
                                             color: #FFFFFF;
@@ -1825,55 +1860,98 @@ export component ChatView inherits Rectangle {
                                 }
 
                                 Rectangle {
-                                    height: 38px;
+                                    height: 44px;
                                     background: Theme.surface-low;
                                     HorizontalLayout {
-                                        padding-left: 8px;
-                                        padding-right: 8px;
-                                        spacing: 6px;
+                                        padding-left: 10px;
+                                        padding-right: 10px;
+                                        spacing: 8px;
                                         alignment: space-between;
 
                                         HorizontalLayout {
                                             spacing: 4px;
-                                            Button {
-                                                text: root.remote-viewer-fit ? "1:1" : "Ajustar";
+                                            alignment: center;
+                                            ViewerToolButton {
+                                                icon-name: root.remote-viewer-fit ? "maximize" : "monitor";
+                                                label: root.remote-viewer-fit ? "1:1" : "Ajustar";
+                                                tooltip: root.remote-viewer-fit
+                                                    ? "Cambiar a escala 1:1 para activar el zoom"
+                                                    : "Ajustar la imagen al ancho del visor";
                                                 clicked => {
                                                     root.remote-viewer-fit = !root.remote-viewer-fit;
                                                     if (root.remote-viewer-fit) {
                                                         root.remote-viewer-zoom = 1.0;
                                                     }
                                                 }
+                                                hover-changed(s, t, x, y) => { root.viewer-hover-tip(s, t, x, y); }
                                             }
-                                            Button {
-                                                text: "−";
+                                            ViewerToolButton {
+                                                label: "−";
+                                                tooltip: root.remote-viewer-fit
+                                                    ? "Zoom disponible al pulsar 1:1"
+                                                    : "Reducir zoom";
                                                 enabled: !root.remote-viewer-fit;
                                                 clicked => {
                                                     root.remote-viewer-zoom = Math.max(0.5, root.remote-viewer-zoom - 0.25);
                                                 }
+                                                hover-changed(s, t, x, y) => { root.viewer-hover-tip(s, t, x, y); }
                                             }
-                                            Button {
-                                                text: "+";
+                                            ViewerToolButton {
+                                                label: "+";
+                                                tooltip: root.remote-viewer-fit
+                                                    ? "Zoom disponible al pulsar 1:1"
+                                                    : "Aumentar zoom";
                                                 enabled: !root.remote-viewer-fit;
                                                 clicked => {
                                                     root.remote-viewer-zoom = Math.min(3.0, root.remote-viewer-zoom + 0.25);
                                                 }
+                                                hover-changed(s, t, x, y) => { root.viewer-hover-tip(s, t, x, y); }
                                             }
                                         }
 
                                         HorizontalLayout {
                                             spacing: 6px;
-                                            Text {
+                                            alignment: center;
+                                            if rv-card-col.width >= 520px: Text {
                                                 text: "Calidad";
                                                 color: Theme.text-secondary;
-                                                font-size: Theme.type-micro;
+                                                font-size: Theme.type-caption;
                                                 vertical-alignment: center;
                                             }
-                                            AppComboBox {
-                                                width: 112px;
-                                                dropdown-key: "rv-inline-quality";
-                                                model: ["Automática", "Bajo", "Medio", "Alto"];
-                                                current-index <=> root.remote-viewer-quality-index;
-                                                selected(idx) => { root.remote-quality-changed(idx); }
+                                            Rectangle {
+                                                height: 30px;
+                                                border-radius: Theme.radius-md;
+                                                background: Theme.is-dark ? #FFFFFF10 : #0000000A;
+                                                border-width: 1px;
+                                                border-color: Theme.border-subtle;
+                                                HorizontalLayout {
+                                                    padding: 3px;
+                                                    spacing: 2px;
+                                                    ViewerQualityChip {
+                                                        label: rv-card-col.width >= 470px ? "Automática" : "Auto";
+                                                        selected: root.remote-viewer-quality-index == 0;
+                                                        clicked => { root.remote-viewer-quality-index = 0; root.remote-quality-changed(0); }
+                                                        hover-changed(s, t, x, y) => { root.viewer-hover-tip(s, t, x, y); }
+                                                    }
+                                                    ViewerQualityChip {
+                                                        label: "Bajo";
+                                                        selected: root.remote-viewer-quality-index == 1;
+                                                        clicked => { root.remote-viewer-quality-index = 1; root.remote-quality-changed(1); }
+                                                        hover-changed(s, t, x, y) => { root.viewer-hover-tip(s, t, x, y); }
+                                                    }
+                                                    ViewerQualityChip {
+                                                        label: "Medio";
+                                                        selected: root.remote-viewer-quality-index == 2;
+                                                        clicked => { root.remote-viewer-quality-index = 2; root.remote-quality-changed(2); }
+                                                        hover-changed(s, t, x, y) => { root.viewer-hover-tip(s, t, x, y); }
+                                                    }
+                                                    ViewerQualityChip {
+                                                        label: "Alto";
+                                                        selected: root.remote-viewer-quality-index == 3;
+                                                        clicked => { root.remote-viewer-quality-index = 3; root.remote-quality-changed(3); }
+                                                        hover-changed(s, t, x, y) => { root.viewer-hover-tip(s, t, x, y); }
+                                                    }
+                                                }
                                             }
                                         }
                                     }

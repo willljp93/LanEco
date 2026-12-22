@@ -1,9 +1,12 @@
 use crate::core::remote::{
-    AccelPreference, CodecCapEntry, CodecCaps, CodecPreference, NegotiatedCodec,
-    REMOTE_FLAG_KEYFRAME, REMOTE_FLAG_RAW_FALLBACK, REMOTE_FLAG_SW_FALLBACK, RemoteSourceInfo,
-    RemoteSourceKind, VideoCodec,
+    AccelPreference, CodecCapEntry, CodecCaps, CodecPreference, EncoderFallbackAction,
+    EncoderStage, EncoderStallTracker, NegotiatedCodec, REMOTE_FLAG_KEYFRAME,
+    REMOTE_FLAG_RAW_FALLBACK, REMOTE_FLAG_SW_FALLBACK, RemoteSourceInfo, RemoteSourceKind,
+    VideoCodec,
 };
 use anyhow::{Result, anyhow};
+use std::time::Instant;
+use tracing::{info, warn};
 
 /// Resultado de un paso de captura en vivo.
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -738,6 +741,13 @@ mod impl_os {
             let mut desc = D3D11_TEXTURE2D_DESC::default();
             unsafe { desktop_tex.GetDesc(&mut desc) };
 
+            if desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM {
+                unsafe {
+                    let _ = self.duplication.ReleaseFrame();
+                }
+                return Err(anyhow!("DXGI_FORMAT_UNSUPPORTED:{:?}", desc.Format));
+            }
+
             if self.staging.is_none()
                 || self.staging_w != desc.Width
                 || self.staging_h != desc.Height
@@ -1201,10 +1211,28 @@ mod impl_os {
             for (is_hw, activate) in attempts {
                 match Self::try_activate(&activate, codec, is_hw, w, h, fps, bitrate_kbps) {
                     Ok(mut enc) => {
+                        info!(
+                            codec = %codec.label(),
+                            hw = is_hw,
+                            width = w,
+                            height = h,
+                            fps,
+                            bitrate_kbps,
+                            "Codificador Media Foundation inicializado"
+                        );
                         enc._guard = guard;
                         return Ok(enc);
                     }
                     Err(e) => {
+                        warn!(
+                            codec = %codec.label(),
+                            hw = is_hw,
+                            width = w,
+                            height = h,
+                            fps,
+                            error = %e,
+                            "Intento de codificador Media Foundation falló"
+                        );
                         last_err = e;
                     }
                 }
@@ -1372,16 +1400,21 @@ mod impl_os {
             if let Some(event_gen_ref) = event_gen {
                 let mut pending_out: Option<IMFSample> = None;
                 let mut guard_iters = 0usize;
+                // Usar siempre MF_EVENT_FLAG_NO_WAIT (1) para evitar bloqueo permanente si un
+                // driver HW asíncrono nunca emite METransformNeedInput.
                 while self.async_need_input == 0 && guard_iters < 32 {
                     guard_iters += 1;
-                    let flags = if guard_iters == 1 {
-                        MEDIA_EVENT_GENERATOR_GET_EVENT_FLAGS(0)
-                    } else {
-                        MEDIA_EVENT_GENERATOR_GET_EVENT_FLAGS(1)
-                    };
-                    let ev: IMFMediaEvent = match unsafe { event_gen_ref.GetEvent(flags) } {
+                    let ev: IMFMediaEvent = match unsafe {
+                        event_gen_ref.GetEvent(MEDIA_EVENT_GENERATOR_GET_EVENT_FLAGS(1))
+                    } {
                         Ok(ev) => ev,
-                        Err(e) if e.code() == MF_E_NO_EVENTS_AVAILABLE => break,
+                        Err(e) if e.code() == MF_E_NO_EVENTS_AVAILABLE => {
+                            if guard_iters <= 8 {
+                                std::thread::sleep(std::time::Duration::from_millis(1));
+                                continue;
+                            }
+                            break;
+                        }
                         Err(e) => {
                             return Err(anyhow!("Error esperando METransformNeedInput: {e}"));
                         }
@@ -1415,12 +1448,18 @@ mod impl_os {
                 self.async_need_input -= 1;
 
                 let mut out_sample: Option<IMFSample> = pending_out;
-                for _ in 0..16 {
+                for poll_i in 0..16 {
                     let ev = match unsafe {
                         event_gen_ref.GetEvent(MEDIA_EVENT_GENERATOR_GET_EVENT_FLAGS(1))
                     } {
                         Ok(ev) => ev,
-                        Err(e) if e.code() == MF_E_NO_EVENTS_AVAILABLE => break,
+                        Err(e) if e.code() == MF_E_NO_EVENTS_AVAILABLE => {
+                            if out_sample.is_none() && poll_i < 6 {
+                                std::thread::sleep(std::time::Duration::from_millis(1));
+                                continue;
+                            }
+                            break;
+                        }
                         Err(e) => return Err(anyhow!("GetEvent salida encoder falló: {e}")),
                     };
                     let et = unsafe { ev.GetType() }.unwrap_or(0);
@@ -1523,10 +1562,25 @@ mod impl_os {
             for (is_hw, act) in attempts {
                 match Self::try_activate(&act, codec, is_hw, w, h) {
                     Ok(mut dec) => {
+                        info!(
+                            codec = %codec.label(),
+                            hw = is_hw,
+                            width = w,
+                            height = h,
+                            "Decodificador Media Foundation inicializado"
+                        );
                         dec._guard = guard;
                         return Ok(dec);
                     }
                     Err(e) => {
+                        warn!(
+                            codec = %codec.label(),
+                            hw = is_hw,
+                            width = w,
+                            height = h,
+                            error = %e,
+                            "Intento de decodificador Media Foundation falló"
+                        );
                         last_err = e;
                     }
                 }
@@ -1680,14 +1734,12 @@ mod impl_os {
             if let Some(event_gen_ref) = event_gen {
                 let mut latest: Option<(u32, u32, Vec<u8>)> = None;
                 let mut iters = 0usize;
+                // Siempre no bloqueante para no congelar el loop de eventos de red.
                 while self.async_need_input == 0 && iters < 32 {
                     iters += 1;
-                    let flags = if iters == 1 {
-                        MEDIA_EVENT_GENERATOR_GET_EVENT_FLAGS(0)
-                    } else {
-                        MEDIA_EVENT_GENERATOR_GET_EVENT_FLAGS(1)
-                    };
-                    let ev = match unsafe { event_gen_ref.GetEvent(flags) } {
+                    let ev = match unsafe {
+                        event_gen_ref.GetEvent(MEDIA_EVENT_GENERATOR_GET_EVENT_FLAGS(1))
+                    } {
                         Ok(ev) => ev,
                         Err(e) if e.code() == MF_E_NO_EVENTS_AVAILABLE => break,
                         Err(e) => return Err(anyhow!("Error esperando entrada decoder: {e}")),
@@ -1771,36 +1823,106 @@ mod impl_os {
         dxgi: Option<DxgiCaptureSession>,
         use_gdi_fallback: bool,
         gdi_notice_sent: bool,
+        gdi_reason: String,
         encoder: Option<MfVideoEncoder>,
         negotiated: NegotiatedCodec,
+        active_codec: VideoCodec,
+        active_prefer_hw: bool,
+        stall_tracker: EncoderStallTracker,
+        pending_codec_switch: Option<(NegotiatedCodec, String)>,
+        last_error: String,
         cur_w: u32,
         cur_h: u32,
         cur_fps: u32,
         cur_kbps: u32,
         bgra_scratch: Vec<u8>,
         last_frame: Option<(u32, u32, Vec<u8>, bool)>,
-        enc_err_streak: u32,
     }
 
     impl RemoteCapturePipeline {
         pub fn new(source: RemoteSourceInfo, negotiated: NegotiatedCodec) -> Self {
-            let dxgi = DxgiCaptureSession::open(&source).ok();
+            let mut gdi_reason = String::new();
+            let dxgi = match DxgiCaptureSession::open(&source) {
+                Ok(s) => {
+                    info!(
+                        source = %source.name,
+                        w = source.width,
+                        h = source.height,
+                        "Captura DXGI Desktop Duplication iniciada"
+                    );
+                    Some(s)
+                }
+                Err(e) => {
+                    gdi_reason = e.to_string();
+                    warn!(
+                        source = %source.name,
+                        error = %e,
+                        "DXGI no disponible; usando captura compatible GDI"
+                    );
+                    None
+                }
+            };
             let use_gdi_fallback = dxgi.is_none();
-            let encoder = MfVideoEncoder::new(
-                negotiated.codec,
-                negotiated.encode_hw,
+            let already_sw_h264 = negotiated.codec == VideoCodec::H264 && !negotiated.encode_hw;
+            let mut stall_tracker = EncoderStallTracker::new(Instant::now(), already_sw_h264);
+            let mut active_codec = negotiated.codec;
+            let mut active_prefer_hw = negotiated.encode_hw;
+            let mut pending_codec_switch = None;
+            let mut last_error = gdi_reason.clone();
+            let encoder = match MfVideoEncoder::new(
+                active_codec,
+                active_prefer_hw,
                 negotiated.target_width,
                 negotiated.target_height,
                 negotiated.target_fps,
                 negotiated.bitrate_kbps,
-            )
-            .ok();
+            ) {
+                Ok(enc) => Some(enc),
+                Err(e) => {
+                    last_error = e.to_string();
+                    warn!(
+                        codec = %active_codec.label(),
+                        hw = active_prefer_hw,
+                        error = %e,
+                        "Fallo inicializando codificador negociado; probando H.264 por software"
+                    );
+                    stall_tracker.force_software_h264(last_error.clone(), Instant::now());
+                    active_codec = VideoCodec::H264;
+                    active_prefer_hw = false;
+                    let mut sw_neg = negotiated.clone();
+                    sw_neg.codec = VideoCodec::H264;
+                    sw_neg.encode_hw = false;
+                    sw_neg.decode_hw = false;
+                    let notice = format!(
+                        "No se pudo iniciar {} ({}); cambiando a H.264 por software.",
+                        negotiated.codec.label(),
+                        if negotiated.encode_hw { "HW" } else { "SW" }
+                    );
+                    sw_neg.fallback_notice = Some(notice.clone());
+                    pending_codec_switch = Some((sw_neg, notice));
+                    MfVideoEncoder::new(
+                        VideoCodec::H264,
+                        false,
+                        negotiated.target_width,
+                        negotiated.target_height,
+                        negotiated.target_fps,
+                        negotiated.bitrate_kbps,
+                    )
+                    .ok()
+                }
+            };
             Self {
                 source,
                 dxgi,
                 use_gdi_fallback,
                 gdi_notice_sent: false,
+                gdi_reason,
                 encoder,
+                active_codec,
+                active_prefer_hw,
+                stall_tracker,
+                pending_codec_switch,
+                last_error,
                 cur_w: negotiated.target_width,
                 cur_h: negotiated.target_height,
                 cur_fps: negotiated.target_fps,
@@ -1808,20 +1930,79 @@ mod impl_os {
                 negotiated,
                 bgra_scratch: Vec::new(),
                 last_frame: None,
-                enc_err_streak: 0,
             }
+        }
+
+        pub fn capture_backend_label(&self) -> &'static str {
+            if self.use_gdi_fallback { "GDI" } else { "DXGI" }
+        }
+
+        pub fn active_codec(&self) -> VideoCodec {
+            self.active_codec
+        }
+
+        pub fn active_encode_hw(&self) -> bool {
+            self.encoder.as_ref().is_some_and(|e| e.is_hw)
+        }
+
+        pub fn last_error(&self) -> &str {
+            &self.last_error
         }
 
         pub fn take_gdi_fallback_notice(&mut self) -> Option<String> {
             if self.use_gdi_fallback && !self.gdi_notice_sent {
                 self.gdi_notice_sent = true;
-                Some(
-                    "Captura en modo compatible GDI (DXGI Desktop Duplication no disponible)."
-                        .to_string(),
-                )
+                if self.gdi_reason.is_empty() {
+                    Some(
+                        "Captura en modo compatible GDI (DXGI Desktop Duplication no disponible)."
+                            .to_string(),
+                    )
+                } else {
+                    Some(format!(
+                        "Captura en modo compatible GDI ({}).",
+                        self.gdi_reason
+                    ))
+                }
             } else {
                 None
             }
+        }
+
+        pub fn take_codec_switch_notice(&mut self) -> Option<(NegotiatedCodec, String)> {
+            self.pending_codec_switch.take()
+        }
+
+        pub fn force_software_h264(&mut self, reason: &str) {
+            if self
+                .stall_tracker
+                .force_software_h264(reason.to_string(), Instant::now())
+                || self.active_codec != VideoCodec::H264
+                || self.active_prefer_hw
+            {
+                self.apply_switch_to_sw_h264(reason);
+            }
+        }
+
+        fn apply_switch_to_sw_h264(&mut self, reason: &str) {
+            warn!(
+                from_codec = %self.active_codec.label(),
+                from_hw = self.active_prefer_hw,
+                reason,
+                "Cambiando codificador remoto a H.264 por software sin cortar sesión"
+            );
+            self.active_codec = VideoCodec::H264;
+            self.active_prefer_hw = false;
+            self.encoder = None;
+            self.last_error = reason.to_string();
+            let mut sw_neg = self.negotiated.clone();
+            sw_neg.codec = VideoCodec::H264;
+            sw_neg.encode_hw = false;
+            sw_neg.decode_hw = false;
+            let notice = format!(
+                "Cambiando a H.264 por software para recuperar la imagen ({reason})."
+            );
+            sw_neg.fallback_notice = Some(notice.clone());
+            self.pending_codec_switch = Some((sw_neg, notice));
         }
 
         pub fn reconfigure_quality(&mut self, max_w: u32, max_h: u32, fps: u32, kbps: u32) {
@@ -1841,7 +2022,6 @@ mod impl_os {
                 self.cur_w = max_w;
                 self.cur_h = max_h;
                 self.encoder = None;
-                self.enc_err_streak = 0;
             }
         }
 
@@ -1854,7 +2034,11 @@ mod impl_os {
                 if self.dxgi.is_none() {
                     match DxgiCaptureSession::open(&self.source) {
                         Ok(s) => self.dxgi = Some(s),
-                        Err(_) => self.use_gdi_fallback = true,
+                        Err(e) => {
+                            self.gdi_reason = e.to_string();
+                            self.last_error = self.gdi_reason.clone();
+                            self.use_gdi_fallback = true;
+                        }
                     }
                 }
                 if let Some(ref mut session) = self.dxgi {
@@ -1865,6 +2049,24 @@ mod impl_os {
                         &mut self.bgra_scratch,
                     ) {
                         Ok(step) => step,
+                        Err(e) if e.to_string().contains("DXGI_FORMAT_UNSUPPORTED") => {
+                            let reason = format!(
+                                "Monitor con formato HDR o 10 bits ({e}); captura compatible GDI."
+                            );
+                            warn!(error = %e, "Monitor HDR/10-bit detectado; pasando a GDI");
+                            self.dxgi = None;
+                            self.gdi_reason = reason.clone();
+                            self.last_error = reason;
+                            self.use_gdi_fallback = true;
+                            let (w, h, bgra, black) =
+                                capture_gdi_fallback(&self.source, self.cur_w, self.cur_h)?;
+                            CaptureStep::Frame {
+                                width: w,
+                                height: h,
+                                bgra,
+                                all_black: black,
+                            }
+                        }
                         Err(e) if e.to_string().contains("DXGI_ACCESS_LOST") => {
                             self.dxgi = None;
                             std::thread::sleep(std::time::Duration::from_millis(80));
@@ -1878,6 +2080,8 @@ mod impl_os {
                                 self.dxgi = Some(fresh);
                                 res
                             } else {
+                                self.gdi_reason = "Acceso DXGI perdido; usando GDI.".to_string();
+                                self.last_error = self.gdi_reason.clone();
                                 self.use_gdi_fallback = true;
                                 return Ok(None);
                             }
@@ -1935,27 +2139,55 @@ mod impl_os {
                 }
             };
 
-            if self
-                .encoder
-                .as_ref()
-                .is_none_or(|e| e.width != w || e.height != h)
+            if self.stall_tracker.stage() != EncoderStage::RawCompatible
+                && self
+                    .encoder
+                    .as_ref()
+                    .is_none_or(|e| e.width != w || e.height != h)
             {
-                self.encoder = MfVideoEncoder::new(
-                    self.negotiated.codec,
-                    self.negotiated.encode_hw,
+                match MfVideoEncoder::new(
+                    self.active_codec,
+                    self.active_prefer_hw,
                     w,
                     h,
                     self.cur_fps,
                     self.cur_kbps,
-                )
-                .ok();
-                self.enc_err_streak = 0;
+                ) {
+                    Ok(enc) => {
+                        self.encoder = Some(enc);
+                    }
+                    Err(e) => {
+                        let msg = e.to_string();
+                        self.last_error = msg.clone();
+                        match self.stall_tracker.escalate(Instant::now()) {
+                            EncoderFallbackAction::SwitchToSoftwareH264 => {
+                                self.apply_switch_to_sw_h264(&msg);
+                                self.encoder = MfVideoEncoder::new(
+                                    VideoCodec::H264,
+                                    false,
+                                    w,
+                                    h,
+                                    self.cur_fps,
+                                    self.cur_kbps,
+                                )
+                                .ok();
+                            }
+                            EncoderFallbackAction::SwitchToRawCompatible
+                            | EncoderFallbackAction::None => {
+                                warn!(error = %msg, "Pasando a respaldo compatible RGB565+RLE");
+                                self.encoder = None;
+                            }
+                        }
+                    }
+                }
             }
 
-            if let Some(ref mut enc) = self.encoder {
+            if self.stall_tracker.stage() != EncoderStage::RawCompatible
+                && let Some(ref mut enc) = self.encoder
+            {
                 match enc.encode(&bgra, pts_100ns, force_keyframe) {
                     Ok(Some((bytes, is_kf))) => {
-                        self.enc_err_streak = 0;
+                        self.stall_tracker.record_emitted();
                         let mut flags = 0u8;
                         if is_kf || force_keyframe {
                             flags |= REMOTE_FLAG_KEYFRAME;
@@ -1975,15 +2207,44 @@ mod impl_os {
                         )));
                     }
                     Ok(None) => {
-                        self.enc_err_streak = 0;
-                        return Ok(None);
-                    }
-                    Err(_) => {
-                        self.enc_err_streak = self.enc_err_streak.saturating_add(1);
-                        if self.enc_err_streak < 3 {
+                        match self.stall_tracker.record_empty_tick(Instant::now()) {
+                            EncoderFallbackAction::SwitchToSoftwareH264 => {
+                                let reason = self.stall_tracker.last_error.clone();
+                                self.apply_switch_to_sw_h264(&reason);
+                            }
+                            EncoderFallbackAction::SwitchToRawCompatible => {
+                                warn!(
+                                    "Codificador H.264 SW no emitió frames; pasando a RGB565+RLE"
+                                );
+                                self.last_error = self.stall_tracker.last_error.clone();
+                                self.encoder = None;
+                            }
+                            EncoderFallbackAction::None => return Ok(None),
+                        }
+                        if self.stall_tracker.stage() != EncoderStage::RawCompatible {
                             return Ok(None);
                         }
-                        self.encoder = None;
+                    }
+                    Err(e) => {
+                        let msg = e.to_string();
+                        self.last_error = msg.clone();
+                        warn!(
+                            codec = %self.active_codec.label(),
+                            hw = enc.is_hw,
+                            error = %msg,
+                            "Error codificando frame remoto"
+                        );
+                        match self.stall_tracker.record_error(&msg, Instant::now()) {
+                            EncoderFallbackAction::SwitchToSoftwareH264 => {
+                                self.apply_switch_to_sw_h264(&msg);
+                                return Ok(None);
+                            }
+                            EncoderFallbackAction::SwitchToRawCompatible => {
+                                warn!("Pasando a respaldo compatible RGB565+RLE tras errores SW");
+                                self.encoder = None;
+                            }
+                            EncoderFallbackAction::None => return Ok(None),
+                        }
                     }
                 }
             }
@@ -2037,6 +2298,7 @@ mod impl_os {
 
         pub fn decode(
             &mut self,
+            codec: VideoCodec,
             flags: u8,
             width: u32,
             height: u32,
@@ -2045,6 +2307,15 @@ mod impl_os {
             if (flags & REMOTE_FLAG_RAW_FALLBACK) != 0 {
                 self.last_dec_hw = false;
                 return decode_remote_frame_rgb565_rle(payload).map(Some);
+            }
+            if self.codec != codec {
+                info!(
+                    old_codec = %self.codec.label(),
+                    new_codec = %codec.label(),
+                    "Cambiando decodificador remoto al códec entrante"
+                );
+                self.codec = codec;
+                self.decoder = None;
             }
             if self.decoder.is_none() {
                 self.decoder = MfVideoDecoder::new(self.codec, self.prefer_hw, width, height).ok();
@@ -2060,6 +2331,12 @@ mod impl_os {
             match dec.decode(payload, self.pts_counter) {
                 Ok(res) => Ok(res),
                 Err(e) => {
+                    warn!(
+                        codec = %self.codec.label(),
+                        hw = dec.is_hw,
+                        error = %e,
+                        "Error decodificando frame remoto; reiniciando decodificador"
+                    );
                     self.decoder = None;
                     Err(e)
                 }
@@ -2126,6 +2403,8 @@ mod impl_os {
     pub struct RemoteCapturePipeline {
         cur_w: u32,
         cur_h: u32,
+        active_codec: VideoCodec,
+        last_error: String,
     }
 
     impl RemoteCapturePipeline {
@@ -2133,11 +2412,38 @@ mod impl_os {
             Self {
                 cur_w: negotiated.target_width,
                 cur_h: negotiated.target_height,
+                active_codec: negotiated.codec,
+                last_error: String::new(),
             }
+        }
+
+        pub fn capture_backend_label(&self) -> &'static str {
+            "Compat"
+        }
+
+        pub fn active_codec(&self) -> VideoCodec {
+            self.active_codec
+        }
+
+        pub fn active_encode_hw(&self) -> bool {
+            false
+        }
+
+        pub fn last_error(&self) -> &str {
+            &self.last_error
         }
 
         pub fn take_gdi_fallback_notice(&mut self) -> Option<String> {
             None
+        }
+
+        pub fn take_codec_switch_notice(&mut self) -> Option<(NegotiatedCodec, String)> {
+            None
+        }
+
+        pub fn force_software_h264(&mut self, reason: &str) {
+            self.active_codec = VideoCodec::H264;
+            self.last_error = reason.to_string();
         }
 
         pub fn reconfigure_quality(&mut self, max_w: u32, max_h: u32, _fps: u32, _kbps: u32) {
@@ -2175,8 +2481,13 @@ mod impl_os {
             Self
         }
 
+        pub fn is_hw(&self) -> bool {
+            false
+        }
+
         pub fn decode(
             &mut self,
+            _codec: VideoCodec,
             flags: u8,
             _width: u32,
             _height: u32,

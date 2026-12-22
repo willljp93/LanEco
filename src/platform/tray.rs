@@ -1,18 +1,98 @@
 use crate::core::protocol::PresenceStatus;
 use anyhow::{Context, Result};
 use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::thread::ThreadId;
 use tray_icon::menu::{
     CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Submenu,
 };
-use tray_icon::{Icon, MouseButton, TrayIcon, TrayIconBuilder, TrayIconEvent};
+use tray_icon::{
+    Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
+};
 
 const TRAY_ICON_RGBA: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/tray_icon.rgba"));
+pub const TRAY_SEND_MSG_MENU_LABEL: &str = "Enviar mensaje a…";
+pub const TRAY_NO_PEERS_LABEL: &str = "Sin clientes conectados";
+const TRAY_DM_ID_PREFIX: &str = "dm:";
+const TRAY_DM_EMPTY_ID: &str = "dm:__empty__";
+const MAX_TRAY_PEERS: usize = 32;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrayPeerEntry {
+    pub peer_id: String,
+    pub nickname: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrayPeerMenuSpec {
+    pub menu_id: String,
+    pub label: String,
+    pub enabled: bool,
+}
+
+pub fn build_peer_submenu_entries(peers: &[TrayPeerEntry]) -> Vec<TrayPeerMenuSpec> {
+    let mut seen_ids = HashSet::new();
+    let mut clean: Vec<(String, String)> = Vec::new();
+    for p in peers {
+        let id = p.peer_id.trim();
+        if id.is_empty() || !seen_ids.insert(id.to_string()) {
+            continue;
+        }
+        let nick = p.nickname.trim();
+        let display = if nick.is_empty() { id } else { nick };
+        clean.push((id.to_string(), display.to_string()));
+    }
+    if clean.is_empty() {
+        return vec![TrayPeerMenuSpec {
+            menu_id: TRAY_DM_EMPTY_ID.to_string(),
+            label: TRAY_NO_PEERS_LABEL.to_string(),
+            enabled: false,
+        }];
+    }
+    clean.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()).then_with(|| a.0.cmp(&b.0)));
+    clean.truncate(MAX_TRAY_PEERS);
+
+    let mut nick_counts: HashMap<String, usize> = HashMap::new();
+    for (_, label) in &clean {
+        *nick_counts.entry(label.to_lowercase()).or_insert(0) += 1;
+    }
+
+    clean
+        .into_iter()
+        .map(|(peer_id, label)| {
+            let final_label = if nick_counts.get(&label.to_lowercase()).copied().unwrap_or(0) > 1 {
+                let short: String = peer_id.chars().take(4).collect();
+                format!("{label} ({short})")
+            } else {
+                label
+            };
+            TrayPeerMenuSpec {
+                menu_id: format!("{TRAY_DM_ID_PREFIX}{peer_id}"),
+                label: final_label,
+                enabled: true,
+            }
+        })
+        .collect()
+}
+
+pub fn parse_peer_menu_id(id: &str) -> Option<String> {
+    if id == TRAY_DM_EMPTY_ID {
+        return None;
+    }
+    let rest = id.strip_prefix(TRAY_DM_ID_PREFIX)?;
+    if rest.is_empty() {
+        None
+    } else {
+        Some(rest.to_string())
+    }
+}
 
 #[derive(Debug, Clone)]
 pub enum TrayAction {
     ShowWindow,
+    OpenPrivateChat { peer_id: String },
+    RefreshPeers,
     SetStatus(PresenceStatus),
     ToggleMute(bool),
     Quit,
@@ -21,6 +101,8 @@ pub enum TrayAction {
 struct TrayInner {
     tray: TrayIcon,
     mute_item: CheckMenuItem,
+    msg_sub: Submenu,
+    peer_items: Vec<MenuItem>,
 }
 
 thread_local! {
@@ -33,6 +115,8 @@ struct TraySyncState {
     muted: bool,
     unread: usize,
     active: bool,
+    peer_specs: Vec<TrayPeerMenuSpec>,
+    rendered_peer_specs: Vec<TrayPeerMenuSpec>,
 }
 
 /// Thread-safe (`Send + Sync`) handle for controlling the Windows system tray icon.
@@ -74,13 +158,20 @@ fn format_tooltip(profile_name: &str, unread: usize) -> String {
 }
 
 fn apply_state_on_ui_thread(state: &Arc<Mutex<TraySyncState>>) {
-    let Ok(guard) = state.lock() else {
+    let Ok(mut guard) = state.lock() else {
         return;
     };
     let active = guard.active;
     let muted = guard.muted;
     let unread = guard.unread;
     let profile_name = guard.profile_name.clone();
+    let specs_to_apply = if guard.peer_specs != guard.rendered_peer_specs {
+        let next = guard.peer_specs.clone();
+        guard.rendered_peer_specs = next.clone();
+        Some(next)
+    } else {
+        None
+    };
     drop(guard);
 
     TRAY_INNER.with(|cell| {
@@ -88,11 +179,22 @@ fn apply_state_on_ui_thread(state: &Arc<Mutex<TraySyncState>>) {
             *cell.borrow_mut() = None;
             return;
         }
-        if let Some(inner) = cell.borrow().as_ref() {
+        if let Some(inner) = cell.borrow_mut().as_mut() {
             inner.mute_item.set_checked(muted);
             let _ = inner
                 .tray
                 .set_tooltip(Some(format_tooltip(&profile_name, unread)));
+            if let Some(specs) = specs_to_apply {
+                for old in inner.peer_items.drain(..) {
+                    let _ = inner.msg_sub.remove(&old);
+                }
+                for spec in specs {
+                    let item = MenuItem::with_id(spec.menu_id, spec.label, spec.enabled, None);
+                    if inner.msg_sub.append(&item).is_ok() {
+                        inner.peer_items.push(item);
+                    }
+                }
+            }
         }
     });
 }
@@ -108,6 +210,20 @@ impl TrayController {
 
         let menu = Menu::new();
         let open_item = MenuItem::new("Abrir LanEco", true, None);
+        let msg_sub = Submenu::new(TRAY_SEND_MSG_MENU_LABEL, true);
+        let initial_specs = build_peer_submenu_entries(&[]);
+        let mut peer_items = Vec::with_capacity(initial_specs.len());
+        for spec in &initial_specs {
+            let item = MenuItem::with_id(
+                spec.menu_id.clone(),
+                spec.label.clone(),
+                spec.enabled,
+                None,
+            );
+            msg_sub.append(&item)?;
+            peer_items.push(item);
+        }
+
         let status_sub = Submenu::new("Estado", true);
         let s_avail = MenuItem::new("Disponible", true, None);
         let s_away = MenuItem::new("Ausente", true, None);
@@ -121,6 +237,7 @@ impl TrayController {
         menu.append_items(&[
             &open_item,
             &PredefinedMenuItem::separator(),
+            &msg_sub,
             &status_sub,
             &mute_item,
             &PredefinedMenuItem::separator(),
@@ -151,10 +268,17 @@ impl TrayController {
             muted: initial_muted,
             unread: 0,
             active: true,
+            peer_specs: initial_specs.clone(),
+            rendered_peer_specs: initial_specs,
         }));
 
         TRAY_INNER.with(|cell| {
-            *cell.borrow_mut() = Some(TrayInner { tray, mute_item });
+            *cell.borrow_mut() = Some(TrayInner {
+                tray,
+                mute_item,
+                msg_sub,
+                peer_items,
+            });
         });
 
         let cb_arc = Arc::new(on_action);
@@ -195,17 +319,28 @@ impl TrayController {
                 cb_menu(TrayAction::ToggleMute(next));
             } else if ev.id == ids_menu.quit {
                 cb_menu(TrayAction::Quit);
+            } else if let Some(peer_id) = parse_peer_menu_id(ev.id.as_ref()) {
+                if let Ok(mut guard) = state_menu.lock() {
+                    if !guard.active {
+                        return;
+                    }
+                    guard.unread = 0;
+                }
+                let refresh_state = state_menu.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    apply_state_on_ui_thread(&refresh_state);
+                });
+                cb_menu(TrayAction::OpenPrivateChat { peer_id });
             }
         })));
 
         let cb_tray = cb_arc;
         let state_tray = state.clone();
-        TrayIconEvent::set_event_handler(Some(move |ev: TrayIconEvent| {
-            if let TrayIconEvent::DoubleClick {
+        TrayIconEvent::set_event_handler(Some(move |ev: TrayIconEvent| match ev {
+            TrayIconEvent::DoubleClick {
                 button: MouseButton::Left,
                 ..
-            } = ev
-            {
+            } => {
                 if let Ok(mut guard) = state_tray.lock() {
                     if !guard.active {
                         return;
@@ -218,6 +353,17 @@ impl TrayController {
                 });
                 cb_tray(TrayAction::ShowWindow);
             }
+            TrayIconEvent::Click {
+                button: MouseButton::Right,
+                button_state: MouseButtonState::Down,
+                ..
+            } => {
+                let is_active = state_tray.lock().map(|g| g.active).unwrap_or(false);
+                if is_active {
+                    cb_tray(TrayAction::RefreshPeers);
+                }
+            }
+            _ => {}
         }));
 
         Ok(Self {
@@ -257,10 +403,106 @@ impl TrayController {
         self.dispatch_sync_to_ui();
     }
 
+    pub fn set_online_peers(&self, peers: Vec<TrayPeerEntry>) {
+        let next_specs = build_peer_submenu_entries(&peers);
+        let changed = if let Ok(mut guard) = self.state.lock() {
+            if !guard.active {
+                return;
+            }
+            if guard.peer_specs == next_specs {
+                false
+            } else {
+                guard.peer_specs = next_specs;
+                true
+            }
+        } else {
+            return;
+        };
+        if changed {
+            self.dispatch_sync_to_ui();
+        }
+    }
+
     pub fn shutdown(&self) {
         if let Ok(mut guard) = self.state.lock() {
             guard.active = false;
         }
         self.dispatch_sync_to_ui();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_peer_list_shows_disabled_placeholder() {
+        let specs = build_peer_submenu_entries(&[]);
+        assert_eq!(specs.len(), 1);
+        assert_eq!(specs[0].label, TRAY_NO_PEERS_LABEL);
+        assert!(!specs[0].enabled);
+        assert_eq!(parse_peer_menu_id(&specs[0].menu_id), None);
+    }
+
+    #[test]
+    fn sorts_dedups_and_disambiguates_duplicate_nicks() {
+        let peers = vec![
+            TrayPeerEntry {
+                peer_id: "b222abcd".into(),
+                nickname: "nodo".into(),
+            },
+            TrayPeerEntry {
+                peer_id: "a111wxyz".into(),
+                nickname: "Nodo".into(),
+            },
+            TrayPeerEntry {
+                peer_id: "a111wxyz".into(),
+                nickname: "Duplicado".into(),
+            },
+            TrayPeerEntry {
+                peer_id: "c3330000".into(),
+                nickname: "   ".into(),
+            },
+            TrayPeerEntry {
+                peer_id: "d4440000".into(),
+                nickname: "Alfa".into(),
+            },
+            TrayPeerEntry {
+                peer_id: "   ".into(),
+                nickname: "Ignorar".into(),
+            },
+        ];
+        let specs = build_peer_submenu_entries(&peers);
+        assert_eq!(specs.len(), 4);
+        assert!(specs.iter().all(|s| s.enabled));
+        assert_eq!(specs[0].label, "Alfa");
+        assert_eq!(parse_peer_menu_id(&specs[0].menu_id).as_deref(), Some("d4440000"));
+        assert_eq!(specs[1].label, "c3330000");
+        assert_eq!(specs[2].label, "Nodo (a111)");
+        assert_eq!(parse_peer_menu_id(&specs[2].menu_id).as_deref(), Some("a111wxyz"));
+        assert_eq!(specs[3].label, "nodo (b222)");
+        assert_eq!(parse_peer_menu_id(&specs[3].menu_id).as_deref(), Some("b222abcd"));
+    }
+
+    #[test]
+    fn caps_large_peer_lists_at_max() {
+        let peers: Vec<TrayPeerEntry> = (0..45)
+            .map(|i| TrayPeerEntry {
+                peer_id: format!("peer{i:04}"),
+                nickname: format!("Equipo {i:02}"),
+            })
+            .collect();
+        let specs = build_peer_submenu_entries(&peers);
+        assert_eq!(specs.len(), MAX_TRAY_PEERS);
+        assert!(specs.iter().all(|s| s.enabled));
+    }
+
+    #[test]
+    fn parse_peer_menu_id_rejects_invalid_and_empty() {
+        assert_eq!(parse_peer_menu_id(""), None);
+        assert_eq!(parse_peer_menu_id("open"), None);
+        assert_eq!(parse_peer_menu_id("dm:"), None);
+        assert_eq!(parse_peer_menu_id(TRAY_DM_EMPTY_ID), None);
+        assert_eq!(parse_peer_menu_id("dm:abc123").as_deref(), Some("abc123"));
     }
 }

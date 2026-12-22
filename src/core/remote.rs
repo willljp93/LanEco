@@ -290,6 +290,208 @@ pub fn format_remote_stats(
     )
 }
 
+/// Etapa activa de la cadena de respaldo del codificador sin cortar la sesión.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EncoderStage {
+    Negotiated,
+    SoftwareH264,
+    RawCompatible,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EncoderFallbackAction {
+    None,
+    SwitchToSoftwareH264,
+    SwitchToRawCompatible,
+}
+
+/// Detecta fallos o bloqueo silencioso del codificador (p. ej. MFT hardware asíncrono que no
+/// emite frames) y escala automáticamente a H.264 por software y luego a modo compatible.
+#[derive(Debug, Clone)]
+pub struct EncoderStallTracker {
+    stage: EncoderStage,
+    started_at: Instant,
+    stage_started_at: Instant,
+    frames_submitted: u32,
+    frames_emitted: u32,
+    error_streak: u32,
+    pub last_error: String,
+}
+
+impl EncoderStallTracker {
+    pub fn new(now: Instant, already_sw_h264: bool) -> Self {
+        let stage = if already_sw_h264 {
+            EncoderStage::SoftwareH264
+        } else {
+            EncoderStage::Negotiated
+        };
+        Self {
+            stage,
+            started_at: now,
+            stage_started_at: now,
+            frames_submitted: 0,
+            frames_emitted: 0,
+            error_streak: 0,
+            last_error: String::new(),
+        }
+    }
+
+    pub fn stage(&self) -> EncoderStage {
+        self.stage
+    }
+
+    pub fn record_emitted(&mut self) {
+        self.frames_emitted = self.frames_emitted.saturating_add(1);
+        self.error_streak = 0;
+    }
+
+    pub fn record_error(&mut self, msg: impl Into<String>, now: Instant) -> EncoderFallbackAction {
+        self.last_error = msg.into();
+        self.error_streak = self.error_streak.saturating_add(1);
+        if self.error_streak >= 3 {
+            return self.escalate(now);
+        }
+        EncoderFallbackAction::None
+    }
+
+    /// Registra un intento de codificación sin salida (`Ok(None)`) y escala si el encoder no
+    /// ha producido ni un solo frame tras 2,5 s y al menos 20 intentos.
+    pub fn record_empty_tick(&mut self, now: Instant) -> EncoderFallbackAction {
+        self.frames_submitted = self.frames_submitted.saturating_add(1);
+        if self.frames_emitted == 0
+            && self.frames_submitted >= 20
+            && now.duration_since(self.stage_started_at) >= Duration::from_millis(2_500)
+        {
+            self.last_error = "El codificador no generó la primera imagen a tiempo.".to_string();
+            return self.escalate(now);
+        }
+        EncoderFallbackAction::None
+    }
+
+    pub fn force_software_h264(&mut self, reason: impl Into<String>, now: Instant) -> bool {
+        if self.stage == EncoderStage::Negotiated {
+            self.stage = EncoderStage::SoftwareH264;
+            self.stage_started_at = now;
+            self.frames_submitted = 0;
+            self.frames_emitted = 0;
+            self.error_streak = 0;
+            self.last_error = reason.into();
+            return true;
+        }
+        false
+    }
+
+    pub fn escalate(&mut self, now: Instant) -> EncoderFallbackAction {
+        self.stage_started_at = now;
+        self.frames_submitted = 0;
+        self.error_streak = 0;
+        match self.stage {
+            EncoderStage::Negotiated => {
+                self.stage = EncoderStage::SoftwareH264;
+                self.frames_emitted = 0;
+                EncoderFallbackAction::SwitchToSoftwareH264
+            }
+            EncoderStage::SoftwareH264 => {
+                self.stage = EncoderStage::RawCompatible;
+                EncoderFallbackAction::SwitchToRawCompatible
+            }
+            EncoderStage::RawCompatible => EncoderFallbackAction::None,
+        }
+    }
+
+    pub fn total_elapsed(&self, now: Instant) -> Duration {
+        now.duration_since(self.started_at)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WatchdogAction {
+    None,
+    RequestKeyframe,
+    RenegotiateH264,
+}
+
+/// Vigila la llegada de la primera imagen en el visor: a los 3 s pide keyframe y a los 6 s
+/// solicita renegociación automática a H.264 por software.
+#[derive(Debug, Clone)]
+pub struct FirstFrameWatchdog {
+    started_at: Instant,
+    has_first_frame: bool,
+    kf_requested: bool,
+    renegotiate_requested: bool,
+}
+
+impl FirstFrameWatchdog {
+    pub fn new(started_at: Instant) -> Self {
+        Self {
+            started_at,
+            has_first_frame: false,
+            kf_requested: false,
+            renegotiate_requested: false,
+        }
+    }
+
+    pub fn mark_frame_received(&mut self) {
+        self.has_first_frame = true;
+    }
+
+    pub fn has_first_frame(&self) -> bool {
+        self.has_first_frame
+    }
+
+    pub fn poll(&mut self, now: Instant) -> WatchdogAction {
+        if self.has_first_frame {
+            return WatchdogAction::None;
+        }
+        let elapsed = now.duration_since(self.started_at);
+        if !self.kf_requested && elapsed >= Duration::from_secs(3) {
+            self.kf_requested = true;
+            return WatchdogAction::RequestKeyframe;
+        }
+        if self.kf_requested && !self.renegotiate_requested && elapsed >= Duration::from_secs(6) {
+            self.renegotiate_requested = true;
+            return WatchdogAction::RenegotiateH264;
+        }
+        WatchdogAction::None
+    }
+}
+
+/// Resumen diagnóstico en lenguaje llano para logs y estado de la sesión remota.
+pub struct RemoteDiagInput<'a> {
+    pub capture_backend: &'a str,
+    pub codec: VideoCodec,
+    pub enc_hw: bool,
+    pub dec_hw: bool,
+    pub res_label: &'a str,
+    pub real_fps: u32,
+    pub last_error: &'a str,
+}
+
+pub fn format_remote_diagnostics(input: RemoteDiagInput<'_>) -> String {
+    let enc = if input.enc_hw { "HW" } else { "SW" };
+    let dec = if input.dec_hw { "HW" } else { "SW" };
+    let res = if input.res_label.is_empty() {
+        "—"
+    } else {
+        input.res_label
+    };
+    let cap = if input.capture_backend.is_empty() {
+        "DXGI"
+    } else {
+        input.capture_backend
+    };
+    let base = format!(
+        "Captura {cap} · {} (codif. {enc} / decod. {dec}) · {res} · {} fps",
+        input.codec.label(),
+        input.real_fps
+    );
+    if input.last_error.trim().is_empty() {
+        base
+    } else {
+        format!("{base} · Error: {}", input.last_error.trim())
+    }
+}
+
 /// Mensajes de control de asistencia remota (Fase 1: estrictamente solo ver).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RemoteControlPayload {
@@ -1366,5 +1568,98 @@ mod tests {
         assert!(text.contains("codif. HW"));
         assert!(text.contains("decod. SW"));
         assert!(text.contains("desc.: 3"));
+    }
+
+    #[test]
+    fn encoder_stall_tracker_escalates_hw_to_sw_h264_then_raw() {
+        let t0 = Instant::now();
+        let mut tracker = EncoderStallTracker::new(t0, false);
+        assert_eq!(tracker.stage(), EncoderStage::Negotiated);
+
+        // No escala antes de 2,5 s aunque haya intentos vacíos.
+        for _ in 0..25 {
+            assert_eq!(
+                tracker.record_empty_tick(t0 + Duration::from_secs(1)),
+                EncoderFallbackAction::None
+            );
+        }
+        // Al cumplir 2,5 s sin frames emitidos, escala a H.264 SW sin cortar la sesión.
+        assert_eq!(
+            tracker.record_empty_tick(t0 + Duration::from_millis(2_600)),
+            EncoderFallbackAction::SwitchToSoftwareH264
+        );
+        assert_eq!(tracker.stage(), EncoderStage::SoftwareH264);
+
+        // Tras 3 errores consecutivos en SW H.264, escala a respaldo compatible.
+        assert_eq!(
+            tracker.record_error("err1", t0 + Duration::from_secs(3)),
+            EncoderFallbackAction::None
+        );
+        assert_eq!(
+            tracker.record_error("err2", t0 + Duration::from_secs(3)),
+            EncoderFallbackAction::None
+        );
+        assert_eq!(
+            tracker.record_error("err3", t0 + Duration::from_secs(3)),
+            EncoderFallbackAction::SwitchToRawCompatible
+        );
+        assert_eq!(tracker.stage(), EncoderStage::RawCompatible);
+        assert_eq!(tracker.last_error, "err3");
+    }
+
+    #[test]
+    fn first_frame_watchdog_requests_keyframe_then_renegotiates_h264() {
+        let t0 = Instant::now();
+        let mut wd = FirstFrameWatchdog::new(t0);
+        assert_eq!(wd.poll(t0 + Duration::from_secs(2)), WatchdogAction::None);
+        assert_eq!(
+            wd.poll(t0 + Duration::from_secs(3)),
+            WatchdogAction::RequestKeyframe
+        );
+        assert_eq!(wd.poll(t0 + Duration::from_secs(4)), WatchdogAction::None);
+        assert_eq!(
+            wd.poll(t0 + Duration::from_secs(6)),
+            WatchdogAction::RenegotiateH264
+        );
+        assert_eq!(wd.poll(t0 + Duration::from_secs(10)), WatchdogAction::None);
+
+        let mut wd_ok = FirstFrameWatchdog::new(t0);
+        wd_ok.mark_frame_received();
+        assert_eq!(
+            wd_ok.poll(t0 + Duration::from_secs(10)),
+            WatchdogAction::None
+        );
+    }
+
+    #[test]
+    fn diagnostics_label_includes_capture_codec_fps_and_error() {
+        let ok = format_remote_diagnostics(RemoteDiagInput {
+            capture_backend: "DXGI",
+            codec: VideoCodec::H264,
+            enc_hw: true,
+            dec_hw: false,
+            res_label: "1920x1080",
+            real_fps: 30,
+            last_error: "",
+        });
+        assert!(ok.contains("DXGI"));
+        assert!(ok.contains("H.264"));
+        assert!(ok.contains("codif. HW"));
+        assert!(ok.contains("decod. SW"));
+        assert!(ok.contains("1920x1080"));
+        assert!(ok.contains("30 fps"));
+        assert!(!ok.contains("Error:"));
+
+        let with_err = format_remote_diagnostics(RemoteDiagInput {
+            capture_backend: "GDI",
+            codec: VideoCodec::H264,
+            enc_hw: false,
+            dec_hw: false,
+            res_label: "1366x768",
+            real_fps: 0,
+            last_error: "HDR no soportado por copia directa",
+        });
+        assert!(with_err.contains("GDI"));
+        assert!(with_err.contains("Error: HDR no soportado por copia directa"));
     }
 }

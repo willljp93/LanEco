@@ -1285,7 +1285,15 @@ impl P2pEngine {
                                 header,
                                 payload,
                             } => {
-                                if payload.len() <= MAX_REMOTE_FRAME_BYTES {
+                                if payload.len() > MAX_REMOTE_FRAME_BYTES {
+                                    warn!(
+                                        peer = %target_peer.short_hex(),
+                                        bytes = payload.len(),
+                                        max = MAX_REMOTE_FRAME_BYTES,
+                                        seq = header.seq,
+                                        "Frame remoto descartado por superar límite máximo"
+                                    );
+                                } else {
                                     let is_kf = (header.flags
                                         & crate::core::remote::REMOTE_FLAG_KEYFRAME)
                                         != 0;
@@ -1303,12 +1311,34 @@ impl P2pEngine {
                                             let inflight = state.remote_in_flight.clone();
                                             inflight.fetch_add(1, Ordering::Relaxed);
                                             tokio::spawn(async move {
-                                                if let Ok(mut send) = conn.open_uni().await {
-                                                    let hdr = header.encode_full();
-                                                    if send.write_all(&hdr).await.is_ok()
-                                                        && send.write_all(&payload).await.is_ok()
-                                                    {
+                                                let send_res = tokio::time::timeout(
+                                                    Duration::from_millis(1_500),
+                                                    async {
+                                                        let mut send = conn.open_uni().await?;
+                                                        let hdr = header.encode_full();
+                                                        send.write_all(&hdr).await?;
+                                                        send.write_all(&payload).await?;
                                                         let _ = send.finish();
+                                                        Ok::<(), anyhow::Error>(())
+                                                    },
+                                                )
+                                                .await;
+                                                match send_res {
+                                                    Ok(Ok(())) => {}
+                                                    Ok(Err(e)) => {
+                                                        warn!(
+                                                            peer = %target_peer.short_hex(),
+                                                            seq = header.seq,
+                                                            error = %e,
+                                                            "Error enviando frame remoto por QUIC"
+                                                        );
+                                                    }
+                                                    Err(_) => {
+                                                        warn!(
+                                                            peer = %target_peer.short_hex(),
+                                                            seq = header.seq,
+                                                            "Timeout enviando frame remoto por QUIC"
+                                                        );
                                                     }
                                                 }
                                                 inflight.fetch_sub(1, Ordering::Relaxed);
