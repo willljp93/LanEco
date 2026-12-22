@@ -579,23 +579,13 @@ pub fn negotiate_codec(
         let s = sharer.entry(codec);
         let v = viewer.entry(codec);
         if let Some((enc_hw, dec_hw)) = pick_best_mode(s, v, sharer.accel_pref, viewer.accel_pref) {
-            let notice = if matches!(
-                manual_pair,
-                (
-                    CodecPreference::Av1 | CodecPreference::Hevc | CodecPreference::H264,
-                    _
-                )
-            ) && manual_pair.0 != manual_pair.1
+            let notice = if manual_pair.0 != CodecPreference::Auto
                 && manual_pair.1 != CodecPreference::Auto
+                && manual_pair.0 != manual_pair.1
             {
-                let v_label = pref_to_codec(manual_pair.1)
-                    .map(|c| c.label())
-                    .unwrap_or("Automático");
-                Some(format!(
-                    "Cada equipo forzó un códec distinto ({} vs {v_label}); se usa {}.",
-                    codec.label(),
-                    codec.label()
-                ))
+                forced_notice_template
+                    .as_ref()
+                    .map(|prefix| format!("{prefix}{}.", codec.label()))
             } else {
                 None
             };
@@ -1141,12 +1131,12 @@ mod tests {
 
         let forced_hevc = caps(false, true, true, true, CodecPreference::Hevc);
         let mismatch = negotiate_codec(&forced_av1, &forced_hevc, RemoteQuality::Auto, 20).unwrap();
-        assert_eq!(mismatch.codec, VideoCodec::Av1);
+        assert_eq!(mismatch.codec, VideoCodec::Hevc);
         assert!(
             mismatch
                 .fallback_notice
                 .as_deref()
-                .is_some_and(|n| n.contains("distinto"))
+                .is_some_and(|n| n.contains("distinto") && n.contains("AV1") && n.contains("HEVC"))
         );
     }
 
