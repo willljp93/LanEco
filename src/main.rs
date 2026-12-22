@@ -64,10 +64,10 @@ use platform::windows::{
     read_clipboard_text, register_windows_toast_identity, request_firewall_rule_uac,
     resolve_profile_paths, reveal_in_explorer, save_clipboard_image_to_temp,
     set_explorer_context_menu, set_remote_stop_hotkey_active, set_window_appearance_by_title,
-    set_window_icon_by_title, set_windows_startup, shake_window_by_title,
-    show_fatal_error_dialog, show_toast_notification, start_system_event_listener,
-    start_voice_recording, stop_and_save_voice_recording, system_ram_mb,
-    try_acquire_profile_mutex, windows_accent_color_rgb,
+    set_window_icon_by_title, set_windows_startup, shake_window_by_title, show_fatal_error_dialog,
+    show_toast_notification, start_system_event_listener, start_voice_recording,
+    stop_and_save_voice_recording, system_ram_mb, try_acquire_profile_mutex,
+    windows_accent_color_rgb,
 };
 use rand::Rng;
 use rand::rand_core::UnwrapErr;
@@ -299,7 +299,11 @@ fn clear_remote_ui_and_hide(ui: &MainWindow, remote: &Arc<Mutex<RemoteShared>>) 
         rs.capture_backend.clear();
         rs.last_diag_error.clear();
         rs.diag_summary.clear();
-        (rs.viewer_weak.clone(), rs.pill_weak.clone(), rs.tray.clone())
+        (
+            rs.viewer_weak.clone(),
+            rs.pill_weak.clone(),
+            rs.tray.clone(),
+        )
     } else {
         (None, None, None)
     };
@@ -4390,7 +4394,10 @@ fn run() -> Result<()> {
             };
             let mut targets = Vec::new();
             let model_rc = ui.get_explorer_peers();
-            if let Some(model) = model_rc.as_any().downcast_ref::<VecModel<ExplorerPeerItem>>() {
+            if let Some(model) = model_rc
+                .as_any()
+                .downcast_ref::<VecModel<ExplorerPeerItem>>()
+            {
                 for i in 0..model.row_count() {
                     if let Some(row) = model.row_data(i)
                         && row.selected
@@ -5274,7 +5281,10 @@ fn run() -> Result<()> {
                 open_external_url(&url)
             } else {
                 let target_path = Path::new(url.as_str());
-                let cfg_dl = cfg_open.lock().ok().and_then(|c| c.transfers.download_dir.clone());
+                let cfg_dl = cfg_open
+                    .lock()
+                    .ok()
+                    .and_then(|c| c.transfers.download_dir.clone());
                 let mut roots: Vec<&Path> = vec![dl_fallback.as_path(), prof_dir.as_path()];
                 if let Some(ref custom_dl) = cfg_dl {
                     roots.push(custom_dl.as_path());
@@ -11595,9 +11605,8 @@ fn run() -> Result<()> {
                                 let Some((rgba, w, h, _seq, raw_fb)) = taken else {
                                     return;
                                 };
-                                let buf = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
-                                    &rgba, w, h,
-                                );
+                                let buf =
+                                    SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&rgba, w, h);
                                 let img = Image::from_rgba8(buf);
                                 let (detached, vw) = if let Ok(mut rs) = r_ui.lock() {
                                     rs.fps_window_frames = rs.fps_window_frames.saturating_add(1);
@@ -11630,22 +11639,21 @@ fn run() -> Result<()> {
                             });
                         }
                         Ok(None) => {
-                            let (rx_f, rx_kf, dec_f, dec_n) =
-                                if let Ok(mut rs) = rem_dec.lock() {
-                                    rs.decode_none = rs.decode_none.saturating_add(1);
-                                    rs.last_dec_hw = dec_hw;
-                                    if !dec_last_err.is_empty() {
-                                        rs.last_diag_error = dec_last_err.clone();
-                                    }
-                                    (
-                                        rs.rx_frames,
-                                        rs.rx_keyframes,
-                                        rs.decoded_frames,
-                                        rs.decode_none,
-                                    )
-                                } else {
-                                    (0, 0, 0, 0)
-                                };
+                            let (rx_f, rx_kf, dec_f, dec_n) = if let Ok(mut rs) = rem_dec.lock() {
+                                rs.decode_none = rs.decode_none.saturating_add(1);
+                                rs.last_dec_hw = dec_hw;
+                                if !dec_last_err.is_empty() {
+                                    rs.last_diag_error = dec_last_err.clone();
+                                }
+                                (
+                                    rs.rx_frames,
+                                    rs.rx_keyframes,
+                                    rs.decoded_frames,
+                                    rs.decode_none,
+                                )
+                            } else {
+                                (0, 0, 0, 0)
+                            };
                             if dec_f == 0 && (dec_n == 1 || dec_n.is_multiple_of(15)) {
                                 debug!(
                                     session_id = header.session_id,
@@ -11663,19 +11671,18 @@ fn run() -> Result<()> {
                             }
                         }
                         Err(err) => {
-                            let (rx_f, rx_kf, dec_f, dec_e) =
-                                if let Ok(mut rs) = rem_dec.lock() {
-                                    rs.decode_errors = rs.decode_errors.saturating_add(1);
-                                    rs.last_diag_error = err.to_string();
-                                    (
-                                        rs.rx_frames,
-                                        rs.rx_keyframes,
-                                        rs.decoded_frames,
-                                        rs.decode_errors,
-                                    )
-                                } else {
-                                    (0, 0, 0, 0)
-                                };
+                            let (rx_f, rx_kf, dec_f, dec_e) = if let Ok(mut rs) = rem_dec.lock() {
+                                rs.decode_errors = rs.decode_errors.saturating_add(1);
+                                rs.last_diag_error = err.to_string();
+                                (
+                                    rs.rx_frames,
+                                    rs.rx_keyframes,
+                                    rs.decoded_frames,
+                                    rs.decode_errors,
+                                )
+                            } else {
+                                (0, 0, 0, 0)
+                            };
                             warn!(
                                 session_id = header.session_id,
                                 codec = %header.codec.label(),

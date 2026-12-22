@@ -312,6 +312,7 @@ mod impl_os {
     use std::ffi::OsString;
     use std::mem::{ManuallyDrop, size_of};
     use std::os::windows::ffi::OsStringExt;
+    use std::sync::OnceLock;
     use windows::Win32::Foundation::{HMODULE, HWND, LPARAM, RECT};
     use windows::Win32::Graphics::Direct3D::{
         D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_11_0,
@@ -333,7 +334,6 @@ mod impl_os {
         GetMonitorInfoW, HALFTONE, HDC, HMONITOR, MONITORINFO, ReleaseDC, SRCCOPY, SelectObject,
         SetStretchBltMode, StretchBlt,
     };
-    use std::sync::OnceLock;
     use windows::Win32::Media::MediaFoundation::{
         ICodecAPI, IMF2DBuffer, IMFActivate, IMFMediaEvent, IMFMediaEventGenerator, IMFMediaType,
         IMFSample, IMFTransform, MEDIA_EVENT_GENERATOR_GET_EVENT_FLAGS, METransformHaveOutput,
@@ -348,9 +348,8 @@ mod impl_os {
         MFT_ENUM_FLAG_SORTANDFILTER, MFT_ENUM_FLAG_SYNCMFT, MFT_FRIENDLY_NAME_Attribute,
         MFT_MESSAGE_COMMAND_FLUSH, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
         MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_OUTPUT_DATA_BUFFER,
-        MFT_OUTPUT_STREAM_PROVIDES_SAMPLES, MFT_REGISTER_TYPE_INFO, MFTEnumEx,
-        MFVideoFormat_AV1, MFVideoFormat_H264, MFVideoFormat_HEVC, MFVideoFormat_NV12,
-        MFVideoInterlace_Progressive,
+        MFT_OUTPUT_STREAM_PROVIDES_SAMPLES, MFT_REGISTER_TYPE_INFO, MFTEnumEx, MFVideoFormat_AV1,
+        MFVideoFormat_H264, MFVideoFormat_HEVC, MFVideoFormat_NV12, MFVideoInterlace_Progressive,
     };
     use windows::Win32::System::Com::{
         COINIT_MULTITHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize,
@@ -1408,8 +1407,9 @@ mod impl_os {
             let frame_rate = ((fps as u64) << 32) | 1u64;
             let bps = bitrate_kbps.saturating_mul(1000).max(200_000);
             let mut out_ok = false;
-            let out_mt: IMFMediaType = unsafe { MFCreateMediaType() }
-                .map_err(|e| anyhow!("MFCreateMediaType salida 0x{:08X}: {e}", e.code().0 as u32))?;
+            let out_mt: IMFMediaType = unsafe { MFCreateMediaType() }.map_err(|e| {
+                anyhow!("MFCreateMediaType salida 0x{:08X}: {e}", e.code().0 as u32)
+            })?;
             unsafe {
                 out_mt.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
                 out_mt.SetGUID(&MF_MT_SUBTYPE, &codec_guid(codec))?;
@@ -1805,7 +1805,10 @@ mod impl_os {
             let (in_id, out_id) = mft_stream_ids(&mft);
 
             let in_mt: IMFMediaType = unsafe { MFCreateMediaType() }.map_err(|e| {
-                anyhow!("MFCreateMediaType in decoder 0x{:08X}: {e}", e.code().0 as u32)
+                anyhow!(
+                    "MFCreateMediaType in decoder 0x{:08X}: {e}",
+                    e.code().0 as u32
+                )
             })?;
             let frame_size = ((w as u64) << 32) | (h as u64);
             unsafe {
@@ -1876,14 +1879,13 @@ mod impl_os {
                             .map(|v| (v as i32).unsigned_abs())
                             .filter(|&s| s >= self.width)
                             .unwrap_or(self.width);
-                        let info = unsafe { self.mft.GetOutputStreamInfo(self.out_id) }.map_err(
-                            |e| {
+                        let info =
+                            unsafe { self.mft.GetOutputStreamInfo(self.out_id) }.map_err(|e| {
                                 anyhow!(
                                     "GetOutputStreamInfo decoder 0x{:08X}: {e}",
                                     e.code().0 as u32
                                 )
-                            },
-                        )?;
+                            })?;
                         self.provides_samples =
                             (info.dwFlags & (MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0 as u32)) != 0;
                         self.out_buf_size = info.cbSize.max(self.stride * self.height * 2);
@@ -1891,7 +1893,9 @@ mod impl_os {
                     }
                 }
             }
-            Err(anyhow!("El decodificador MF no ofreció salida NV12 ni I420"))
+            Err(anyhow!(
+                "El decodificador MF no ofreció salida NV12 ni I420"
+            ))
         }
 
         fn convert_plane_to_rgba(&self, slice: &[u8], stride: usize) -> Result<Vec<u8>> {
@@ -1987,7 +1991,10 @@ mod impl_os {
                     return Ok(latest);
                 }
                 unsafe { self.mft.ProcessInput(self.in_id, &sample, 0) }.map_err(|e| {
-                    anyhow!("ProcessInput async decoder 0x{:08X}: {e}", e.code().0 as u32)
+                    anyhow!(
+                        "ProcessInput async decoder 0x{:08X}: {e}",
+                        e.code().0 as u32
+                    )
                 })?;
                 self.async_need_input -= 1;
 

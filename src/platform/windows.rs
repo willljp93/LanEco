@@ -729,17 +729,7 @@ mod win32_impl {
                     "Enviar con LanEco",
                     "/f",
                 ],
-                [
-                    "add",
-                    key,
-                    "/v",
-                    "Icon",
-                    "/t",
-                    "REG_SZ",
-                    "/d",
-                    &icon_val,
-                    "/f",
-                ],
+                ["add", key, "/v", "Icon", "/t", "REG_SZ", "/d", &icon_val, "/f"],
                 [
                     "add",
                     key,
@@ -751,16 +741,7 @@ mod win32_impl {
                     "Player",
                     "/f",
                 ],
-                [
-                    "add",
-                    &cmd_key,
-                    "/ve",
-                    "/t",
-                    "REG_SZ",
-                    "/d",
-                    &cmd_val,
-                    "/f",
-                ],
+                ["add", &cmd_key, "/ve", "/t", "REG_SZ", "/d", &cmd_val, "/f"],
             ] {
                 let out = Command::new("reg")
                     .args(args)
@@ -1908,10 +1889,8 @@ mod win32_impl {
                                 let res = (|| {
                                     let func = load_mci_send_string()?;
                                     let _ = exec_mci(func, "close laneco_rec");
-                                    let err = exec_mci(
-                                        func,
-                                        "open new Type waveaudio Alias laneco_rec",
-                                    );
+                                    let err =
+                                        exec_mci(func, "open new Type waveaudio Alias laneco_rec");
                                     if err != 0 {
                                         return Err(anyhow!(
                                             "No se pudo abrir el micrófono (MCI #{err})"
