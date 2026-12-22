@@ -328,6 +328,8 @@ mod impl_os {
     const CODECAPI_LOW_LATENCY: GUID = GUID::from_u128(0x9d3ecd55_89e8_490a_970a_0c9548d5a56e);
     const CODECAPI_FORCE_KEY_FRAME: GUID = GUID::from_u128(0x398c1b98_8353_475a_9ef2_8f265d260345);
     const CODECAPI_GOP_SIZE: GUID = GUID::from_u128(0x95f31b26_95a4_41aa_9303_246a7fc6eef1);
+    // GUID estándar de <mfapi.h> para baja latencia en MFT (ausente en windows-rs 0.101).
+    const MF_LOW_LATENCY: GUID = GUID::from_u128(0x9c27891a_ed7a_40e1_88e8_b22727a024ee);
 
     struct MfGuard {
         com_inited: bool,
