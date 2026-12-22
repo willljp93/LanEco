@@ -30,6 +30,7 @@ jobs:
   build-and-package:
     name: Build, Lint, Test & Package (Windows x64)
     runs-on: windows-latest
+    timeout-minutes: 45
 
     steps:
       - name: Checkout repository
@@ -66,10 +67,36 @@ jobs:
           tool: cargo-about
 
       - name: Package portable test bundle
+        timeout-minutes: 10
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          cargo about generate about.hbs -o dist/THIRD_PARTY_LICENSES.md
+          $env:CARGO_NET_OFFLINE = "true"
+          $helpText = (& cargo about generate --help 2>&1 | Out-String)
+          $aboutArgs = if ($helpText -match '--offline') {
+            @("about", "generate", "--offline", "about.hbs", "-o", "dist/THIRD_PARTY_LICENSES.md")
+          } else {
+            @("about", "generate", "about.hbs", "-o", "dist/THIRD_PARTY_LICENSES.md")
+          }
+          $ok = $false
+          for ($attempt = 1; $attempt -le 2; $attempt++) {
+            Write-Host "Running cargo $($aboutArgs -join ' ') (attempt $attempt/2)..."
+            $proc = Start-Process -FilePath "cargo" -ArgumentList $aboutArgs -NoNewWindow -PassThru
+            if ($proc.WaitForExit(300000)) {
+              $proc.WaitForExit()
+              if ($proc.ExitCode -eq 0 -and (Test-Path "dist/THIRD_PARTY_LICENSES.md")) {
+                $ok = $true
+                break
+              }
+              Write-Warning "cargo-about exited with code $($proc.ExitCode) on attempt $attempt."
+            } else {
+              Write-Warning "cargo-about timed out after 300s on attempt $attempt; terminating process tree."
+              & taskkill /F /T /PID $proc.Id 2>$null | Out-Null
+            }
+          }
+          if (-not $ok) {
+            throw "cargo-about failed or timed out after 2 attempts."
+          }
           Copy-Item "target/release/laneco.exe" "dist/laneco.exe"
           Copy-Item "scripts/PROBAR_DOS_NODOS.bat" "dist/PROBAR_DOS_NODOS.bat"
           Copy-Item "README.md" "dist/README.md"
