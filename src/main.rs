@@ -12343,9 +12343,10 @@ fn run() -> Result<()> {
                                     rs.fps_window_frames = rs.fps_window_frames.saturating_add(1);
                                     let el = rs.fps_window_start.elapsed();
                                     if el >= Duration::from_secs(1) {
-                                        rs.last_fps =
-                                            (rs.fps_window_frames as f32 / el.as_secs_f32())
-                                                .round() as u32;
+                                        rs.last_fps = (rs.fps_window_frames as f32
+                                            / el.as_secs_f32())
+                                        .round()
+                                            as u32;
                                         rs.fps_window_frames = 0;
                                         rs.fps_window_start = Instant::now();
                                     }

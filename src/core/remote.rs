@@ -504,8 +504,8 @@ pub fn negotiate_codec(
     rtt_ms: u32,
 ) -> Result<NegotiatedCodec, String> {
     let manual_pair = (sharer.manual_override, viewer.manual_override);
-    let (candidates, forced_notice_template): (Vec<VideoCodec>, Option<String>) =
-        match manual_pair {
+    let (candidates, forced_notice_template): (Vec<VideoCodec>, Option<String>) = match manual_pair
+    {
         (CodecPreference::Auto, CodecPreference::Auto) => (
             vec![VideoCodec::Av1, VideoCodec::Hevc, VideoCodec::H264],
             None,
@@ -573,7 +573,10 @@ pub fn negotiate_codec(
         if let Some((enc_hw, dec_hw)) = pick_best_mode(s, v, sharer.accel_pref, viewer.accel_pref) {
             let notice = if matches!(
                 manual_pair,
-                (CodecPreference::Av1 | CodecPreference::Hevc | CodecPreference::H264, _)
+                (
+                    CodecPreference::Av1 | CodecPreference::Hevc | CodecPreference::H264,
+                    _
+                )
             ) && manual_pair.0 != manual_pair.1
                 && manual_pair.1 != CodecPreference::Auto
             {
@@ -1115,8 +1118,7 @@ mod tests {
         assert!(fallback.fallback_notice.is_some());
 
         let forced_hevc = caps(false, true, true, true, CodecPreference::Hevc);
-        let mismatch =
-            negotiate_codec(&forced_av1, &forced_hevc, RemoteQuality::Auto, 20).unwrap();
+        let mismatch = negotiate_codec(&forced_av1, &forced_hevc, RemoteQuality::Auto, 20).unwrap();
         assert_eq!(mismatch.codec, VideoCodec::Av1);
         assert!(
             mismatch
@@ -1353,4 +1355,3 @@ mod tests {
         assert!(text.contains("desc.: 3"));
     }
 }
-
