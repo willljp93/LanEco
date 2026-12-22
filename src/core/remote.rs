@@ -143,10 +143,6 @@ impl RemoteQuality {
         }
     }
 
-    pub fn profile_limits(self, base: &NegotiatedCodec) -> (u32, u32, u32, u32) {
-        self.profile_limits_for_source(base, base.target_width, base.target_height)
-    }
-
     pub fn profile_limits_for_source(
         self,
         base: &NegotiatedCodec,
@@ -432,16 +428,28 @@ fn pick_best_mode(
     None
 }
 
-fn compute_profile(
+struct ProfileInputs {
     codec: VideoCodec,
     encode_hw: bool,
     decode_hw: bool,
-    s: CodecCapEntry,
-    v: CodecCapEntry,
+    sharer: CodecCapEntry,
+    viewer: CodecCapEntry,
     quality: RemoteQuality,
     rtt_ms: u32,
     fallback_notice: Option<String>,
-) -> NegotiatedCodec {
+}
+
+fn compute_profile(inputs: ProfileInputs) -> NegotiatedCodec {
+    let ProfileInputs {
+        codec,
+        encode_hw,
+        decode_hw,
+        sharer: s,
+        viewer: v,
+        quality,
+        rtt_ms,
+        fallback_notice,
+    } = inputs;
     let both_hw = encode_hw && decode_hw;
     let effective_quality = if quality == RemoteQuality::Auto {
         if rtt_ms >= 120 {
@@ -591,9 +599,16 @@ pub fn negotiate_codec(
             } else {
                 None
             };
-            return Ok(compute_profile(
-                codec, enc_hw, dec_hw, s, v, quality, rtt_ms, notice,
-            ));
+            return Ok(compute_profile(ProfileInputs {
+                codec,
+                encode_hw: enc_hw,
+                decode_hw: dec_hw,
+                sharer: s,
+                viewer: v,
+                quality,
+                rtt_ms,
+                fallback_notice: notice,
+            }));
         }
     }
 
@@ -605,9 +620,16 @@ pub fn negotiate_codec(
             let notice = forced_notice_template
                 .as_ref()
                 .map(|prefix| format!("{prefix}{}.", codec.label()));
-            return Ok(compute_profile(
-                codec, enc_hw, dec_hw, s, v, quality, rtt_ms, notice,
-            ));
+            return Ok(compute_profile(ProfileInputs {
+                codec,
+                encode_hw: enc_hw,
+                decode_hw: dec_hw,
+                sharer: s,
+                viewer: v,
+                quality,
+                rtt_ms,
+                fallback_notice: notice,
+            }));
         }
     }
 
@@ -1292,7 +1314,8 @@ mod tests {
         assert_eq!(res.target_width % 2, 0);
         assert_eq!(res.target_height % 2, 0);
 
-        let (qw, qh, qfps, qbps) = RemoteQuality::Low.profile_limits(&res);
+        let (qw, qh, qfps, qbps) =
+            RemoteQuality::Low.profile_limits_for_source(&res, res.target_width, res.target_height);
         assert_eq!((qw % 2, qh % 2), (0, 0));
         assert_eq!(qfps, 15);
         assert_eq!(qbps, 1_500);

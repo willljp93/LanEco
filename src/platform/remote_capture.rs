@@ -130,6 +130,7 @@ fn fit_dimensions(src_w: u32, src_h: u32, max_w: u32, max_h: u32) -> (u32, u32) 
 }
 
 /// Convierte un búfer BGRA (`[B, G, R, A]`) de dimensiones pares a planar NV12 reutilizando `out`.
+#[cfg_attr(not(windows), allow(dead_code))]
 fn bgra_to_nv12_into(bgra: &[u8], width: u32, height: u32, out: &mut Vec<u8>) {
     let w = (width & !1) as usize;
     let h = (height & !1) as usize;
@@ -178,13 +179,6 @@ fn bgra_to_nv12_into(bgra: &[u8], width: u32, height: u32, out: &mut Vec<u8>) {
             out[uv_row + col + 1] = v.clamp(0, 255) as u8;
         }
     }
-}
-
-/// Convierte un búfer BGRA (`[B, G, R, A]`) de dimensiones pares a planar NV12 (`Y` + `UV`).
-pub fn bgra_to_nv12(bgra: &[u8], width: u32, height: u32) -> Vec<u8> {
-    let mut nv12 = Vec::new();
-    bgra_to_nv12_into(bgra, width, height, &mut nv12);
-    nv12
 }
 
 /// Convierte un búfer NV12 (con stride explícito) a RGBA (`[R, G, B, 255]`) para Slint.
@@ -2240,7 +2234,8 @@ mod tests {
             px[2] = 60; // R
             px[3] = 255;
         }
-        let nv12 = bgra_to_nv12(&bgra, w, h);
+        let mut nv12 = Vec::new();
+        bgra_to_nv12_into(&bgra, w, h, &mut nv12);
         assert_eq!(nv12.len(), (w * h * 3 / 2) as usize);
         let rgba = nv12_to_rgba(&nv12, w as usize, w, h).expect("nv12->rgba ok");
         assert_eq!(rgba.len(), (w * h * 4) as usize);
