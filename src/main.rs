@@ -10596,82 +10596,83 @@ fn run() -> Result<()> {
                     return;
                 };
                 let now = Instant::now();
-                let (expired, rem_secs, share_info, stats_info, wd_event) =
-                    if let Ok(mut rs) = rem_t.lock() {
-                        if rs.ctrl.is_idle() {
-                            return;
+                let (expired, rem_secs, share_info, stats_info, wd_event) = if let Ok(mut rs) =
+                    rem_t.lock()
+                {
+                    if rs.ctrl.is_idle() {
+                        return;
+                    }
+                    let exp = rs.ctrl.expire_if_needed(now);
+                    let secs = rs.ctrl.remaining_request_secs(now);
+                    let sh = match rs.ctrl.state() {
+                        RemoteSessionState::ActiveSharing { started_at, .. } => Some((
+                            format_duration_mmss(now.duration_since(*started_at).as_secs()),
+                            rs.pill_weak.clone(),
+                        )),
+                        _ => None,
+                    };
+                    let st = match rs.ctrl.state() {
+                        RemoteSessionState::ActiveViewing { .. } => {
+                            let label = format_remote_stats(
+                                rs.last_codec,
+                                rs.last_enc_hw,
+                                rs.last_dec_hw,
+                                &rs.last_res_label,
+                                rs.last_fps,
+                                rs.decoded_slot.dropped_count,
+                            );
+                            Some((label, rs.viewer_weak.clone()))
                         }
-                        let exp = rs.ctrl.expire_if_needed(now);
-                        let secs = rs.ctrl.remaining_request_secs(now);
-                        let sh = match rs.ctrl.state() {
-                            RemoteSessionState::ActiveSharing { started_at, .. } => Some((
-                                format_duration_mmss(now.duration_since(*started_at).as_secs()),
-                                rs.pill_weak.clone(),
+                        _ => None,
+                    };
+                    let wd_ev = if let RemoteSessionState::ActiveViewing { session_id, .. } =
+                        rs.ctrl.state()
+                    {
+                        let sid = *session_id;
+                        let tp_opt = rs.active_peer_id;
+                        let action = rs
+                            .first_frame_watchdog
+                            .as_mut()
+                            .map(|w| w.poll(now))
+                            .unwrap_or(WatchdogAction::None);
+                        match (action, tp_opt) {
+                            (WatchdogAction::RequestKeyframe, Some(tp)) => Some((
+                                sid,
+                                tp,
+                                WatchdogAction::RequestKeyframe,
+                                rs.viewer_weak.clone(),
                             )),
-                            _ => None,
-                        };
-                        let st = match rs.ctrl.state() {
-                            RemoteSessionState::ActiveViewing { .. } => {
-                                let label = format_remote_stats(
-                                    rs.last_codec,
-                                    rs.last_enc_hw,
-                                    rs.last_dec_hw,
-                                    &rs.last_res_label,
-                                    rs.last_fps,
-                                    rs.decoded_slot.dropped_count,
-                                );
-                                Some((label, rs.viewer_weak.clone()))
-                            }
-                            _ => None,
-                        };
-                        let wd_ev = if let RemoteSessionState::ActiveViewing { session_id, .. } =
-                            rs.ctrl.state()
-                        {
-                            let sid = *session_id;
-                            let tp_opt = rs.active_peer_id;
-                            let action = rs
-                                .first_frame_watchdog
-                                .as_mut()
-                                .map(|w| w.poll(now))
-                                .unwrap_or(WatchdogAction::None);
-                            match (action, tp_opt) {
-                                (WatchdogAction::RequestKeyframe, Some(tp)) => Some((
+                            (WatchdogAction::RenegotiateH264, Some(tp)) => {
+                                rs.last_codec = VideoCodec::H264;
+                                rs.last_enc_hw = false;
+                                rs.last_dec_hw = false;
+                                rs.expected_seq = 0;
+                                rs.last_diag_error =
+                                    "Sin imagen tras 6 s; renegociando a H.264 SW".to_string();
+                                if let Ok(mut dec) = rs.decoder.lock() {
+                                    *dec = Some(RemoteDecoderPipeline::new(
+                                        VideoCodec::H264,
+                                        false,
+                                        1280,
+                                        720,
+                                    ));
+                                }
+                                Some((
                                     sid,
                                     tp,
-                                    WatchdogAction::RequestKeyframe,
+                                    WatchdogAction::RenegotiateH264,
                                     rs.viewer_weak.clone(),
-                                )),
-                                (WatchdogAction::RenegotiateH264, Some(tp)) => {
-                                    rs.last_codec = VideoCodec::H264;
-                                    rs.last_enc_hw = false;
-                                    rs.last_dec_hw = false;
-                                    rs.expected_seq = 0;
-                                    rs.last_diag_error =
-                                        "Sin imagen tras 6 s; renegociando a H.264 SW".to_string();
-                                    if let Ok(mut dec) = rs.decoder.lock() {
-                                        *dec = Some(RemoteDecoderPipeline::new(
-                                            VideoCodec::H264,
-                                            false,
-                                            1280,
-                                            720,
-                                        ));
-                                    }
-                                    Some((
-                                        sid,
-                                        tp,
-                                        WatchdogAction::RenegotiateH264,
-                                        rs.viewer_weak.clone(),
-                                    ))
-                                }
-                                _ => None,
+                                ))
                             }
-                        } else {
-                            None
-                        };
-                        (exp, secs, sh, st, wd_ev)
+                            _ => None,
+                        }
                     } else {
-                        return;
+                        None
                     };
+                    (exp, secs, sh, st, wd_ev)
+                } else {
+                    return;
+                };
                 if expired.is_some() {
                     stop_remote_session_clean(
                         &ui,
