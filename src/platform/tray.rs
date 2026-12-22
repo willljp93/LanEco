@@ -7,9 +7,7 @@ use std::thread::ThreadId;
 use tray_icon::menu::{
     CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Submenu,
 };
-use tray_icon::{
-    Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
-};
+use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
 const TRAY_ICON_RGBA: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/tray_icon.rgba"));
 pub const TRAY_SEND_MSG_MENU_LABEL: &str = "Enviar mensaje a…";
@@ -50,7 +48,11 @@ pub fn build_peer_submenu_entries(peers: &[TrayPeerEntry]) -> Vec<TrayPeerMenuSp
             enabled: false,
         }];
     }
-    clean.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()).then_with(|| a.0.cmp(&b.0)));
+    clean.sort_by(|a, b| {
+        a.1.to_lowercase()
+            .cmp(&b.1.to_lowercase())
+            .then_with(|| a.0.cmp(&b.0))
+    });
     clean.truncate(MAX_TRAY_PEERS);
 
     let mut nick_counts: HashMap<String, usize> = HashMap::new();
@@ -214,12 +216,8 @@ impl TrayController {
         let initial_specs = build_peer_submenu_entries(&[]);
         let mut peer_items = Vec::with_capacity(initial_specs.len());
         for spec in &initial_specs {
-            let item = MenuItem::with_id(
-                spec.menu_id.clone(),
-                spec.label.clone(),
-                spec.enabled,
-                None,
-            );
+            let item =
+                MenuItem::with_id(spec.menu_id.clone(), spec.label.clone(), spec.enabled, None);
             msg_sub.append(&item)?;
             peer_items.push(item);
         }
@@ -476,12 +474,21 @@ mod tests {
         assert_eq!(specs.len(), 4);
         assert!(specs.iter().all(|s| s.enabled));
         assert_eq!(specs[0].label, "Alfa");
-        assert_eq!(parse_peer_menu_id(&specs[0].menu_id).as_deref(), Some("d4440000"));
+        assert_eq!(
+            parse_peer_menu_id(&specs[0].menu_id).as_deref(),
+            Some("d4440000")
+        );
         assert_eq!(specs[1].label, "c3330000");
         assert_eq!(specs[2].label, "Nodo (a111)");
-        assert_eq!(parse_peer_menu_id(&specs[2].menu_id).as_deref(), Some("a111wxyz"));
+        assert_eq!(
+            parse_peer_menu_id(&specs[2].menu_id).as_deref(),
+            Some("a111wxyz")
+        );
         assert_eq!(specs[3].label, "nodo (b222)");
-        assert_eq!(parse_peer_menu_id(&specs[3].menu_id).as_deref(), Some("b222abcd"));
+        assert_eq!(
+            parse_peer_menu_id(&specs[3].menu_id).as_deref(),
+            Some("b222abcd")
+        );
     }
 
     #[test]

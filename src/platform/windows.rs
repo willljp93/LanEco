@@ -1132,8 +1132,18 @@ mod win32_impl {
             let Ok(hicon) = LoadIconW(Some(hmod.into()), PCWSTR(1 as *const u16)) else {
                 return;
             };
-            let _ = SendMessageW(hwnd, WM_SETICON, Some(WPARAM(0)), Some(LPARAM(hicon.0 as isize)));
-            let _ = SendMessageW(hwnd, WM_SETICON, Some(WPARAM(1)), Some(LPARAM(hicon.0 as isize)));
+            let _ = SendMessageW(
+                hwnd,
+                WM_SETICON,
+                Some(WPARAM(0)),
+                Some(LPARAM(hicon.0 as isize)),
+            );
+            let _ = SendMessageW(
+                hwnd,
+                WM_SETICON,
+                Some(WPARAM(1)),
+                Some(LPARAM(hicon.0 as isize)),
+            );
         }
     }
 

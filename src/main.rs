@@ -334,11 +334,7 @@ fn avatar_initials(nick: &str) -> String {
             }
         }
     }
-    if out.is_empty() {
-        "?".to_string()
-    } else {
-        out
-    }
+    if out.is_empty() { "?".to_string() } else { out }
 }
 
 fn primary_work_area() -> MonitorRect {
@@ -533,8 +529,8 @@ fn spawn_remote_capture_thread(cfg: RemoteCaptureLaunch) {
                 src_h,
                 "Iniciada captura remota (solo ver)"
             );
-            let mut flush_notices = |pipe: &mut RemoteCapturePipeline,
-                                     active_neg: &mut NegotiatedCodec| {
+            let mut flush_notices =
+                |pipe: &mut RemoteCapturePipeline, active_neg: &mut NegotiatedCodec| {
                 if let Some(gdi_msg) = pipe.take_gdi_fallback_notice() {
                     warn!(session_id, msg = %gdi_msg, "Captura remota en respaldo GDI");
                     send_remote_notice(&rt_handle, &p2p, target_peer, session_id, gdi_msg.clone());
@@ -3724,8 +3720,7 @@ fn run() -> Result<()> {
                         if let Some(ui) = ui_w.upgrade() {
                             restore_win(&ui);
                             let nick = resolve_tray_peer_nick(&ui, &dir_t, &peer_id);
-                            let cur_play =
-                                playing_t.lock().map(|g| g.clone()).unwrap_or_default();
+                            let cur_play = playing_t.lock().map(|g| g.clone()).unwrap_or_default();
                             ui.set_show_settings(false);
                             ui.set_show_global_search(false);
                             ensure_chat_tab(&ui, &peer_id, &nick, "private");
@@ -3838,12 +3833,13 @@ fn run() -> Result<()> {
             flush_window_geometry(&title_close, &cfg_close, &cfg_path_close);
             let (close_to_tray, notice_shown) = cfg_close
                 .lock()
-                .map(|c| (c.general.close_to_tray, c.general.close_to_tray_notice_shown))
+                .map(|c| {
+                    let g = &c.general;
+                    (g.close_to_tray, g.close_to_tray_notice_shown)
+                })
                 .unwrap_or((false, false));
             match decide_window_close_action(close_to_tray, notice_shown) {
-                WindowCloseDecision::MinimizeToTray {
-                    show_first_time_notice,
-                } => {
+                WindowCloseDecision::MinimizeToTray { show_first_time_notice } => {
                     if let Some(ui) = ui_weak_close.upgrade() {
                         let _ = ui.hide();
                         vis_close.store(false, Ordering::SeqCst);
@@ -10628,9 +10624,8 @@ fn run() -> Result<()> {
                             }
                             _ => None,
                         };
-                        let wd_ev = if let RemoteSessionState::ActiveViewing {
-                            session_id, ..
-                        } = rs.ctrl.state()
+                        let wd_ev = if let RemoteSessionState::ActiveViewing { session_id, .. } =
+                            rs.ctrl.state()
                         {
                             let sid = *session_id;
                             let tp_opt = rs.active_peer_id;
@@ -10710,8 +10705,8 @@ fn run() -> Result<()> {
                 if let Some((sid, tp, action, vw)) = wd_event {
                     match action {
                         WatchdogAction::RequestKeyframe => {
-                            let msg = "Sin imagen tras 3 s; pidiendo keyframe al emisor..."
-                                .to_string();
+                            let msg =
+                                "Sin imagen tras 3 s; pidiendo keyframe al emisor...".to_string();
                             warn!(session_id = sid, "{msg}");
                             ui.set_remote_viewer_status(msg.clone().into());
                             if let Some(w) = vw.and_then(|x| x.upgrade()) {
@@ -13050,43 +13045,42 @@ fn run() -> Result<()> {
                                 negotiated,
                                 notice,
                             } => {
-                                let (is_sharer, is_viewer, vw) = if let Ok(mut rs) =
-                                    remote_ui.lock()
-                                {
-                                    match rs.ctrl.state() {
-                                        RemoteSessionState::ActiveSharing {
-                                            session_id: sid,
-                                            ..
-                                        } if *sid == session_id => {
-                                            rs.force_h264_sw.store(true, Ordering::Release);
-                                            rs.last_diag_error = notice.clone();
-                                            (true, false, None)
-                                        }
-                                        RemoteSessionState::ActiveViewing {
-                                            session_id: sid,
-                                            ..
-                                        } if *sid == session_id => {
-                                            rs.last_codec = negotiated.codec;
-                                            rs.last_enc_hw = negotiated.encode_hw;
-                                            rs.last_dec_hw = negotiated.decode_hw;
-                                            rs.last_codec_summary = negotiated.summary_label();
-                                            rs.last_diag_error = notice.clone();
-                                            rs.expected_seq = 0;
-                                            if let Ok(mut dec) = rs.decoder.lock() {
-                                                *dec = Some(RemoteDecoderPipeline::new(
-                                                    negotiated.codec,
-                                                    negotiated.decode_hw,
-                                                    negotiated.target_width,
-                                                    negotiated.target_height,
-                                                ));
+                                let (is_sharer, is_viewer, vw) =
+                                    if let Ok(mut rs) = remote_ui.lock() {
+                                        match rs.ctrl.state() {
+                                            RemoteSessionState::ActiveSharing {
+                                                session_id: sid,
+                                                ..
+                                            } if *sid == session_id => {
+                                                rs.force_h264_sw.store(true, Ordering::Release);
+                                                rs.last_diag_error = notice.clone();
+                                                (true, false, None)
                                             }
-                                            (false, true, rs.viewer_weak.clone())
+                                            RemoteSessionState::ActiveViewing {
+                                                session_id: sid,
+                                                ..
+                                            } if *sid == session_id => {
+                                                rs.last_codec = negotiated.codec;
+                                                rs.last_enc_hw = negotiated.encode_hw;
+                                                rs.last_dec_hw = negotiated.decode_hw;
+                                                rs.last_codec_summary = negotiated.summary_label();
+                                                rs.last_diag_error = notice.clone();
+                                                rs.expected_seq = 0;
+                                                if let Ok(mut dec) = rs.decoder.lock() {
+                                                    *dec = Some(RemoteDecoderPipeline::new(
+                                                        negotiated.codec,
+                                                        negotiated.decode_hw,
+                                                        negotiated.target_width,
+                                                        negotiated.target_height,
+                                                    ));
+                                                }
+                                                (false, true, rs.viewer_weak.clone())
+                                            }
+                                            _ => (false, false, None),
                                         }
-                                        _ => (false, false, None),
-                                    }
-                                } else {
-                                    (false, false, None)
-                                };
+                                    } else {
+                                        (false, false, None)
+                                    };
                                 if is_sharer || is_viewer {
                                     warn!(
                                         session_id,

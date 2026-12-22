@@ -1998,9 +1998,8 @@ mod impl_os {
             sw_neg.codec = VideoCodec::H264;
             sw_neg.encode_hw = false;
             sw_neg.decode_hw = false;
-            let notice = format!(
-                "Cambiando a H.264 por software para recuperar la imagen ({reason})."
-            );
+            let notice =
+                format!("Cambiando a H.264 por software para recuperar la imagen ({reason}).");
             sw_neg.fallback_notice = Some(notice.clone());
             self.pending_codec_switch = Some((sw_neg, notice));
         }
