@@ -547,7 +547,8 @@ pub(super) struct SharedState {
 impl SharedState {
     fn next_id(&self) -> u64 {
         loop {
-            // 63 bits positivos no-cero para evitar desbordamientos de signo al persistir en SQLite i64.
+            // 63 bits positivos no-cero para evitar desbordamientos de signo al
+            // persistir en SQLite i64.
             let candidate = UnwrapErr(SysRng).next_u64() & ((1u64 << 63) - 1);
             if candidate != 0 {
                 return candidate;
@@ -708,7 +709,10 @@ impl P2pEngine {
                                         }
                                     }
                                     Err(err) => {
-                                        debug!(error = %err, "Handshake entrante rechazado/cerrado");
+                                        debug!(
+                                            error = %err,
+                                            "Handshake entrante rechazado/cerrado"
+                                        );
                                     }
                                 }
                             }
@@ -786,11 +790,19 @@ impl P2pEngine {
                                         {
                                             Ok(Ok(key)) => Some(key),
                                             Ok(Err(err)) => {
-                                                warn!(error = %err, channel = %channel, "Error derivando clave Argon2 del canal");
+                                                warn!(
+                                                    error = %err,
+                                                    channel = %channel,
+                                                    "Error derivando clave Argon2 del canal"
+                                                );
                                                 continue;
                                             }
                                             Err(err) => {
-                                                warn!(error = %err, channel = %channel, "Error ejecutando tarea KDF del canal");
+                                                warn!(
+                                                    error = %err,
+                                                    channel = %channel,
+                                                    "Error ejecutando tarea KDF del canal"
+                                                );
                                                 continue;
                                             }
                                         }
@@ -1352,7 +1364,7 @@ impl P2pEngine {
                                                                     peer = %target_peer.short_hex(),
                                                                     seq = header.seq,
                                                                     error = %e,
-                                                                    "Error enviando frame remoto por QUIC"
+                                                                    "Fallo enviando frame QUIC"
                                                                 );
                                                             }
                                                             Err(_) => {
@@ -1360,7 +1372,7 @@ impl P2pEngine {
                                                                 warn!(
                                                                     peer = %target_peer.short_hex(),
                                                                     seq = header.seq,
-                                                                    "Timeout enviando frame remoto por QUIC"
+                                                                    "Timeout enviando frame QUIC"
                                                                 );
                                                             }
                                                         }
@@ -1370,14 +1382,14 @@ impl P2pEngine {
                                                             peer = %target_peer.short_hex(),
                                                             seq = header.seq,
                                                             error = %e,
-                                                            "Error abriendo stream QUIC para frame remoto"
+                                                            "Error abriendo stream QUIC"
                                                         );
                                                     }
                                                     Err(_) => {
                                                         warn!(
                                                             peer = %target_peer.short_hex(),
                                                             seq = header.seq,
-                                                            "Timeout abriendo stream QUIC para frame remoto"
+                                                            "Timeout abriendo stream QUIC"
                                                         );
                                                     }
                                                 }
@@ -1967,10 +1979,20 @@ async fn run_peer_session(
     }
 
     if replaced_existing {
-        debug!(peer = %peer_id.short_hex(), nick = %info.nickname, addr = %info.remote_addr, "Sesión P2P reemplazada");
+        debug!(
+            peer = %peer_id.short_hex(),
+            nick = %info.nickname,
+            addr = %info.remote_addr,
+            "Sesión P2P reemplazada"
+        );
         state.emit(NetEvent::PeerUpdated(info)).await;
     } else {
-        info!(peer = %peer_id.short_hex(), nick = %info.nickname, addr = %info.remote_addr, "Par P2P conectado");
+        info!(
+            peer = %peer_id.short_hex(),
+            nick = %info.nickname,
+            addr = %info.remote_addr,
+            "Par P2P conectado"
+        );
         state.emit(NetEvent::PeerConnected(info)).await;
     }
 
@@ -2073,7 +2095,7 @@ async fn run_peer_session(
                                 peer = %peer_id.short_hex(),
                                 msg_id = env.msg_id,
                                 ts = env.timestamp_unix_ms,
-                                "Frame descartado por ventana anti-replay o timestamp fuera de rango"
+                                "Frame descartado por anti-replay o timestamp fuera de rango"
                             );
                             continue;
                         }
@@ -2203,13 +2225,17 @@ async fn run_peer_session(
                                         warn!(
                                             peer = %peer_id.short_hex(),
                                             channel = %channel,
-                                            "Mensaje en texto plano rechazado en canal protegido con contraseña"
+                                            "Mensaje en texto plano rechazado en canal protegido"
                                         );
                                         state
                                             .emit(NetEvent::ChannelSecurityWarning {
                                                 channel: channel.clone(),
                                                 message: format!(
-                                                    "Se rechazó un mensaje sin cifrar de {from_nick} en el canal protegido {channel}."
+                                                    concat!(
+                                                        "Se rechazó un mensaje sin cifrar ",
+                                                        "de {from_nick} en el canal ",
+                                                        "protegido {channel}."
+                                                    )
                                                 ),
                                             })
                                             .await;
@@ -2247,13 +2273,18 @@ async fn run_peer_session(
                                         warn!(
                                             peer = %peer_id.short_hex(),
                                             channel = %channel,
-                                            "Mensaje cifrado recibido en canal abierto local sin contraseña"
+                                            "Mensaje cifrado en canal abierto sin contraseña"
                                         );
                                         state
                                             .emit(NetEvent::ChannelSecurityWarning {
                                                 channel: channel.clone(),
                                                 message: format!(
-                                                    "{from_nick} envió un mensaje cifrado en {channel} sin clave configurada localmente. Únete con `/join {channel} <contraseña>`."
+                                                    concat!(
+                                                        "{from_nick} envió un mensaje cifrado ",
+                                                        "en {channel} sin clave configurada ",
+                                                        "localmente. Únete con ",
+                                                        "`/join {channel} <contraseña>`."
+                                                    )
                                                 ),
                                             })
                                             .await;
@@ -3128,8 +3159,9 @@ mod tests {
             "El miembro legítimo con contraseña debe descifrar el mensaje"
         );
 
-        // Prueba de rechazo de downgrade a texto plano: conectamos un peer C que se anuncia miembro de #Secreto
-        // y envía ChannelBody::PlainText("downgrade") a Alice
+        // Prueba de rechazo de downgrade a texto plano: conectamos un peer C que
+        // se anuncia miembro de #Secreto y envía ChannelBody::PlainText("downgrade")
+        // a Alice
         let id_c = NodeIdentity::generate_ephemeral();
         let (_c_srv, c_cli, c_cert) = build_quic_configs(&id_c, 5, 18).unwrap();
         let mut ep_c =

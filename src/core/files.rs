@@ -145,7 +145,8 @@ pub fn is_unc_path(path: &Path) -> bool {
     norm.starts_with("\\\\")
 }
 
-/// Detecta extensiones potencialmente ejecutables que requieren confirmación explícita antes de abrir.
+/// Detecta extensiones potencialmente ejecutables que requieren confirmación explícita antes
+/// de abrir.
 pub fn is_dangerous_executable(path: &Path) -> bool {
     let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
         return false;

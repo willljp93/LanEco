@@ -102,7 +102,7 @@ impl NodeIdentity {
                     warn!(
                         error = %err,
                         path = %key_path.display(),
-                        "No se pudo migrar identity.key heredado a formato DPAPI; se mantiene compatibilidad sin cifrar"
+                        "No se pudo migrar identity.key a DPAPI; se mantiene sin cifrar"
                     );
                 }
                 seed.fill(0);
@@ -122,7 +122,7 @@ impl NodeIdentity {
                 warn!(
                     error = %err,
                     path = %key_path.display(),
-                    "DPAPI no disponible; guardando identity.key en formato sin cifrar con ACL restringida"
+                    "DPAPI no disponible; guardando identity.key sin cifrar"
                 );
                 write_atomic_bytes(&key_path, &raw_bytes)?;
             }

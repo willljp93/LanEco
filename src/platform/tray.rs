@@ -197,12 +197,12 @@ fn apply_state_on_ui_thread(state: &Arc<Mutex<TraySyncState>>) {
         }
         if let Some(inner) = cell.borrow_mut().as_mut() {
             inner.mute_item.set_checked(muted);
-            inner
-                .stop_share_item
-                .set_enabled(sharing_peer.as_deref().is_some_and(|s| !s.trim().is_empty()));
-            inner
-                .stop_share_item
-                .set_text(format_stop_share_label(sharing_peer.as_deref()));
+            inner.stop_share_item.set_enabled(
+                sharing_peer
+                    .as_deref()
+                    .is_some_and(|s| !s.trim().is_empty()),
+            );
+            inner.stop_share_item.set_text(format_stop_share_label(sharing_peer.as_deref()));
             let _ = inner.tray.set_tooltip(Some(format_tooltip(
                 &profile_name,
                 unread,

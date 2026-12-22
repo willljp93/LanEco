@@ -1948,8 +1948,9 @@ mod impl_os {
             let event_gen = self.event_gen.clone();
             if let Some(event_gen_ref) = event_gen {
                 let mut latest: Option<(u32, u32, Vec<u8>)> = None;
-                // Los MFT asíncronos (HW) emiten METransformNeedInput justo tras StartOfStream en un
-                // hilo interno de MF: esperar brevemente (más en keyframes) para nunca descartar el IDR.
+                // Los MFT asíncronos (HW) emiten METransformNeedInput justo tras
+                // StartOfStream en un hilo interno de MF: esperar brevemente (más en
+                // keyframes) para nunca descartar el IDR.
                 let wait_budget_ms = if is_keyframe { 120u64 } else { 20u64 };
                 let wait_start = Instant::now();
                 let mut iters = 0usize;
@@ -2684,7 +2685,7 @@ mod impl_os {
                         warn!(
                             codec = %self.codec.label(),
                             consecutive_none = self.consecutive_none,
-                            "Decodificador HW no entregó imagen tras 12 frames; bajando a decodificador SW"
+                            "Decodificador HW sin salida tras 12 frames; bajando a SW"
                         );
                         self.prefer_hw = false;
                         self.decoder = None;

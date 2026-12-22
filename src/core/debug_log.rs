@@ -150,7 +150,12 @@ pub fn install_panic_hook() {
                 .to_string();
             let ts = format_utc_timestamp(now_unix_ms());
             let entry = format!(
-                "\n=== PANIC CRÍTICO [{ts}] ===\nHilo: {thread_name}\nUbicación: {location}\nMensaje: {msg}\n"
+                concat!(
+                    "\n=== PANIC CRÍTICO [{ts}] ===\n",
+                    "Hilo: {thread_name}\n",
+                    "Ubicación: {location}\n",
+                    "Mensaje: {msg}\n"
+                )
             );
             append_raw_block(&entry);
             prev(info);

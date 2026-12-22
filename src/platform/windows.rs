@@ -635,7 +635,8 @@ mod win32_impl {
 
     pub fn is_windows_reduced_motion() -> bool {
         let mut client_anim_enabled: i32 = 1;
-        // SAFETY: Puntero válido a BOOL (i32) inicializado para consultar SPI_GETCLIENTAREAANIMATION.
+        // SAFETY: Puntero válido a BOOL (i32) inicializado para consultar
+        // SPI_GETCLIENTAREAANIMATION.
         let ok = unsafe {
             SystemParametersInfoW(
                 SPI_GETCLIENTAREAANIMATION,
@@ -676,7 +677,8 @@ mod win32_impl {
                 cmd.push_str(" --minimized");
             }
             let wide: Vec<u16> = cmd.encode_utf16().chain(std::iter::once(0)).collect();
-            // SAFETY: Slice de bytes alineado al tamaño exacto de la cadena UTF-16 terminada en nulo.
+            // SAFETY: Slice de bytes alineado al tamaño exacto de la cadena UTF-16
+            // terminada en nulo.
             let byte_slice =
                 unsafe { std::slice::from_raw_parts(wide.as_ptr().cast::<u8>(), wide.len() * 2) };
             let err =
@@ -717,10 +719,48 @@ mod win32_impl {
         for key in keys {
             let cmd_key = format!("{key}\\command");
             for args in [
-                ["add", key, "/ve", "/t", "REG_SZ", "/d", "Enviar con LanEco", "/f"],
-                ["add", key, "/v", "Icon", "/t", "REG_SZ", "/d", &icon_val, "/f"],
-                ["add", key, "/v", "MultiSelectModel", "/t", "REG_SZ", "/d", "Player", "/f"],
-                ["add", &cmd_key, "/ve", "/t", "REG_SZ", "/d", &cmd_val, "/f"],
+                [
+                    "add",
+                    key,
+                    "/ve",
+                    "/t",
+                    "REG_SZ",
+                    "/d",
+                    "Enviar con LanEco",
+                    "/f",
+                ],
+                [
+                    "add",
+                    key,
+                    "/v",
+                    "Icon",
+                    "/t",
+                    "REG_SZ",
+                    "/d",
+                    &icon_val,
+                    "/f",
+                ],
+                [
+                    "add",
+                    key,
+                    "/v",
+                    "MultiSelectModel",
+                    "/t",
+                    "REG_SZ",
+                    "/d",
+                    "Player",
+                    "/f",
+                ],
+                [
+                    "add",
+                    &cmd_key,
+                    "/ve",
+                    "/t",
+                    "REG_SZ",
+                    "/d",
+                    &cmd_val,
+                    "/f",
+                ],
             ] {
                 let out = Command::new("reg")
                     .args(args)
@@ -759,7 +799,10 @@ mod win32_impl {
     pub fn request_firewall_rule_uac() -> Result<()> {
         let exe = std::env::current_exe()?;
         let params = format!(
-            "advfirewall firewall add rule name=\"{FIREWALL_RULE_NAME}\" dir=in action=allow program=\"{}\" enable=yes profile=private,domain",
+            concat!(
+                "advfirewall firewall add rule name=\"{FIREWALL_RULE_NAME}\" dir=in ",
+                "action=allow program=\"{}\" enable=yes profile=private,domain"
+            ),
             exe.display()
         );
         let params_w = HSTRING::from(&params);
@@ -1035,7 +1078,8 @@ mod win32_impl {
             let dpi = get_window_dpi(hwnd);
             let min_w = ((u64::from(MIN_WINDOW_WIDTH) * u64::from(dpi)) / 96) as i32;
             let min_h = ((u64::from(MIN_WINDOW_HEIGHT) * u64::from(dpi)) / 96) as i32;
-            // SAFETY: lparam en WM_GETMINMAXINFO apunta a una estructura MINMAXINFO válida de Win32.
+            // SAFETY: lparam en WM_GETMINMAXINFO apunta a una estructura MINMAXINFO
+            // válida de Win32.
             let mmi = unsafe { &mut *(lparam.0 as *mut MINMAXINFO) };
             mmi.ptMinTrackSize.x = mmi.ptMinTrackSize.x.max(min_w);
             mmi.ptMinTrackSize.y = mmi.ptMinTrackSize.y.max(min_h);
@@ -1364,7 +1408,8 @@ mod win32_impl {
         let mut dwm_backdrop_supported = dwm_enabled;
 
         unsafe {
-            // Nunca usar WS_EX_LAYERED en la ventana principal: evita parpadeos en resize y texto translúcido
+            // Nunca usar WS_EX_LAYERED en la ventana principal: evita parpadeos en
+            // resize y texto translúcido.
             let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
             let layered_flag = WS_EX_LAYERED.0 as isize;
             if (ex_style & layered_flag) != 0 {
@@ -1399,8 +1444,9 @@ mod win32_impl {
                         (&raw const corner_pref).cast(),
                         size_of::<u32>() as u32,
                     );
-                    // COLORREF usa orden 0x00BBGGRR: alinea la barra de título con el tema claro/oscuro
-                    // y evita que el color de acento verde de Windows pinte la barra superior.
+                    // COLORREF usa orden 0x00BBGGRR: alinea la barra de título con el
+                    // tema claro/oscuro y evita que el color de acento verde de
+                    // Windows pinte la barra superior.
                     let caption_color: u32 = if is_dark { 0x0022_1F1D } else { 0x00F6_F4F3 };
                     let text_color: u32 = if is_dark { 0x00F5_F5F5 } else { 0x001E_1E1E };
                     let border_color: u32 = if is_dark { 0x003B_3836 } else { 0x00E0_DCDA };
@@ -1472,7 +1518,8 @@ mod win32_impl {
                         }
                         dwm_backdrop_supported = true;
                     } else {
-                        // Degradar con elegancia a Sólido en Windows 10 o builds sin DWMWA_SYSTEMBACKDROP_TYPE
+                        // Degradar con elegancia a Sólido en Windows 10 o builds sin
+                        // DWMWA_SYSTEMBACKDROP_TYPE.
                         actual_effective = 0;
                         dwm_backdrop_supported = false;
                         if let Some(extend) = api.extend_frame {
@@ -1814,7 +1861,8 @@ mod win32_impl {
             make_key(VK_OEM_PERIOD, KEYEVENTF_KEYUP),
             make_key(VK_LWIN, KEYEVENTF_KEYUP),
         ];
-        // SAFETY: Array de eventos INPUT válidos en pila para abrir el selector nativo Win+. de Windows.
+        // SAFETY: Array de eventos INPUT válidos en pila para abrir el selector
+        // nativo Win+. de Windows.
         unsafe {
             let _ = SendInput(&inputs, size_of::<INPUT>() as i32);
         }
@@ -1871,7 +1919,11 @@ mod win32_impl {
                                     }
                                     let fmt_ok = exec_mci(
                                         func,
-                                        "set laneco_rec time format ms bitspersample 16 channels 1 samplespersec 16000",
+                                        concat!(
+                                            "set laneco_rec time format ms ",
+                                            "bitspersample 16 channels 1 ",
+                                            "samplespersec 16000"
+                                        ),
                                     );
                                     if fmt_ok != 0 {
                                         let _ = exec_mci(func, "set laneco_rec time format ms");

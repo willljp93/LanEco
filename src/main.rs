@@ -5291,7 +5291,10 @@ fn run() -> Result<()> {
                 } else if is_dangerous_executable(target_path) {
                     let _ = reveal_in_explorer(target_path);
                     Err(anyhow::anyhow!(
-                        "Archivo ejecutable o script ({}). Se abrió su carpeta para que decidas manualmente si ejecutarlo.",
+                        concat!(
+                            "Archivo ejecutable o script ({}). ",
+                            "Se abrió su carpeta para que decidas manualmente si ejecutarlo."
+                        ),
                         target_path
                             .file_name()
                             .and_then(|n| n.to_str())
