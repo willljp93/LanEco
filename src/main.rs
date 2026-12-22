@@ -396,7 +396,8 @@ fn sync_detached_viewer_appearance(remote: &Arc<Mutex<RemoteShared>>, mat: u8, i
 }
 
 fn collect_online_tray_peers(ui: &MainWindow) -> Vec<TrayPeerEntry> {
-    let Some(model) = ui.get_peers().as_any().downcast_ref::<VecModel<PeerItem>>() else {
+    let peers = ui.get_peers();
+    let Some(model) = peers.as_any().downcast_ref::<VecModel<PeerItem>>() else {
         return Vec::new();
     };
     let mut out = Vec::with_capacity(model.row_count());
@@ -529,7 +530,7 @@ fn spawn_remote_capture_thread(cfg: RemoteCaptureLaunch) {
                 src_h,
                 "Iniciada captura remota (solo ver)"
             );
-            let mut flush_notices =
+            let flush_notices =
                 |pipe: &mut RemoteCapturePipeline, active_neg: &mut NegotiatedCodec| {
                     if let Some(gdi_msg) = pipe.take_gdi_fallback_notice() {
                         warn!(session_id, msg = %gdi_msg, "Captura remota en respaldo GDI");
