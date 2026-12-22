@@ -2698,8 +2698,7 @@ mod impl_os {
                         self.decoder = None;
                         self.last_dec_hw = false;
                         self.consecutive_none = 0;
-                        self.last_error =
-                            "Decodificador HW sin salida; cambiando a SW".to_string();
+                        self.last_error = "Decodificador HW sin salida; cambiando a SW".to_string();
                     }
                     Ok(None)
                 }

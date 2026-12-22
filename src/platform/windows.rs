@@ -729,7 +729,9 @@ mod win32_impl {
                     "Enviar con LanEco",
                     "/f",
                 ],
-                ["add", key, "/v", "Icon", "/t", "REG_SZ", "/d", &icon_val, "/f"],
+                [
+                    "add", key, "/v", "Icon", "/t", "REG_SZ", "/d", &icon_val, "/f",
+                ],
                 [
                     "add",
                     key,
