@@ -1117,7 +1117,7 @@ mod win32_impl {
 
     /// Aplica el icono incrustado de LanEco (recurso ID 1) a la barra de título y barra de tareas.
     // MAKEINTRESOURCE(1) codifica el ID entero 1 en un PCWSTR; no es un puntero en memoria.
-    #[allow(clippy::dangling_pointers_from_temporaries)]
+    #[allow(clippy::manual_dangling_ptr)]
     pub fn set_window_icon_by_title(window_title: &str) {
         let title_w = HSTRING::from(window_title);
         let Ok(hwnd) = (unsafe { FindWindowW(PCWSTR::null(), &title_w) }) else {
