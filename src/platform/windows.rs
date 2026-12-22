@@ -47,6 +47,25 @@ pub fn sanitize_profile_name(raw: &str) -> String {
     }
 }
 
+pub fn explorer_registry_subkeys() -> [&'static str; 2] {
+    [
+        r"HKCU\Software\Classes\*\shell\LanEcoSend",
+        r"HKCU\Software\Classes\Directory\shell\LanEcoSend",
+    ]
+}
+
+pub fn build_explorer_send_command(exe_path: &Path, profile: &str, portable: bool) -> String {
+    let exe_raw = exe_path.to_string_lossy();
+    let exe = exe_raw.strip_prefix(r"\\?\").unwrap_or(&exe_raw);
+    let prof = sanitize_profile_name(profile);
+    let mut cmd = format!("\"{exe}\" --profile \"{prof}\"");
+    if portable {
+        cmd.push_str(" --portable");
+    }
+    cmd.push_str(" --send-files \"%1\"");
+    cmd
+}
+
 pub fn resolve_profile_paths(force_portable: bool, profile: &str) -> Result<ProfilePaths> {
     let exe_path = env::current_exe().context("No se pudo obtener la ruta del ejecutable")?;
     let exe_dir = exe_path
@@ -404,11 +423,13 @@ mod win32_impl {
         GetWindowRect, HWND_TOPMOST, IsIconic, IsZoomed, LoadIconW, MB_ICONERROR, MB_OK,
         MINMAXINFO, MSG, MessageBoxW, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PostMessageW,
         RegisterClassExW, SM_CXSCREEN, SM_CYSCREEN, SM_REMOTESESSION, SPI_GETCLIENTAREAANIMATION,
-        SW_HIDE, SW_MAXIMIZE, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
-        SYSTEM_PARAMETERS_INFO_ACTION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SendMessageW,
-        SetWindowLongPtrW, SetWindowPos, ShowWindow, SystemParametersInfoW, TranslateMessage,
-        WM_APP, WM_DROPFILES, WM_GETMINMAXINFO, WM_HOTKEY, WM_POWERBROADCAST, WM_SETICON,
-        WNDCLASSEXW, WNDPROC, WS_CAPTION, WS_EX_LAYERED, WS_OVERLAPPEDWINDOW,
+        SW_HIDE, SW_MAXIMIZE, SW_RESTORE, SW_SHOWNORMAL, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+        SWP_NOSIZE, SWP_NOZORDER, SYSTEM_PARAMETERS_INFO_ACTION,
+        SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SendMessageW, SetForegroundWindow, SetWindowLongPtrW,
+        SetWindowPos, ShowWindow, SystemParametersInfoW, TranslateMessage, WM_APP, WM_DROPFILES,
+        WM_GETMINMAXINFO, WM_HOTKEY, WM_POWERBROADCAST, WM_SETICON, WNDCLASSEXW, WNDPROC,
+        WS_CAPTION, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+        WS_OVERLAPPEDWINDOW,
     };
     use windows::core::{BOOL, HSTRING, PCWSTR, PWSTR, s, w};
 
@@ -448,7 +469,7 @@ mod win32_impl {
         }
     }
 
-    pub fn acquire_profile_mutex(profile: &str) -> Result<SingleInstanceGuard> {
+    pub fn try_acquire_profile_mutex(profile: &str) -> Result<Option<SingleInstanceGuard>> {
         let mutex_name = format!("Local\\LanEco_{profile}");
         let wide_name = HSTRING::from(&mutex_name);
 
@@ -459,12 +480,16 @@ mod win32_impl {
         // SAFETY: Lectura inmediata tras CreateMutexW en el mismo hilo.
         if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
             let _ = unsafe { CloseHandle(handle) };
-            return Err(anyhow!(
-                "Ya existe una instancia activa de LanEco para el perfil '{profile}'."
-            ));
+            return Ok(None);
         }
 
-        Ok(SingleInstanceGuard { handle })
+        Ok(Some(SingleInstanceGuard { handle }))
+    }
+
+    pub fn acquire_profile_mutex(profile: &str) -> Result<SingleInstanceGuard> {
+        try_acquire_profile_mutex(profile)?.ok_or_else(|| {
+            anyhow!("Ya existe una instancia activa de LanEco para el perfil '{profile}'.")
+        })
     }
 
     pub fn idle_seconds() -> u64 {
@@ -672,6 +697,45 @@ mod win32_impl {
 
         let _ = unsafe { RegCloseKey(hkey) };
         res
+    }
+
+    pub fn set_explorer_context_menu(enabled: bool, profile: &str, portable: bool) -> Result<()> {
+        let keys = super::explorer_registry_subkeys();
+        if !enabled {
+            for key in keys {
+                let _ = Command::new("reg")
+                    .args(["delete", key, "/f"])
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .output();
+            }
+            return Ok(());
+        }
+        let exe = std::env::current_exe().context("No se pudo localizar el ejecutable")?;
+        let exe_clean = clean_win_path(&exe);
+        let icon_val = format!("\"{exe_clean}\",0");
+        let cmd_val = super::build_explorer_send_command(&exe, profile, portable);
+        for key in keys {
+            let cmd_key = format!("{key}\\command");
+            for args in [
+                ["add", key, "/ve", "/t", "REG_SZ", "/d", "Enviar con LanEco", "/f"],
+                ["add", key, "/v", "Icon", "/t", "REG_SZ", "/d", &icon_val, "/f"],
+                ["add", key, "/v", "MultiSelectModel", "/t", "REG_SZ", "/d", "Player", "/f"],
+                ["add", &cmd_key, "/ve", "/t", "REG_SZ", "/d", &cmd_val, "/f"],
+            ] {
+                let out = Command::new("reg")
+                    .args(args)
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .output()
+                    .context("No se pudo ejecutar reg.exe para el menú contextual")?;
+                if !out.status.success() {
+                    let stderr = String::from_utf8_lossy(&out.stderr);
+                    return Err(anyhow!(
+                        "Error registrando menú contextual en {key}: {stderr}"
+                    ));
+                }
+            }
+        }
+        Ok(())
     }
 
     pub fn is_firewall_rule_present() -> bool {
@@ -1177,7 +1241,23 @@ mod win32_impl {
         Some((rect.left, rect.top, w, h))
     }
 
-    /// Posiciona y recorta con esquinas redondeadas nativas la píldora flotante siempre encima.
+    pub fn focus_window_by_title(window_title: &str) {
+        let title_w = HSTRING::from(window_title);
+        let Ok(hwnd) = (unsafe { FindWindowW(PCWSTR::null(), &title_w) }) else {
+            return;
+        };
+        if hwnd.0.is_null() {
+            return;
+        }
+        unsafe {
+            if IsIconic(hwnd).as_bool() {
+                let _ = ShowWindow(hwnd, SW_RESTORE);
+            }
+            let _ = SetForegroundWindow(hwnd);
+        }
+    }
+
+    /// Posiciona, oculta de Taskbar/Alt+Tab y recorta la píldora flotante siempre encima.
     pub fn position_and_round_pill_window(
         window_title: &str,
         x: i32,
@@ -1193,12 +1273,27 @@ mod win32_impl {
         if hwnd.0.is_null() {
             return;
         }
-        let wi = i32::try_from(w).unwrap_or(420);
+        let wi = i32::try_from(w).unwrap_or(452);
         let hi = i32::try_from(h).unwrap_or(52);
         let diam = i32::try_from(corner_radius.saturating_mul(2)).unwrap_or(hi);
         unsafe {
-            let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), x, y, wi, hi, SWP_NOACTIVATE);
-            let rgn = CreateRoundRectRgn(0, 0, wi + 1, hi + 1, diam, diam);
+            let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            let tool_flags = (WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0) as isize;
+            let app_flag = WS_EX_APPWINDOW.0 as isize;
+            let desired_ex = (ex | tool_flags) & !app_flag;
+            if desired_ex != ex {
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, desired_ex);
+            }
+            let _ = SetWindowPos(
+                hwnd,
+                Some(HWND_TOPMOST),
+                x,
+                y,
+                wi,
+                hi,
+                SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            );
+            let rgn = CreateRoundRectRgn(0, 0, wi, hi, diam, diam);
             if !rgn.is_invalid() && SetWindowRgn(hwnd, Some(rgn), true) == 0 {
                 let _ = DeleteObject(rgn.into());
             }
@@ -2272,6 +2367,9 @@ mod win32_impl {
         pub fn stop(&self) {}
     }
     pub fn attach_or_alloc_console() {}
+    pub fn try_acquire_profile_mutex(_profile: &str) -> Result<Option<SingleInstanceGuard>> {
+        Ok(Some(SingleInstanceGuard))
+    }
     pub fn acquire_profile_mutex(_profile: &str) -> Result<SingleInstanceGuard> {
         Ok(SingleInstanceGuard)
     }
@@ -2318,6 +2416,9 @@ mod win32_impl {
     pub fn set_windows_startup(_e: bool, _p: &str, _m: bool) -> Result<()> {
         Ok(())
     }
+    pub fn set_explorer_context_menu(_e: bool, _p: &str, _portable: bool) -> Result<()> {
+        Ok(())
+    }
     pub fn is_firewall_rule_present() -> bool {
         true
     }
@@ -2345,6 +2446,7 @@ mod win32_impl {
     pub fn get_raw_window_rect_by_title(_title: &str) -> Option<(i32, i32, u32, u32)> {
         None
     }
+    pub fn focus_window_by_title(_title: &str) {}
     pub fn position_and_round_pill_window(
         _title: &str,
         _x: i32,
@@ -2420,18 +2522,19 @@ mod win32_impl {
 pub use win32_impl::{
     LiveMicCapture, acquire_profile_mutex, apply_window_geometry_by_title, attach_or_alloc_console,
     cancel_voice_recording, dpapi_protect, dpapi_unprotect, enable_drag_drop_by_title,
-    enumerate_monitor_work_areas, flash_taskbar_by_title, get_cursor_screen_pos,
-    get_raw_window_rect_by_title, get_window_placement_by_title, idle_seconds,
-    is_firewall_rule_present, is_fullscreen_app_active, is_on_battery_saver, is_ptt_hotkey_pressed,
-    is_windows_24h_time, is_windows_dark_mode, is_windows_high_contrast, is_windows_reduced_motion,
-    is_windows_remote_session, is_windows_transparency_enabled, local_hour_24,
-    local_utc_offset_secs, open_external_url, open_local_file, open_native_emoji_picker,
-    position_and_round_pill_window, register_windows_toast_identity, request_firewall_rule_uac,
-    restrict_profile_dir_acl, reveal_in_explorer, set_remote_stop_hotkey_active,
-    set_window_appearance_by_title, set_window_icon_by_title, set_windows_startup,
-    shake_window_by_title, show_fatal_error_dialog, show_toast_notification,
-    start_system_event_listener, start_voice_recording, stop_and_save_voice_recording,
-    system_ram_mb, windows_accent_color_rgb,
+    enumerate_monitor_work_areas, flash_taskbar_by_title, focus_window_by_title,
+    get_cursor_screen_pos, get_raw_window_rect_by_title, get_window_placement_by_title,
+    idle_seconds, is_firewall_rule_present, is_fullscreen_app_active, is_on_battery_saver,
+    is_ptt_hotkey_pressed, is_windows_24h_time, is_windows_dark_mode, is_windows_high_contrast,
+    is_windows_reduced_motion, is_windows_remote_session, is_windows_transparency_enabled,
+    local_hour_24, local_utc_offset_secs, open_external_url, open_local_file,
+    open_native_emoji_picker, position_and_round_pill_window, register_windows_toast_identity,
+    request_firewall_rule_uac, restrict_profile_dir_acl, reveal_in_explorer,
+    set_explorer_context_menu, set_remote_stop_hotkey_active, set_window_appearance_by_title,
+    set_window_icon_by_title, set_windows_startup, shake_window_by_title, show_fatal_error_dialog,
+    show_toast_notification, start_system_event_listener, start_voice_recording,
+    stop_and_save_voice_recording, system_ram_mb, try_acquire_profile_mutex,
+    windows_accent_color_rgb,
 };
 
 #[cfg(test)]
@@ -2491,5 +2594,32 @@ mod tests {
         assert!(parse_hotkey_spec("Ctrl+Alt").is_err());
         assert!(parse_hotkey_spec("TeclaInventada").is_err());
         assert!(parse_hotkey_spec("F25").is_err());
+    }
+
+    #[test]
+    fn builds_explorer_send_command_and_registry_keys() {
+        let keys = explorer_registry_subkeys();
+        assert_eq!(
+            keys,
+            [
+                r"HKCU\Software\Classes\*\shell\LanEcoSend",
+                r"HKCU\Software\Classes\Directory\shell\LanEcoSend",
+            ]
+        );
+        let cmd_std = build_explorer_send_command(
+            Path::new(r"\\?\C:\Apps\LanEco\laneco.exe"),
+            "mi perfil",
+            false,
+        );
+        assert_eq!(
+            cmd_std,
+            "\"C:\\Apps\\LanEco\\laneco.exe\" --profile \"mi_perfil\" --send-files \"%1\""
+        );
+        let cmd_port =
+            build_explorer_send_command(Path::new(r"C:\Portable\laneco.exe"), "default", true);
+        assert_eq!(
+            cmd_port,
+            "\"C:\\Portable\\laneco.exe\" --profile \"default\" --portable --send-files \"%1\""
+        );
     }
 }

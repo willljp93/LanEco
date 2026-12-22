@@ -20,7 +20,7 @@ pub struct AppConfig {
     pub remote: RemoteAssistanceConfig,
 }
 
-pub const PILL_EXPANDED_W: u32 = 420;
+pub const PILL_EXPANDED_W: u32 = 452;
 pub const PILL_EXPANDED_H: u32 = 52;
 pub const PILL_MINI_SIZE: u32 = 48;
 
@@ -144,6 +144,7 @@ pub struct GeneralConfig {
     pub status_message: String,
     pub avatar_path: Option<PathBuf>,
     pub launch_on_windows_startup: bool,
+    pub explorer_context_menu: bool,
     pub start_minimized: bool,
     pub close_to_tray: bool,
     pub close_to_tray_notice_shown: bool,
@@ -169,6 +170,7 @@ impl Default for GeneralConfig {
             status_message: String::new(),
             avatar_path: None,
             launch_on_windows_startup: false,
+            explorer_context_menu: true,
             start_minimized: false,
             close_to_tray: false,
             close_to_tray_notice_shown: false,

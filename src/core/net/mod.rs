@@ -402,6 +402,7 @@ pub enum NetCommand {
 #[derive(Clone)]
 pub struct P2pHandle {
     cmd_tx: mpsc::Sender<NetCommand>,
+    remote_in_flight: Arc<AtomicUsize>,
 }
 
 impl P2pHandle {
@@ -410,6 +411,17 @@ impl P2pHandle {
             .send(cmd)
             .await
             .map_err(|_| anyhow!("El motor P2P ya se ha detenido"))
+    }
+
+    pub fn try_send_command(
+        &self,
+        cmd: NetCommand,
+    ) -> std::result::Result<(), mpsc::error::TrySendError<NetCommand>> {
+        self.cmd_tx.try_send(cmd)
+    }
+
+    pub fn remote_in_flight(&self) -> usize {
+        self.remote_in_flight.load(Ordering::Relaxed)
     }
 }
 
@@ -520,6 +532,7 @@ pub(super) struct SharedState {
     channel_keys: RwLock<HashMap<String, Option<[u8; 32]>>>,
     peer_channels: RwLock<HashMap<PeerId, HashSet<String>>>,
     peers: RwLock<HashMap<PeerId, ActivePeerSession>>,
+    known_peer_addrs: RwLock<HashMap<SocketAddr, PeerId>>,
     connecting_addrs: RwLock<HashSet<SocketAddr>>,
     outbound_transfers: RwLock<HashMap<u64, PendingOutboundTransfer>>,
     inbound_transfers: RwLock<HashMap<u64, PendingInboundTransfer>>,
@@ -635,6 +648,7 @@ impl P2pEngine {
             channel_keys: RwLock::new(initial_channels),
             peer_channels: RwLock::new(HashMap::new()),
             peers: RwLock::new(HashMap::new()),
+            known_peer_addrs: RwLock::new(HashMap::new()),
             connecting_addrs: RwLock::new(HashSet::new()),
             outbound_transfers: RwLock::new(HashMap::new()),
             inbound_transfers: RwLock::new(HashMap::new()),
@@ -648,6 +662,7 @@ impl P2pEngine {
 
         let handle = P2pHandle {
             cmd_tx: cmd_tx.clone(),
+            remote_in_flight: state.remote_in_flight.clone(),
         };
 
         tokio::spawn(async move {
@@ -1297,7 +1312,7 @@ impl P2pEngine {
                                     let is_kf = (header.flags
                                         & crate::core::remote::REMOTE_FLAG_KEYFRAME)
                                         != 0;
-                                    let max_in_flight = if is_kf { 6 } else { 3 };
+                                    let max_in_flight = if is_kf { 6 } else { 4 };
                                     if state.remote_in_flight.load(Ordering::Relaxed)
                                         < max_in_flight
                                     {
@@ -1311,33 +1326,58 @@ impl P2pEngine {
                                             let inflight = state.remote_in_flight.clone();
                                             inflight.fetch_add(1, Ordering::Relaxed);
                                             tokio::spawn(async move {
-                                                let send_res = tokio::time::timeout(
-                                                    Duration::from_millis(1_500),
-                                                    async {
-                                                        let mut send = conn.open_uni().await?;
-                                                        let hdr = header.encode_full();
-                                                        send.write_all(&hdr).await?;
-                                                        send.write_all(&payload).await?;
-                                                        let _ = send.finish();
-                                                        Ok::<(), anyhow::Error>(())
-                                                    },
+                                                let hdr = header.encode_full();
+                                                let open_res = tokio::time::timeout(
+                                                    Duration::from_millis(400),
+                                                    conn.open_uni(),
                                                 )
                                                 .await;
-                                                match send_res {
-                                                    Ok(Ok(())) => {}
+                                                match open_res {
+                                                    Ok(Ok(mut send)) => {
+                                                        let write_res = tokio::time::timeout(
+                                                            Duration::from_millis(800),
+                                                            async {
+                                                                send.write_all(&hdr).await?;
+                                                                send.write_all(&payload).await?;
+                                                                send.finish()?;
+                                                                Ok::<(), anyhow::Error>(())
+                                                            },
+                                                        )
+                                                        .await;
+                                                        match write_res {
+                                                            Ok(Ok(())) => {}
+                                                            Ok(Err(e)) => {
+                                                                let _ = send.reset(0u32.into());
+                                                                warn!(
+                                                                    peer = %target_peer.short_hex(),
+                                                                    seq = header.seq,
+                                                                    error = %e,
+                                                                    "Error enviando frame remoto por QUIC"
+                                                                );
+                                                            }
+                                                            Err(_) => {
+                                                                let _ = send.reset(0u32.into());
+                                                                warn!(
+                                                                    peer = %target_peer.short_hex(),
+                                                                    seq = header.seq,
+                                                                    "Timeout enviando frame remoto por QUIC"
+                                                                );
+                                                            }
+                                                        }
+                                                    }
                                                     Ok(Err(e)) => {
                                                         warn!(
                                                             peer = %target_peer.short_hex(),
                                                             seq = header.seq,
                                                             error = %e,
-                                                            "Error enviando frame remoto por QUIC"
+                                                            "Error abriendo stream QUIC para frame remoto"
                                                         );
                                                     }
                                                     Err(_) => {
                                                         warn!(
                                                             peer = %target_peer.short_hex(),
                                                             seq = header.seq,
-                                                            "Timeout enviando frame remoto por QUIC"
+                                                            "Timeout abriendo stream QUIC para frame remoto"
                                                         );
                                                     }
                                                 }
@@ -1491,6 +1531,16 @@ pub(super) async fn try_connect_peer(
         {
             return;
         }
+        if let Some(&known_pid) = state.known_peer_addrs.read().await.get(&target) {
+            if known_pid == state.identity.peer_id() {
+                return;
+            }
+            if let Some(existing) = peers.get(&known_pid)
+                && existing.connection.close_reason().is_none()
+            {
+                return;
+            }
+        }
     }
     {
         let mut connecting = state.connecting_addrs.write().await;
@@ -1516,7 +1566,21 @@ pub(super) async fn try_connect_peer(
         }
         Err(err) => {
             let msg = err.to_string();
-            if !msg.contains("Sesión ya existente") && !msg.contains("Sesión duplicada") {
+            if msg.contains("Sesión ya existente") || msg.contains("Sesión duplicada") {
+                state.discovery_limiter.write().await.record_cooldown(
+                    target.ip(),
+                    claimed_peer_id,
+                    Duration::from_secs(30),
+                    Instant::now(),
+                );
+            } else if msg.contains("propio PeerId") {
+                state.discovery_limiter.write().await.record_cooldown(
+                    target.ip(),
+                    claimed_peer_id,
+                    Duration::from_secs(60),
+                    Instant::now(),
+                );
+            } else {
                 state.discovery_limiter.write().await.record_failure(
                     target.ip(),
                     claimed_peer_id,
@@ -1594,10 +1658,20 @@ async fn connect_and_handshake(
         }
 
         if ack.peer_id == state.identity.peer_id() {
+            state
+                .known_peer_addrs
+                .write()
+                .await
+                .insert(target, ack.peer_id);
             return Err(anyhow!("Ignorando conexión hacia nuestro propio PeerId"));
         }
 
         if state.peers.read().await.contains_key(&ack.peer_id) {
+            state
+                .known_peer_addrs
+                .write()
+                .await
+                .insert(target, ack.peer_id);
             return Err(anyhow!("Sesión ya existente"));
         }
 
@@ -3166,6 +3240,7 @@ mod tests {
             channel_keys: RwLock::new(HashMap::new()),
             peer_channels: RwLock::new(HashMap::new()),
             peers: RwLock::new(HashMap::new()),
+            known_peer_addrs: RwLock::new(HashMap::new()),
             connecting_addrs: RwLock::new(HashSet::new()),
             outbound_transfers: RwLock::new(HashMap::new()),
             inbound_transfers: RwLock::new(HashMap::new()),

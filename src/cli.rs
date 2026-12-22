@@ -1,5 +1,7 @@
 use clap::Parser;
+use std::collections::HashSet;
 use std::net::SocketAddr;
+use std::path::PathBuf;
 
 #[derive(Debug, Clone, Parser)]
 #[command(
@@ -35,4 +37,58 @@ pub struct CliArgs {
     /// Inicia la aplicación minimizada en la bandeja del sistema
     #[arg(long)]
     pub minimized: bool,
+
+    /// Envía archivos o carpetas seleccionados a un contacto conectado
+    #[arg(long = "send-files", value_name = "RUTA", num_args = 1..)]
+    pub send_files: Vec<PathBuf>,
+
+    /// Rutas adicionales pasadas por línea de comandos para enviar con LanEco
+    #[arg(value_name = "RUTAS")]
+    pub paths: Vec<PathBuf>,
+}
+
+impl CliArgs {
+    /// Reúne y deduplica las rutas recibidas vía `--send-files` o argumentos posicionales.
+    pub fn collected_send_paths(&self) -> Vec<PathBuf> {
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        for raw in self.send_files.iter().chain(self.paths.iter()) {
+            let s = raw.to_string_lossy();
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let norm = PathBuf::from(trimmed);
+            if seen.insert(norm.to_string_lossy().to_lowercase()) {
+                out.push(norm);
+            }
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn collects_and_deduplicates_send_files_and_positional_paths() {
+        let args = CliArgs::try_parse_from([
+            "laneco",
+            "--profile",
+            "oficina",
+            "--send-files",
+            "C:\\Temp\\a.txt",
+            "C:\\Temp\\b.txt",
+            "--",
+            "C:\\Temp\\a.txt",
+            "C:\\Temp\\carpeta",
+        ])
+        .expect("parse args");
+        let paths = args.collected_send_paths();
+        assert_eq!(paths.len(), 3);
+        assert_eq!(paths[0], PathBuf::from("C:\\Temp\\a.txt"));
+        assert_eq!(paths[1], PathBuf::from("C:\\Temp\\b.txt"));
+        assert_eq!(paths[2], PathBuf::from("C:\\Temp\\carpeta"));
+    }
 }

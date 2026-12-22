@@ -162,19 +162,19 @@ impl RemoteQuality {
             Self::Medium => (
                 ((native_w as f32) * 0.78).round().max(854.0) as u32,
                 ((native_h as f32) * 0.78).round().max(480.0) as u32,
-                22,
+                30,
                 3_500,
             ),
             Self::High => (
                 native_w.clamp(1280, 2560),
                 native_h.clamp(720, 1440),
-                30,
-                if both_hw { 8_000 } else { 4_500 },
+                if base.encode_hw { 60 } else { 30 },
+                if both_hw { 10_000 } else { 3_500 },
             ),
             Self::Auto => (
                 native_w.min(base.target_width.max(native_w)),
                 native_h.min(base.target_height.max(native_h)),
-                base.target_fps.max(if both_hw { 24 } else { 15 }),
+                base.target_fps.max(if base.encode_hw { 60 } else { 30 }),
                 base.bitrate_kbps,
             ),
         };
@@ -185,6 +185,16 @@ impl RemoteQuality {
         let out_h = (((native_h as f32) * scale).round() as u32 & !1).max(120);
         (out_w, out_h, fps.clamp(5, 60), kbps)
     }
+}
+
+/// Ajusta resolución, FPS y bitrate para el respaldo por software sin saturar CPU ni red.
+pub fn sw_fallback_limits(src_w: u32, src_h: u32) -> (u32, u32, u32, u32) {
+    let nw = src_w.max(320);
+    let nh = src_h.max(240);
+    let scale = (1280.0 / (nw as f32)).min(720.0 / (nh as f32)).min(1.0);
+    let out_w = (((nw as f32) * scale).round() as u32 & !1).max(320);
+    let out_h = (((nh as f32) * scale).round() as u32 & !1).max(240);
+    (out_w, out_h, 30, 2_200)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -650,9 +660,9 @@ fn compute_profile(inputs: ProfileInputs) -> NegotiatedCodec {
     let effective_quality = if quality == RemoteQuality::Auto {
         if rtt_ms >= 120 {
             RemoteQuality::Low
-        } else if !both_hw {
+        } else if !encode_hw && !decode_hw {
             RemoteQuality::Medium
-        } else if matches!(codec, VideoCodec::Av1 | VideoCodec::Hevc) {
+        } else if matches!(codec, VideoCodec::Av1 | VideoCodec::Hevc) || encode_hw {
             RemoteQuality::High
         } else {
             RemoteQuality::Auto
@@ -665,11 +675,16 @@ fn compute_profile(inputs: ProfileInputs) -> NegotiatedCodec {
         RemoteQuality::High => (
             if both_hw { 1920 } else { 1280 },
             if both_hw { 1080 } else { 720 },
-            if both_hw { 30 } else { 20 },
-            if both_hw { 8_000 } else { 4_500 },
+            if encode_hw { 60 } else { 30 },
+            if both_hw { 10_000 } else { 3_500 },
         ),
-        RemoteQuality::Auto => (1280, 720, 24, if both_hw { 5_000 } else { 2_500 }),
-        RemoteQuality::Medium => (1024, 576, 22, 3_500),
+        RemoteQuality::Auto => (
+            1920,
+            1080,
+            if encode_hw { 60 } else { 30 },
+            if both_hw { 7_000 } else { 2_500 },
+        ),
+        RemoteQuality::Medium => (1280, 720, 30, 3_500),
         RemoteQuality::Low => (854, 480, 15, 1_500),
     };
 
@@ -686,6 +701,50 @@ fn compute_profile(inputs: ProfileInputs) -> NegotiatedCodec {
         target_fps: cap_fps.min(max_fps),
         bitrate_kbps,
         fallback_notice,
+    }
+}
+
+/// Describe exactamente por qué se descartaron códecs previos antes de elegir `chosen`.
+pub fn explain_codec_negotiation(
+    sharer: &CodecCaps,
+    viewer: &CodecCaps,
+    chosen: VideoCodec,
+) -> String {
+    let mut notes = Vec::new();
+    for codec in [VideoCodec::Av1, VideoCodec::Hevc, VideoCodec::H264] {
+        if codec == chosen {
+            break;
+        }
+        let s = sharer.entry(codec);
+        let v = viewer.entry(codec);
+        let mut reasons = Vec::new();
+        if !s.hw_enc && !s.sw_enc {
+            reasons.push("emisor sin codificador");
+        } else if sharer.accel_pref == AccelPreference::SoftwareOnly && !s.sw_enc {
+            reasons.push("emisor forzado a SW sin codificador SW");
+        }
+        if !v.hw_dec && !v.sw_dec {
+            reasons.push("visor sin decodificador");
+        } else if viewer.accel_pref == AccelPreference::SoftwareOnly && !v.sw_dec {
+            reasons.push("visor forzado a SW sin decodificador SW");
+        }
+        if reasons.is_empty() {
+            reasons.push("preferencia manual o combinación HW/SW incompatible");
+        }
+        notes.push(format!(
+            "{} descartado ({}: emisor[hw_enc={},sw_enc={}], visor[hw_dec={},sw_dec={}])",
+            codec.label(),
+            reasons.join(", "),
+            s.hw_enc,
+            s.sw_enc,
+            v.hw_dec,
+            v.sw_dec
+        ));
+    }
+    if notes.is_empty() {
+        format!("{} seleccionado en primer intento", chosen.label())
+    } else {
+        notes.join(" | ")
     }
 }
 
@@ -1345,7 +1404,10 @@ mod tests {
 
         let high = negotiate_codec(&both, &both, RemoteQuality::High, 5).unwrap();
         assert_eq!(high.target_width, 1920);
-        assert_eq!(high.target_fps, 30);
+        assert_eq!(high.target_fps, 60);
+
+        let auto = negotiate_codec(&both, &both, RemoteQuality::Auto, 5).unwrap();
+        assert_eq!(auto.target_fps, 60);
     }
 
     #[test]
@@ -1655,5 +1717,23 @@ mod tests {
         });
         assert!(with_err.contains("GDI"));
         assert!(with_err.contains("Error: HDR no soportado por copia directa"));
+    }
+
+    #[test]
+    fn codec_explanation_and_sw_fallback_limits_are_clear() {
+        let no_av1 = caps(false, true, true, true, CodecPreference::Auto);
+        let with_av1 = caps(true, true, true, true, CodecPreference::Auto);
+        let reason = explain_codec_negotiation(&no_av1, &with_av1, VideoCodec::Hevc);
+        assert!(reason.contains("AV1 descartado"));
+        assert!(reason.contains("emisor sin codificador"));
+
+        let (sw_w, sw_h, sw_fps, sw_kbps) = sw_fallback_limits(1920, 1080);
+        assert_eq!((sw_w, sw_h), (1280, 720));
+        assert_eq!(sw_fps, 30);
+        assert!(sw_kbps <= 2_500);
+
+        let (sw_1366_w, sw_1366_h, _, _) = sw_fallback_limits(1366, 768);
+        assert!(sw_1366_w <= 1280 && sw_1366_h <= 720);
+        assert_eq!((sw_1366_w % 2, sw_1366_h % 2), (0, 0));
     }
 }

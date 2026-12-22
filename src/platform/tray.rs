@@ -97,11 +97,13 @@ pub enum TrayAction {
     RefreshPeers,
     SetStatus(PresenceStatus),
     ToggleMute(bool),
+    StopRemoteShare,
     Quit,
 }
 
 struct TrayInner {
     tray: TrayIcon,
+    stop_share_item: MenuItem,
     mute_item: CheckMenuItem,
     msg_sub: Submenu,
     peer_items: Vec<MenuItem>,
@@ -116,6 +118,7 @@ struct TraySyncState {
     profile_name: String,
     muted: bool,
     unread: usize,
+    sharing_peer: Option<String>,
     active: bool,
     peer_specs: Vec<TrayPeerMenuSpec>,
     rendered_peer_specs: Vec<TrayPeerMenuSpec>,
@@ -138,6 +141,7 @@ const _: fn() = || {
 #[derive(Clone)]
 struct TrayIds {
     open: MenuId,
+    stop_share: MenuId,
     status_avail: MenuId,
     status_away: MenuId,
     status_dnd: MenuId,
@@ -146,16 +150,25 @@ struct TrayIds {
     quit: MenuId,
 }
 
-fn format_tooltip(profile_name: &str, unread: usize) -> String {
+fn format_tooltip(profile_name: &str, unread: usize, sharing_peer: Option<&str>) -> String {
     let base = if profile_name == "default" {
         "LanEco".to_string()
     } else {
         format!("LanEco [{profile_name}]")
     };
-    if unread > 0 {
+    if let Some(peer) = sharing_peer.map(str::trim).filter(|s| !s.is_empty()) {
+        format!("{base} — Compartiendo pantalla con {peer}")
+    } else if unread > 0 {
         format!("{base} — {unread} sin leer")
     } else {
         base
+    }
+}
+
+fn format_stop_share_label(sharing_peer: Option<&str>) -> String {
+    match sharing_peer.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(peer) => format!("Desconectar pantalla ({peer})"),
+        None => "Sin pantalla compartida".to_string(),
     }
 }
 
@@ -167,6 +180,7 @@ fn apply_state_on_ui_thread(state: &Arc<Mutex<TraySyncState>>) {
     let muted = guard.muted;
     let unread = guard.unread;
     let profile_name = guard.profile_name.clone();
+    let sharing_peer = guard.sharing_peer.clone();
     let specs_to_apply = if guard.peer_specs != guard.rendered_peer_specs {
         let next = guard.peer_specs.clone();
         guard.rendered_peer_specs = next.clone();
@@ -183,9 +197,17 @@ fn apply_state_on_ui_thread(state: &Arc<Mutex<TraySyncState>>) {
         }
         if let Some(inner) = cell.borrow_mut().as_mut() {
             inner.mute_item.set_checked(muted);
-            let _ = inner
-                .tray
-                .set_tooltip(Some(format_tooltip(&profile_name, unread)));
+            inner
+                .stop_share_item
+                .set_enabled(sharing_peer.as_deref().is_some_and(|s| !s.trim().is_empty()));
+            inner
+                .stop_share_item
+                .set_text(format_stop_share_label(sharing_peer.as_deref()));
+            let _ = inner.tray.set_tooltip(Some(format_tooltip(
+                &profile_name,
+                unread,
+                sharing_peer.as_deref(),
+            )));
             if let Some(specs) = specs_to_apply {
                 for old in inner.peer_items.drain(..) {
                     let _ = inner.msg_sub.remove(&old);
@@ -212,6 +234,7 @@ impl TrayController {
 
         let menu = Menu::new();
         let open_item = MenuItem::new("Abrir LanEco", true, None);
+        let stop_share_item = MenuItem::new(format_stop_share_label(None), false, None);
         let msg_sub = Submenu::new(TRAY_SEND_MSG_MENU_LABEL, true);
         let initial_specs = build_peer_submenu_entries(&[]);
         let mut peer_items = Vec::with_capacity(initial_specs.len());
@@ -234,6 +257,7 @@ impl TrayController {
 
         menu.append_items(&[
             &open_item,
+            &stop_share_item,
             &PredefinedMenuItem::separator(),
             &msg_sub,
             &status_sub,
@@ -242,7 +266,7 @@ impl TrayController {
             &quit_item,
         ])?;
 
-        let tooltip = format_tooltip(profile_name, 0);
+        let tooltip = format_tooltip(profile_name, 0, None);
 
         let tray = TrayIconBuilder::new()
             .with_menu(Box::new(menu))
@@ -253,6 +277,7 @@ impl TrayController {
 
         let ids_menu = TrayIds {
             open: open_item.id().clone(),
+            stop_share: stop_share_item.id().clone(),
             status_avail: s_avail.id().clone(),
             status_away: s_away.id().clone(),
             status_dnd: s_dnd.id().clone(),
@@ -265,6 +290,7 @@ impl TrayController {
             profile_name: profile_name.to_string(),
             muted: initial_muted,
             unread: 0,
+            sharing_peer: None,
             active: true,
             peer_specs: initial_specs.clone(),
             rendered_peer_specs: initial_specs,
@@ -273,6 +299,7 @@ impl TrayController {
         TRAY_INNER.with(|cell| {
             *cell.borrow_mut() = Some(TrayInner {
                 tray,
+                stop_share_item,
                 mute_item,
                 msg_sub,
                 peer_items,
@@ -296,6 +323,8 @@ impl TrayController {
                     apply_state_on_ui_thread(&refresh_state);
                 });
                 cb_menu(TrayAction::ShowWindow);
+            } else if ev.id == ids_menu.stop_share {
+                cb_menu(TrayAction::StopRemoteShare);
             } else if ev.id == ids_menu.status_avail {
                 cb_menu(TrayAction::SetStatus(PresenceStatus::Available));
             } else if ev.id == ids_menu.status_away {
@@ -397,6 +426,19 @@ impl TrayController {
                 return;
             }
             guard.unread = unread;
+        }
+        self.dispatch_sync_to_ui();
+    }
+
+    pub fn set_remote_sharing(&self, peer_nick: Option<String>) {
+        if let Ok(mut guard) = self.state.lock() {
+            if !guard.active {
+                return;
+            }
+            if guard.sharing_peer == peer_nick {
+                return;
+            }
+            guard.sharing_peer = peer_nick;
         }
         self.dispatch_sync_to_ui();
     }
@@ -511,5 +553,23 @@ mod tests {
         assert_eq!(parse_peer_menu_id("dm:"), None);
         assert_eq!(parse_peer_menu_id(TRAY_DM_EMPTY_ID), None);
         assert_eq!(parse_peer_menu_id("dm:abc123").as_deref(), Some("abc123"));
+    }
+
+    #[test]
+    fn formats_tray_tooltip_and_stop_label_for_remote_sharing() {
+        assert_eq!(
+            format_tooltip("default", 3, Some("Carlos")),
+            "LanEco — Compartiendo pantalla con Carlos"
+        );
+        assert_eq!(
+            format_tooltip("soporte", 0, Some("Ana")),
+            "LanEco [soporte] — Compartiendo pantalla con Ana"
+        );
+        assert_eq!(format_tooltip("default", 2, None), "LanEco — 2 sin leer");
+        assert_eq!(
+            format_stop_share_label(Some("Carlos")),
+            "Desconectar pantalla (Carlos)"
+        );
+        assert_eq!(format_stop_share_label(None), "Sin pantalla compartida");
     }
 }

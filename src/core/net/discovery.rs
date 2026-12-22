@@ -171,6 +171,38 @@ impl DiscoveryRateLimiter {
         }
     }
 
+    pub(super) fn record_cooldown(
+        &mut self,
+        ip: IpAddr,
+        peer_id: Option<PeerId>,
+        cooldown: Duration,
+        now: Instant,
+    ) {
+        let next = now + cooldown;
+        Self::prune_if_full(&mut self.by_ip, now);
+        let ip_entry = self.by_ip.entry(ip).or_insert(BackoffRecord {
+            last_attempt: now,
+            next_allowed: next,
+            failures: 0,
+        });
+        ip_entry.last_attempt = now;
+        if ip_entry.next_allowed < next {
+            ip_entry.next_allowed = next;
+        }
+        if let Some(pid) = peer_id {
+            Self::prune_if_full(&mut self.by_peer, now);
+            let p_entry = self.by_peer.entry(pid).or_insert(BackoffRecord {
+                last_attempt: now,
+                next_allowed: next,
+                failures: 0,
+            });
+            p_entry.last_attempt = now;
+            if p_entry.next_allowed < next {
+                p_entry.next_allowed = next;
+            }
+        }
+    }
+
     pub(super) fn clear_backoff(&mut self, ip: IpAddr, peer_id: Option<PeerId>) {
         self.by_ip.remove(&ip);
         if let Some(pid) = peer_id {
@@ -430,7 +462,13 @@ pub(super) fn start_mdns_discovery(
                             let st = st_for_mdns.clone();
                             let ep = endpoint.clone();
                             rt_handle.spawn(async move {
-                                try_connect_peer(st, ep, target, claimed_pid).await;
+                                let allowed = {
+                                    let mut lim = st.discovery_limiter.write().await;
+                                    lim.allow_attempt(target.ip(), claimed_pid, Instant::now())
+                                };
+                                if allowed {
+                                    try_connect_peer(st, ep, target, claimed_pid).await;
+                                }
                             });
                         }
                     }

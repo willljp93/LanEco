@@ -474,6 +474,11 @@ pub fn build_quic_configs(
     let idle_timeout = quinn::IdleTimeout::try_from(idle)
         .map_err(|_| anyhow!("Timeout de inactividad fuera de rango"))?;
     transport.max_idle_timeout(Some(idle_timeout));
+    // Amplias ventanas de flujo QUIC para video 60 fps en LAN sin bloqueos por backpressure.
+    let _ = transport.max_concurrent_uni_streams(256u32.into());
+    transport.stream_receive_window((2u32 * 1024 * 1024).into());
+    transport.receive_window((8u32 * 1024 * 1024).into());
+    transport.send_window(8 * 1024 * 1024);
     let transport_arc = Arc::new(transport);
 
     server_config.transport_config(transport_arc.clone());
