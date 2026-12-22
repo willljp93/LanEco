@@ -35,6 +35,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::{RwLock, Semaphore, mpsc};
 use tokio::time::{Instant, interval};
@@ -190,6 +191,7 @@ pub enum NetEvent {
         options: Vec<String>,
         allow_multiple: bool,
         timestamp_unix_ms: u64,
+        wire_msg_id: u64,
     },
     PollVoted {
         from_peer: PeerId,
@@ -346,6 +348,7 @@ pub enum NetCommand {
         question: String,
         options: Vec<String>,
         allow_multiple: bool,
+        wire_msg_id: u64,
     },
     VotePoll {
         scope: ChatScope,
@@ -524,6 +527,7 @@ pub(super) struct SharedState {
     last_nudge_from: RwLock<HashMap<PeerId, Instant>>,
     replay_windows: RwLock<HashMap<PeerId, PeerReplayWindow>>,
     discovery_limiter: RwLock<DiscoveryRateLimiter>,
+    remote_in_flight: Arc<AtomicUsize>,
     event_tx: mpsc::Sender<NetEvent>,
 }
 
@@ -638,6 +642,7 @@ impl P2pEngine {
             last_nudge_from: RwLock::new(HashMap::new()),
             replay_windows: RwLock::new(HashMap::new()),
             discovery_limiter: RwLock::new(DiscoveryRateLimiter::new()),
+            remote_in_flight: Arc::new(AtomicUsize::new(0)),
             event_tx,
         });
 
@@ -1146,6 +1151,7 @@ impl P2pEngine {
                                 question,
                                 options,
                                 allow_multiple,
+                                wire_msg_id,
                             } => {
                                 let scope_clone = scope.clone();
                                 let env = WireEnvelope {
@@ -1158,6 +1164,7 @@ impl P2pEngine {
                                         question,
                                         options,
                                         allow_multiple,
+                                        wire_msg_id,
                                     },
                                 };
                                 dispatch_scoped(&state, target_peer, &scope_clone, env).await;
@@ -1279,23 +1286,34 @@ impl P2pEngine {
                                 payload,
                             } => {
                                 if payload.len() <= MAX_REMOTE_FRAME_BYTES {
-                                    let conn_opt = state
-                                        .peers
-                                        .read()
-                                        .await
-                                        .get(&target_peer)
-                                        .map(|s| s.connection.clone());
-                                    if let Some(conn) = conn_opt {
-                                        tokio::spawn(async move {
-                                            if let Ok(mut send) = conn.open_uni().await {
-                                                let hdr = header.encode_full();
-                                                if send.write_all(&hdr).await.is_ok()
-                                                    && send.write_all(&payload).await.is_ok()
-                                                {
-                                                    let _ = send.finish();
+                                    let is_kf = (header.flags
+                                        & crate::core::remote::REMOTE_FLAG_KEYFRAME)
+                                        != 0;
+                                    let max_in_flight = if is_kf { 6 } else { 3 };
+                                    if state.remote_in_flight.load(Ordering::Relaxed)
+                                        < max_in_flight
+                                    {
+                                        let conn_opt = state
+                                            .peers
+                                            .read()
+                                            .await
+                                            .get(&target_peer)
+                                            .map(|s| s.connection.clone());
+                                        if let Some(conn) = conn_opt {
+                                            let inflight = state.remote_in_flight.clone();
+                                            inflight.fetch_add(1, Ordering::Relaxed);
+                                            tokio::spawn(async move {
+                                                if let Ok(mut send) = conn.open_uni().await {
+                                                    let hdr = header.encode_full();
+                                                    if send.write_all(&hdr).await.is_ok()
+                                                        && send.write_all(&payload).await.is_ok()
+                                                    {
+                                                        let _ = send.finish();
+                                                    }
                                                 }
-                                            }
-                                        });
+                                                inflight.fetch_sub(1, Ordering::Relaxed);
+                                            });
+                                        }
                                     }
                                 }
                             }
@@ -2445,6 +2463,7 @@ async fn run_peer_session(
                                 question,
                                 options,
                                 allow_multiple,
+                                wire_msg_id,
                             } => {
                                 let allowed = match &scope {
                                     ChatScope::Channel(ch) | ChatScope::Group(ch) => {
@@ -2470,6 +2489,7 @@ async fn run_peer_session(
                                             options: safe_opts,
                                             allow_multiple,
                                             timestamp_unix_ms: env.timestamp_unix_ms,
+                                            wire_msg_id,
                                         })
                                         .await;
                                 }
@@ -3123,6 +3143,7 @@ mod tests {
             last_nudge_from: RwLock::new(HashMap::new()),
             replay_windows: RwLock::new(HashMap::new()),
             discovery_limiter: RwLock::new(DiscoveryRateLimiter::new()),
+            remote_in_flight: Arc::new(AtomicUsize::new(0)),
             event_tx,
         });
 

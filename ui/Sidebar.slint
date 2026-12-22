@@ -269,7 +269,7 @@ export component Sidebar inherits Rectangle {
                                 horizontal-stretch: 1;
                                 height: 26px;
                                 dropdown-key: "sidebar-status";
-                                model: ["Disponible", "Ausente", "No molestar", "Desconectado (local)"];
+                                model: ["Disponible", "Ausente", "No molestar", "Invisible"];
                                 current-index <=> root.status-index;
                                 selected => {
                                     root.status-changed(root.status-index, root.status-message);

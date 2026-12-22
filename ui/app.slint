@@ -121,6 +121,7 @@ export component MainWindow inherits Window {
     in-out property <bool> show-settings: false;
     in-out property <bool> settings-dirty: false;
     in-out property <int> settings-tab: 0;
+    in-out property <length> settings-scroll-y: 0px;
     in-out property <string> backdrop-status-text: "Efecto suave activo";
     in-out property <int> effective-material: 1;
     in-out property <bool> show-channel-join: false;
@@ -481,7 +482,7 @@ export component MainWindow inherits Window {
     property <bool> effective-show-sidebar: root.left-is-overlay ? root.left-overlay-open : root.left-docked-open;
     property <bool> effective-show-details: root.right-is-overlay ? root.right-overlay-open : root.right-docked-open;
     property <length> active-sidebar-width: root.width < 580px ? 236px : 254px;
-    property <length> active-details-width: root.right-is-overlay ? Math.min(300px, Math.max(244px, root.width - 56px)) : (root.width < 1180px ? 268px : 296px);
+    property <length> active-details-width: root.right-is-overlay ? Math.min(310px, Math.max(264px, root.width - 48px)) : (root.width < 1180px ? 272px : 300px);
 
     changed show-settings => {
         DropdownState.close();
@@ -490,7 +491,6 @@ export component MainWindow inherits Window {
         root.context-channel = "";
         root.show-channel-topic-modal = false;
         if (self.show-settings) {
-            self.settings-tab = 0;
             self.left-overlay-open = false;
             self.right-overlay-open = false;
             self.show-details-panel = self.effective-show-details;
@@ -1072,8 +1072,30 @@ export component MainWindow inherits Window {
                     root.show-header-overflow = true;
                 }
                 remote-active: root.remote-active;
+                remote-is-viewing: root.remote-is-viewing;
+                remote-viewer-detached: root.remote-viewer-detached;
+                remote-viewer-title: root.remote-viewer-title;
+                remote-viewer-image: root.remote-viewer-image;
+                remote-viewer-status: root.remote-viewer-status;
+                remote-viewer-stats: root.remote-viewer-stats;
+                remote-viewer-show-stats <=> root.remote-viewer-show-stats;
+                remote-viewer-quality-index <=> root.remote-viewer-quality-index;
+                remote-viewer-fit <=> root.remote-viewer-fit;
+                remote-viewer-zoom <=> root.remote-viewer-zoom;
                 remote-menu-requested => {
                     root.remote-menu-open = !root.remote-menu-open;
+                }
+                remote-toggle-stats-clicked => {
+                    root.remote-toggle-stats-clicked();
+                }
+                remote-detach-viewer-clicked => {
+                    root.remote-detach-viewer-clicked();
+                }
+                remote-stop-clicked => {
+                    root.remote-stop-clicked();
+                }
+                remote-quality-changed(idx) => {
+                    root.remote-quality-changed(idx);
                 }
             }
 
@@ -2977,11 +2999,13 @@ export component MainWindow inherits Window {
                         idx == 3 ? sec-3.y :
                         idx == 4 ? sec-4.y :
                         idx == 5 ? sec-5.y :
-                        sec-6.y
+                        idx == 6 ? sec-6.y :
+                        sec-7.y
                     ) - 12px),
                 )
             );
             settings-scroll.content-y = settings-view.programmatic-target-content-y;
+            root.settings-scroll-y = settings-view.programmatic-target-content-y;
         }
 
         function save-and-close-settings() {
@@ -3018,7 +3042,7 @@ export component MainWindow inherits Window {
                     height: 100%;
                     key-pressed(ev) => {
                         if (ev.text == Key.DownArrow) {
-                            settings-view.jump-to-section(Math.min(6, root.settings-tab + 1));
+                            settings-view.jump-to-section(Math.min(7, root.settings-tab + 1));
                             return EventResult.accept;
                         }
                         if (ev.text == Key.UpArrow) {
@@ -3117,7 +3141,7 @@ export component MainWindow inherits Window {
 
                     Rectangle { height: 1px; background: Theme.divider; }
 
-                    // 7 secciones de índice lateral que siguen y controlan el scroll
+                    // 8 secciones de índice lateral que siguen y controlan el scroll
                     for nav-item[nidx] in [
                         { label: "General", icon: "user" },
                         { label: "Red y conexión", icon: "wifi" },
@@ -3125,6 +3149,7 @@ export component MainWindow inherits Window {
                         { label: "Privacidad y seguridad", icon: "shield" },
                         { label: "Transferencias", icon: "transfer" },
                         { label: "Apariencia", icon: "palette" },
+                        { label: "Asistencia remota", icon: "monitor" },
                         { label: "Acerca de", icon: "info" },
                     ]: Rectangle {
                         property <bool> active: root.settings-tab == nidx;
@@ -3238,6 +3263,7 @@ export component MainWindow inherits Window {
                                         root.settings-tab == 3 ? "Privacidad y seguridad · Historial, presencia y confianza" :
                                         root.settings-tab == 4 ? "Transferencias · Descargas y buzón compartido" :
                                         root.settings-tab == 5 ? "Apariencia · Tema, ventana y estilo del chat" :
+                                        root.settings-tab == 6 ? "Asistencia remota · Códec, aceleración, calidad y bloqueados" :
                                         "Acerca de · Versión, licencia y créditos";
                                     color: Theme.text-secondary;
                                     font-size: Theme.type-secondary;
@@ -3365,14 +3391,24 @@ export component MainWindow inherits Window {
                     vertical-stretch: 1;
                     min-height: 0px;
 
+                    init => {
+                        if (root.settings-scroll-y < 0px) {
+                            settings-view.programmatic-target-content-y = root.settings-scroll-y;
+                            self.content-y = root.settings-scroll-y;
+                        }
+                    }
+
                     changed content-y => {
                         DropdownState.close();
                         if (settings-view.programmatic-target-content-y <= 0px && Math.abs(self.content-y - settings-view.programmatic-target-content-y) < 4px) {
                             settings-view.programmatic-target-content-y = 1px;
                         } else {
                             settings-view.programmatic-target-content-y = 1px;
+                            root.settings-scroll-y = self.content-y;
                             if (self.content-height > self.visible-height && (-self.content-y >= (self.content-height - self.visible-height - 24px))) {
-                                root.settings-tab = 6;
+                                root.settings-tab = 7;
+                            } else if (settings-list.y + sec-7.y <= -self.content-y + 84px) {
+                                root.settings-tab = 7;
                             } else if (settings-list.y + sec-6.y <= -self.content-y + 84px) {
                                 root.settings-tab = 6;
                             } else if (settings-list.y + sec-5.y <= -self.content-y + 84px) {
@@ -4850,6 +4886,15 @@ export component MainWindow inherits Window {
                                     }
                                 }
 
+                            }
+
+                            // SECCIÓN 6: ASISTENCIA REMOTA
+                            sec-6 := VerticalLayout {
+                                spacing: Theme.space-4;
+                                alignment: start;
+
+                                SectionHeader { title: "ASISTENCIA REMOTA"; }
+
                                 SettingsCard {
                                     icon-name: "monitor";
                                     title: "Asistencia remota";
@@ -4915,7 +4960,7 @@ export component MainWindow inherits Window {
                                             min-width: 0px;
                                             horizontal-stretch: 1;
                                             dropdown-key: "cfg-remote-quality";
-                                            model: ["Automática", "Fluida", "Nítida", "Red lenta"];
+                                            model: ["Automática", "Bajo", "Medio", "Alto"];
                                             current-index <=> root.settings.remote-quality-index;
                                             selected => { root.settings-dirty = true; }
                                         }
@@ -4943,8 +4988,8 @@ export component MainWindow inherits Window {
                                 }
                             }
 
-                            // SECCIÓN 6: ACERCA DE
-                            sec-6 := VerticalLayout {
+                            // SECCIÓN 7: ACERCA DE
+                            sec-7 := VerticalLayout {
                                 spacing: Theme.space-4;
                                 alignment: start;
 
@@ -5095,199 +5140,6 @@ export component MainWindow inherits Window {
         }
     }
 
-    // Vista previa integrada de asistencia remota (modo híbrido, fase 1: solo ver)
-    if root.remote-active && root.remote-is-viewing && !root.remote-viewer-detached: Rectangle {
-        width: Math.min(root.width - 24px, 760px);
-        height: Math.min(root.height - 86px, 500px);
-        x: (root.width - self.width) / 2;
-        y: Math.max(52px, (root.height - self.height) / 2);
-        border-radius: Theme.radius-lg;
-        clip: true;
-        background: Theme.glass-base;
-        backdrop-blur: Theme.blur-md;
-        border-width: 1px;
-        border-color: Theme.accent-ink.transparentize(0.35);
-        drop-shadow-color: Theme.glass-shadow;
-        drop-shadow-blur: 24px;
-        drop-shadow-offset-y: 8px;
-
-        TouchArea {}
-
-        VerticalLayout {
-            width: 100%;
-            height: 100%;
-
-            Rectangle {
-                height: 40px;
-                background: Theme.surface-low;
-                border-width: 0px;
-                HorizontalLayout {
-                    padding-left: 10px;
-                    padding-right: 10px;
-                    spacing: 6px;
-                    alignment: space-between;
-                    HorizontalLayout {
-                        spacing: 6px;
-                        horizontal-stretch: 1;
-                        VerticalLayout {
-                            alignment: center;
-                            FluentIcon {
-                                width: 15px;
-                                height: 15px;
-                                icon-name: "eye";
-                                icon-color: Theme.accent-ink;
-                            }
-                        }
-                        Text {
-                            text: root.remote-viewer-title != "" ? root.remote-viewer-title : "Asistencia remota";
-                            color: Theme.text-primary;
-                            font-size: Theme.type-secondary;
-                            font-weight: 700;
-                            overflow: elide;
-                            vertical-alignment: center;
-                        }
-                        Text {
-                            text: "· Solo ver";
-                            color: Theme.text-muted;
-                            font-size: Theme.type-caption;
-                            vertical-alignment: center;
-                        }
-                    }
-                    HorizontalLayout {
-                        spacing: 4px;
-                        IconButton {
-                            icon-name: "info";
-                            tooltip: "Mostrar u ocultar estadísticas";
-                            active: root.remote-viewer-show-stats;
-                            clicked => { root.remote-toggle-stats-clicked(); }
-                        }
-                        IconButton {
-                            icon-name: "external";
-                            tooltip: "Separar a ventana propia";
-                            clicked => { root.remote-detach-viewer-clicked(); }
-                        }
-                        Button {
-                            text: "Cortar";
-                            primary: true;
-                            clicked => { root.remote-stop-clicked(); }
-                        }
-                    }
-                }
-            }
-
-            Rectangle {
-                height: 1px;
-                background: Theme.divider;
-            }
-
-            Rectangle {
-                vertical-stretch: 1;
-                background: #0B0D12;
-                clip: true;
-
-                Image {
-                    width: root.remote-viewer-fit ? parent.width : Math.max(parent.width, 640px) * root.remote-viewer-zoom;
-                    height: root.remote-viewer-fit ? parent.height : Math.max(parent.height, 360px) * root.remote-viewer-zoom;
-                    x: (parent.width - self.width) / 2;
-                    y: (parent.height - self.height) / 2;
-                    source: root.remote-viewer-image;
-                    image-fit: root.remote-viewer-fit ? contain : fill;
-                }
-
-                if root.remote-viewer-status != "": Rectangle {
-                    x: (parent.width - self.width) / 2;
-                    y: parent.height - self.height - 10px;
-                    width: Math.min(parent.width - 24px, rv-st-txt.preferred-width + 20px);
-                    height: 26px;
-                    border-radius: Theme.radius-sm;
-                    background: #000000B0;
-                    rv-st-txt := Text {
-                        text: root.remote-viewer-status;
-                        color: #FFFFFF;
-                        font-size: Theme.type-caption;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                        overflow: elide;
-                    }
-                }
-
-                if root.remote-viewer-show-stats && root.remote-viewer-stats != "": Rectangle {
-                    x: 10px;
-                    y: 10px;
-                    width: Math.min(parent.width - 20px, rv-stat-t.preferred-width + 16px);
-                    height: 24px;
-                    border-radius: Theme.radius-sm;
-                    background: #000000C8;
-                    rv-stat-t := Text {
-                        text: root.remote-viewer-stats;
-                        color: #E2E8F0;
-                        font-size: 11px;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                    }
-                }
-            }
-
-            Rectangle {
-                height: 1px;
-                background: Theme.divider;
-            }
-
-            Rectangle {
-                height: 38px;
-                background: Theme.surface-low;
-                HorizontalLayout {
-                    padding-left: 10px;
-                    padding-right: 10px;
-                    spacing: 6px;
-                    alignment: space-between;
-                    HorizontalLayout {
-                        spacing: 4px;
-                        Button {
-                            text: root.remote-viewer-fit ? "1:1" : "Ajustar";
-                            clicked => {
-                                root.remote-viewer-fit = !root.remote-viewer-fit;
-                                if (root.remote-viewer-fit) {
-                                    root.remote-viewer-zoom = 1.0;
-                                }
-                            }
-                        }
-                        Button {
-                            text: "−";
-                            enabled: !root.remote-viewer-fit;
-                            clicked => {
-                                root.remote-viewer-zoom = Math.max(0.5, root.remote-viewer-zoom - 0.25);
-                            }
-                        }
-                        Button {
-                            text: "+";
-                            enabled: !root.remote-viewer-fit;
-                            clicked => {
-                                root.remote-viewer-zoom = Math.min(3.0, root.remote-viewer-zoom + 0.25);
-                            }
-                        }
-                    }
-                    HorizontalLayout {
-                        spacing: 6px;
-                        Text {
-                            text: "Calidad";
-                            color: Theme.text-secondary;
-                            font-size: Theme.type-caption;
-                            vertical-alignment: center;
-                        }
-                        AppComboBox {
-                            width: 120px;
-                            dropdown-key: "rv-inline-quality";
-                            model: ["Automática", "Fluida", "Nítida", "Red lenta"];
-                            current-index <=> root.remote-viewer-quality-index;
-                            selected(idx) => { root.remote-quality-changed(idx); }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
     // Menú desplegable de asistencia remota en chat privado
     if root.remote-menu-open: Rectangle {
         width: 100%;
@@ -5295,9 +5147,10 @@ export component MainWindow inherits Window {
         background: transparent;
         TouchArea { clicked => { root.remote-menu-open = false; } }
         Rectangle {
-            width: Math.min(280px, root.width - 24px);
-            x: Math.max(12px, root.width - self.width - 16px);
-            y: 54px;
+            width: 250px;
+            x: Math.min(root.width - self.width - 12px, Math.max(12px, root.width - (root.effective-show-details ? root.active-details-width : 0px) - 260px));
+            y: 48px;
+            height: rm-layout.preferred-height + 12px;
             border-radius: Theme.radius-md;
             background: Theme.glass-base;
             backdrop-blur: Theme.blur-md;
@@ -5307,7 +5160,7 @@ export component MainWindow inherits Window {
             drop-shadow-blur: 18px;
             drop-shadow-offset-y: 4px;
             TouchArea {}
-            VerticalLayout {
+            rm-layout := VerticalLayout {
                 padding: 6px;
                 spacing: 2px;
                 HorizontalLayout {
@@ -5913,7 +5766,7 @@ export component RemoteViewerWindow inherits Window {
     min-height: 320px;
     preferred-width: 960px;
     preferred-height: 600px;
-    background: #0B0D12;
+    background: Theme.bg-canvas;
 
     in property <string> viewer-title: "";
     in property <image> frame-image;
@@ -5949,32 +5802,25 @@ export component RemoteViewerWindow inherits Window {
             height: 100%;
 
             Rectangle {
-                height: 42px;
-                background: #14171F;
+                height: 40px;
+                background: Theme.surface-low;
                 HorizontalLayout {
                     padding-left: 12px;
                     padding-right: 12px;
                     spacing: 8px;
                     alignment: space-between;
                     HorizontalLayout {
-                        spacing: 8px;
+                        spacing: 6px;
                         horizontal-stretch: 1;
                         VerticalLayout {
                             alignment: center;
                             FluentIcon { width: 15px; height: 15px; icon-name: "eye"; icon-color: Theme.accent-ink; }
                         }
                         Text {
-                            text: root.viewer-title != "" ? root.viewer-title : "Visor remoto";
-                            color: #F8FAFC;
-                            font-size: Theme.type-secondary;
-                            font-weight: 700;
-                            overflow: elide;
-                            vertical-alignment: center;
-                        }
-                        Text {
-                            text: "· Solo ver";
-                            color: #94A3B8;
+                            text: "Solo ver";
+                            color: Theme.text-secondary;
                             font-size: Theme.type-caption;
+                            font-weight: 600;
                             vertical-alignment: center;
                         }
                     }
@@ -5989,8 +5835,13 @@ export component RemoteViewerWindow inherits Window {
             }
 
             Rectangle {
+                height: 1px;
+                background: Theme.divider;
+            }
+
+            Rectangle {
                 vertical-stretch: 1;
-                background: #0B0D12;
+                background: Theme.is-dark ? #0B0D12 : #111827;
                 clip: true;
 
                 Image {
@@ -6036,8 +5887,13 @@ export component RemoteViewerWindow inherits Window {
             }
 
             Rectangle {
-                height: 38px;
-                background: #14171F;
+                height: 1px;
+                background: Theme.divider;
+            }
+
+            Rectangle {
+                height: 40px;
+                background: Theme.surface-low;
                 HorizontalLayout {
                     padding-left: 12px;
                     padding-right: 12px;
@@ -6064,12 +5920,17 @@ export component RemoteViewerWindow inherits Window {
                         }
                     }
                     HorizontalLayout {
-                        spacing: 6px;
-                        Text { text: "Calidad"; color: #CBD5E1; font-size: Theme.type-caption; vertical-alignment: center; }
-                        Button { text: "Auto"; primary: root.quality-index == 0; clicked => { root.quality-index = 0; root.quality-changed(0); } }
-                        Button { text: "Fluida"; primary: root.quality-index == 1; clicked => { root.quality-index = 1; root.quality-changed(1); } }
-                        Button { text: "Nítida"; primary: root.quality-index == 2; clicked => { root.quality-index = 2; root.quality-changed(2); } }
-                        Button { text: "Red lenta"; primary: root.quality-index == 3; clicked => { root.quality-index = 3; root.quality-changed(3); } }
+                        spacing: 4px;
+                        Text {
+                            text: "Calidad";
+                            color: Theme.text-secondary;
+                            font-size: Theme.type-caption;
+                            vertical-alignment: center;
+                        }
+                        Button { text: "Automática"; primary: root.quality-index == 0; clicked => { root.quality-index = 0; root.quality-changed(0); } }
+                        Button { text: "Bajo"; primary: root.quality-index == 1; clicked => { root.quality-index = 1; root.quality-changed(1); } }
+                        Button { text: "Medio"; primary: root.quality-index == 2; clicked => { root.quality-index = 2; root.quality-changed(2); } }
+                        Button { text: "Alto"; primary: root.quality-index == 3; clicked => { root.quality-index = 3; root.quality-changed(3); } }
                     }
                 }
             }

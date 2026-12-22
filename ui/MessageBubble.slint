@@ -929,7 +929,7 @@ export component MessageBubble inherits VerticalLayout {
         }
 
         min-width: 0px;
-        height: row-layout.preferred-height + (root.has-reactions ? 12px : 0px);
+        height: row-layout.preferred-height + (root.has-reactions ? (root.density == 1 ? 16px : root.density == 2 ? 12px : 14px) : 0px);
         border-radius: Theme.radius-md;
         background: root.msg.is-selected ? Theme.bg-selected : transparent;
         animate background { duration: Theme.dur-fast; }

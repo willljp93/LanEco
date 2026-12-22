@@ -129,13 +129,13 @@ fn fit_dimensions(src_w: u32, src_h: u32, max_w: u32, max_h: u32) -> (u32, u32) 
     ((w & !1).max(160), (h & !1).max(120))
 }
 
-/// Convierte un búfer BGRA (`[B, G, R, A]`) de dimensiones pares a planar NV12 (`Y` + `UV`).
-pub fn bgra_to_nv12(bgra: &[u8], width: u32, height: u32) -> Vec<u8> {
+/// Convierte un búfer BGRA (`[B, G, R, A]`) de dimensiones pares a planar NV12 reutilizando `out`.
+fn bgra_to_nv12_into(bgra: &[u8], width: u32, height: u32, out: &mut Vec<u8>) {
     let w = (width & !1) as usize;
     let h = (height & !1) as usize;
     let y_len = w * h;
     let uv_len = w * (h / 2);
-    let mut nv12 = vec![0u8; y_len + uv_len];
+    out.resize(y_len + uv_len, 0);
     let stride = (width as usize) * 4;
 
     for row in 0..h {
@@ -147,7 +147,7 @@ pub fn bgra_to_nv12(bgra: &[u8], width: u32, height: u32) -> Vec<u8> {
             let g = bgra[px + 1] as i32;
             let r = bgra[px + 2] as i32;
             let y = ((66 * r + 129 * g + 25 * b + 128) >> 8) + 16;
-            nv12[dst_row + col] = y.clamp(0, 255) as u8;
+            out[dst_row + col] = y.clamp(0, 255) as u8;
         }
     }
 
@@ -174,11 +174,16 @@ pub fn bgra_to_nv12(bgra: &[u8], width: u32, height: u32) -> Vec<u8> {
                 >> 2;
             let u = ((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128;
             let v = ((112 * r - 94 * g - 18 * b + 128) >> 8) + 128;
-            nv12[uv_row + col] = u.clamp(0, 255) as u8;
-            nv12[uv_row + col + 1] = v.clamp(0, 255) as u8;
+            out[uv_row + col] = u.clamp(0, 255) as u8;
+            out[uv_row + col + 1] = v.clamp(0, 255) as u8;
         }
     }
+}
 
+/// Convierte un búfer BGRA (`[B, G, R, A]`) de dimensiones pares a planar NV12 (`Y` + `UV`).
+pub fn bgra_to_nv12(bgra: &[u8], width: u32, height: u32) -> Vec<u8> {
+    let mut nv12 = Vec::new();
+    bgra_to_nv12_into(bgra, width, height, &mut nv12);
     nv12
 }
 
@@ -404,8 +409,10 @@ mod impl_os {
             guidSubtype: subtype,
         };
         let flags = if hw {
-            (MFT_ENUM_FLAG_HARDWARE.0 | MFT_ENUM_FLAG_ASYNCMFT.0 | MFT_ENUM_FLAG_SORTANDFILTER.0)
-                as u32
+            (MFT_ENUM_FLAG_HARDWARE.0
+                | MFT_ENUM_FLAG_SYNCMFT.0
+                | MFT_ENUM_FLAG_ASYNCMFT.0
+                | MFT_ENUM_FLAG_SORTANDFILTER.0) as u32
         } else {
             (MFT_ENUM_FLAG_SYNCMFT.0 | MFT_ENUM_FLAG_LOCALMFT.0 | MFT_ENUM_FLAG_SORTANDFILTER.0)
                 as u32
@@ -712,7 +719,7 @@ mod impl_os {
             let mut resource = None;
             let res = unsafe {
                 self.duplication
-                    .AcquireNextFrame(40, &mut frame_info, &mut resource)
+                    .AcquireNextFrame(16, &mut frame_info, &mut resource)
             };
             if let Err(err) = res {
                 if err.code() == DXGI_ERROR_WAIT_TIMEOUT {
@@ -1152,6 +1159,7 @@ mod impl_os {
         height: u32,
         fps: u32,
         is_hw: bool,
+        nv12_scratch: Vec<u8>,
     }
 
     impl MfVideoEncoder {
@@ -1175,6 +1183,7 @@ mod impl_os {
             let mut attempts: Vec<(bool, IMFActivate)> = Vec::new();
             if prefer_hw {
                 let hw_flags = (MFT_ENUM_FLAG_HARDWARE.0
+                    | MFT_ENUM_FLAG_SYNCMFT.0
                     | MFT_ENUM_FLAG_ASYNCMFT.0
                     | MFT_ENUM_FLAG_SORTANDFILTER.0) as u32;
                 for act in
@@ -1216,11 +1225,21 @@ mod impl_os {
             fps: u32,
             bitrate_kbps: u32,
         ) -> Result<Self> {
-            let is_async = unsafe { activate.GetUINT32(&MF_TRANSFORM_ASYNC) }.unwrap_or(0) != 0;
+            let act_async = unsafe { activate.GetUINT32(&MF_TRANSFORM_ASYNC) }.unwrap_or(0) != 0;
             let mft: IMFTransform = unsafe { activate.ActivateObject() }
                 .map_err(|e| anyhow!("ActivateObject encoder falló: {e}"))?;
-            if is_async && let Ok(attrs) = unsafe { mft.GetAttributes() } {
-                let _ = unsafe { attrs.SetUINT32(&MF_TRANSFORM_ASYNC_UNLOCK, 1) };
+            let mft_attrs = unsafe { mft.GetAttributes() }.ok();
+            let mft_async = mft_attrs
+                .as_ref()
+                .and_then(|a| unsafe { a.GetUINT32(&MF_TRANSFORM_ASYNC) }.ok())
+                .unwrap_or(0)
+                != 0;
+            let is_async = act_async || mft_async;
+            if let Some(ref attrs) = mft_attrs {
+                if is_async {
+                    let _ = unsafe { attrs.SetUINT32(&MF_TRANSFORM_ASYNC_UNLOCK, 1) };
+                }
+                let _ = unsafe { attrs.SetUINT32(&MF_LOW_LATENCY, 1) };
             }
             let event_gen = if is_async {
                 mft.cast::<IMFMediaEventGenerator>().ok()
@@ -1325,7 +1344,12 @@ mod impl_os {
                 height: h,
                 fps,
                 is_hw,
+                nv12_scratch: Vec::new(),
             })
+        }
+
+        fn set_fps(&mut self, fps: u32) {
+            self.fps = fps.clamp(5, 60);
         }
 
         fn update_bitrate(&self, bitrate_kbps: u32) {
@@ -1344,45 +1368,61 @@ mod impl_os {
             if force_keyframe && let Some(ref capi) = self.codec_api {
                 let _ = unsafe { capi.SetValue(&CODECAPI_FORCE_KEY_FRAME, &VARIANT::from(1u32)) };
             }
-            let nv12 = bgra_to_nv12(bgra, self.width, self.height);
+            bgra_to_nv12_into(bgra, self.width, self.height, &mut self.nv12_scratch);
             let dur = 10_000_000i64 / (self.fps.max(1) as i64);
-            let sample = alloc_sample_from_bytes(&nv12, pts_100ns, dur)?;
+            let sample = alloc_sample_from_bytes(&self.nv12_scratch, pts_100ns, dur)?;
 
             let event_gen = self.event_gen.clone();
             if let Some(event_gen_ref) = event_gen {
+                let mut pending_out: Option<IMFSample> = None;
                 let mut guard_iters = 0usize;
                 while self.async_need_input == 0 && guard_iters < 32 {
                     guard_iters += 1;
-                    let ev: IMFMediaEvent =
-                        unsafe { event_gen_ref.GetEvent(MEDIA_EVENT_GENERATOR_GET_EVENT_FLAGS(0)) }
-                            .map_err(|e| anyhow!("Error esperando METransformNeedInput: {e}"))?;
+                    let flags = if guard_iters == 1 {
+                        MEDIA_EVENT_GENERATOR_GET_EVENT_FLAGS(0)
+                    } else {
+                        MEDIA_EVENT_GENERATOR_GET_EVENT_FLAGS(1)
+                    };
+                    let ev: IMFMediaEvent = match unsafe { event_gen_ref.GetEvent(flags) } {
+                        Ok(ev) => ev,
+                        Err(e) if e.code() == MF_E_NO_EVENTS_AVAILABLE => break,
+                        Err(e) => {
+                            return Err(anyhow!("Error esperando METransformNeedInput: {e}"));
+                        }
+                    };
                     let et = unsafe { ev.GetType() }.unwrap_or(0);
                     if et == METransformNeedInput.0 as u32 {
                         self.async_need_input += 1;
-                    } else if et == METransformHaveOutput.0 as u32 {
-                        let _ = pull_mft_output_sample(
+                    } else if et == METransformHaveOutput.0 as u32
+                        && let Ok(s) = pull_mft_output_sample(
                             &self.mft,
                             self.out_id,
                             self.provides_samples,
                             self.out_buf_size,
-                        );
+                        )
+                    {
+                        pending_out = Some(s);
                     }
                 }
                 if self.async_need_input == 0 {
-                    return Err(anyhow!("Encoder asíncrono no solicitó entrada"));
+                    if let Some(s) = pending_out {
+                        let bytes = read_sample_bytes(&s)?;
+                        let clean =
+                            unsafe { s.GetUINT32(&MFSampleExtension_CleanPoint) }.unwrap_or(0) != 0
+                                || is_encoded_keyframe(self.codec, &bytes);
+                        return Ok(Some((bytes, clean)));
+                    }
+                    return Ok(None);
                 }
                 unsafe { self.mft.ProcessInput(self.in_id, &sample, 0) }
                     .map_err(|e| anyhow!("ProcessInput async encoder falló: {e}"))?;
                 self.async_need_input -= 1;
 
-                let mut out_sample: Option<IMFSample> = None;
-                for _ in 0..32 {
-                    let flags = if out_sample.is_none() {
-                        MEDIA_EVENT_GENERATOR_GET_EVENT_FLAGS(0)
-                    } else {
-                        MEDIA_EVENT_GENERATOR_GET_EVENT_FLAGS(1)
-                    };
-                    let ev = match unsafe { event_gen_ref.GetEvent(flags) } {
+                let mut out_sample: Option<IMFSample> = pending_out;
+                for _ in 0..16 {
+                    let ev = match unsafe {
+                        event_gen_ref.GetEvent(MEDIA_EVENT_GENERATOR_GET_EVENT_FLAGS(1))
+                    } {
                         Ok(ev) => ev,
                         Err(e) if e.code() == MF_E_NO_EVENTS_AVAILABLE => break,
                         Err(e) => return Err(anyhow!("GetEvent salida encoder falló: {e}")),
@@ -1399,9 +1439,6 @@ mod impl_os {
                         }
                     } else if et == METransformNeedInput.0 as u32 {
                         self.async_need_input += 1;
-                        if out_sample.is_none() {
-                            break;
-                        }
                     }
                 }
                 if let Some(s) = out_sample {
@@ -1455,6 +1492,7 @@ mod impl_os {
         width: u32,
         height: u32,
         stride: u32,
+        is_hw: bool,
     }
 
     impl MfVideoDecoder {
@@ -1464,31 +1502,30 @@ mod impl_os {
                 guidMajorType: MFMediaType_Video,
                 guidSubtype: codec_guid(codec),
             };
-            let mut attempts: Vec<IMFActivate> = Vec::new();
+            let mut attempts: Vec<(bool, IMFActivate)> = Vec::new();
             if prefer_hw {
                 let hw_flags = (MFT_ENUM_FLAG_HARDWARE.0
+                    | MFT_ENUM_FLAG_SYNCMFT.0
                     | MFT_ENUM_FLAG_ASYNCMFT.0
                     | MFT_ENUM_FLAG_SORTANDFILTER.0) as u32;
-                attempts.extend(enum_mft_activates(
-                    MFT_CATEGORY_VIDEO_DECODER,
-                    hw_flags,
-                    Some(&in_info),
-                    None,
-                ));
+                for act in
+                    enum_mft_activates(MFT_CATEGORY_VIDEO_DECODER, hw_flags, Some(&in_info), None)
+                {
+                    attempts.push((true, act));
+                }
             }
             let sw_flags = (MFT_ENUM_FLAG_SYNCMFT.0
                 | MFT_ENUM_FLAG_LOCALMFT.0
                 | MFT_ENUM_FLAG_SORTANDFILTER.0) as u32;
-            attempts.extend(enum_mft_activates(
-                MFT_CATEGORY_VIDEO_DECODER,
-                sw_flags,
-                Some(&in_info),
-                None,
-            ));
+            for act in
+                enum_mft_activates(MFT_CATEGORY_VIDEO_DECODER, sw_flags, Some(&in_info), None)
+            {
+                attempts.push((false, act));
+            }
 
             let mut last_err = anyhow!("No se encontró decodificador MF para {:?}", codec);
-            for act in attempts {
-                match Self::try_activate(&act, codec, w, h) {
+            for (is_hw, act) in attempts {
+                match Self::try_activate(&act, codec, is_hw, w, h) {
                     Ok(mut dec) => {
                         dec._guard = guard;
                         return Ok(dec);
@@ -1501,12 +1538,28 @@ mod impl_os {
             Err(last_err)
         }
 
-        fn try_activate(act: &IMFActivate, codec: VideoCodec, w: u32, h: u32) -> Result<Self> {
-            let is_async = unsafe { act.GetUINT32(&MF_TRANSFORM_ASYNC) }.unwrap_or(0) != 0;
+        fn try_activate(
+            act: &IMFActivate,
+            codec: VideoCodec,
+            is_hw: bool,
+            w: u32,
+            h: u32,
+        ) -> Result<Self> {
+            let act_async = unsafe { act.GetUINT32(&MF_TRANSFORM_ASYNC) }.unwrap_or(0) != 0;
             let mft: IMFTransform = unsafe { act.ActivateObject() }
                 .map_err(|e| anyhow!("ActivateObject decoder falló: {e}"))?;
-            if is_async && let Ok(attrs) = unsafe { mft.GetAttributes() } {
-                let _ = unsafe { attrs.SetUINT32(&MF_TRANSFORM_ASYNC_UNLOCK, 1) };
+            let mft_attrs = unsafe { mft.GetAttributes() }.ok();
+            let mft_async = mft_attrs
+                .as_ref()
+                .and_then(|a| unsafe { a.GetUINT32(&MF_TRANSFORM_ASYNC) }.ok())
+                .unwrap_or(0)
+                != 0;
+            let is_async = act_async || mft_async;
+            if let Some(ref attrs) = mft_attrs {
+                if is_async {
+                    let _ = unsafe { attrs.SetUINT32(&MF_TRANSFORM_ASYNC_UNLOCK, 1) };
+                }
+                let _ = unsafe { attrs.SetUINT32(&MF_LOW_LATENCY, 1) };
             }
             let event_gen = if is_async {
                 mft.cast::<IMFMediaEventGenerator>().ok()
@@ -1541,6 +1594,7 @@ mod impl_os {
                 width: w,
                 height: h,
                 stride: w,
+                is_hw,
             };
             dec.negotiate_nv12_output()?;
             unsafe {
@@ -1628,34 +1682,40 @@ mod impl_os {
             let sample = alloc_sample_from_bytes(payload, pts_100ns, 333_333)?;
             let event_gen = self.event_gen.clone();
             if let Some(event_gen_ref) = event_gen {
+                let mut latest: Option<(u32, u32, Vec<u8>)> = None;
                 let mut iters = 0usize;
                 while self.async_need_input == 0 && iters < 32 {
                     iters += 1;
-                    let ev =
-                        unsafe { event_gen_ref.GetEvent(MEDIA_EVENT_GENERATOR_GET_EVENT_FLAGS(0)) }
-                            .map_err(|e| anyhow!("Error esperando entrada decoder: {e}"))?;
-                    let et = unsafe { ev.GetType() }.unwrap_or(0);
-                    if et == METransformNeedInput.0 as u32 {
-                        self.async_need_input += 1;
-                    } else if et == METransformHaveOutput.0 as u32 {
-                        let _ = self.pull_with_stream_change();
-                    }
-                }
-                if self.async_need_input == 0 {
-                    return Err(anyhow!("Decoder asíncrono bloqueado"));
-                }
-                unsafe { self.mft.ProcessInput(self.in_id, &sample, 0) }
-                    .map_err(|e| anyhow!("ProcessInput async decoder falló: {e}"))?;
-                self.async_need_input -= 1;
-
-                let mut latest: Option<(u32, u32, Vec<u8>)> = None;
-                for _ in 0..32 {
-                    let flags = if latest.is_none() {
+                    let flags = if iters == 1 {
                         MEDIA_EVENT_GENERATOR_GET_EVENT_FLAGS(0)
                     } else {
                         MEDIA_EVENT_GENERATOR_GET_EVENT_FLAGS(1)
                     };
                     let ev = match unsafe { event_gen_ref.GetEvent(flags) } {
+                        Ok(ev) => ev,
+                        Err(e) if e.code() == MF_E_NO_EVENTS_AVAILABLE => break,
+                        Err(e) => return Err(anyhow!("Error esperando entrada decoder: {e}")),
+                    };
+                    let et = unsafe { ev.GetType() }.unwrap_or(0);
+                    if et == METransformNeedInput.0 as u32 {
+                        self.async_need_input += 1;
+                    } else if et == METransformHaveOutput.0 as u32
+                        && let Some(s) = self.pull_with_stream_change()?
+                    {
+                        latest = Some(self.sample_to_rgba(&s)?);
+                    }
+                }
+                if self.async_need_input == 0 {
+                    return Ok(latest);
+                }
+                unsafe { self.mft.ProcessInput(self.in_id, &sample, 0) }
+                    .map_err(|e| anyhow!("ProcessInput async decoder falló: {e}"))?;
+                self.async_need_input -= 1;
+
+                for _ in 0..16 {
+                    let ev = match unsafe {
+                        event_gen_ref.GetEvent(MEDIA_EVENT_GENERATOR_GET_EVENT_FLAGS(1))
+                    } {
                         Ok(ev) => ev,
                         Err(e) if e.code() == MF_E_NO_EVENTS_AVAILABLE => break,
                         Err(e) => return Err(anyhow!("GetEvent salida decoder falló: {e}")),
@@ -1667,9 +1727,6 @@ mod impl_os {
                         }
                     } else if et == METransformNeedInput.0 as u32 {
                         self.async_need_input += 1;
-                        if latest.is_none() {
-                            return Ok(None);
-                        }
                     }
                 }
                 Ok(latest)
@@ -1726,6 +1783,7 @@ mod impl_os {
         cur_kbps: u32,
         bgra_scratch: Vec<u8>,
         last_frame: Option<(u32, u32, Vec<u8>, bool)>,
+        enc_err_streak: u32,
     }
 
     impl RemoteCapturePipeline {
@@ -1754,6 +1812,7 @@ mod impl_os {
                 negotiated,
                 bgra_scratch: Vec::new(),
                 last_frame: None,
+                enc_err_streak: 0,
             }
         }
 
@@ -1776,11 +1835,17 @@ mod impl_os {
                     enc.update_bitrate(kbps);
                 }
             }
-            if self.cur_w != max_w || self.cur_h != max_h || self.cur_fps != fps {
+            if self.cur_fps != fps {
+                self.cur_fps = fps;
+                if let Some(ref mut enc) = self.encoder {
+                    enc.set_fps(fps);
+                }
+            }
+            if self.cur_w != max_w || self.cur_h != max_h {
                 self.cur_w = max_w;
                 self.cur_h = max_h;
-                self.cur_fps = fps;
                 self.encoder = None;
+                self.enc_err_streak = 0;
             }
         }
 
@@ -1851,7 +1916,18 @@ mod impl_os {
                     bgra,
                     all_black,
                 } => {
-                    self.last_frame = Some((width, height, bgra.clone(), all_black));
+                    match &mut self.last_frame {
+                        Some((lw, lh, lbuf, lblack)) if lbuf.capacity() >= bgra.len() => {
+                            *lw = width;
+                            *lh = height;
+                            *lblack = all_black;
+                            lbuf.clear();
+                            lbuf.extend_from_slice(&bgra);
+                        }
+                        slot => {
+                            *slot = Some((width, height, bgra.clone(), all_black));
+                        }
+                    }
                     (width, height, bgra, all_black)
                 }
                 CaptureStep::Unchanged => {
@@ -1877,31 +1953,46 @@ mod impl_os {
                     self.cur_kbps,
                 )
                 .ok();
+                self.enc_err_streak = 0;
             }
 
-            if let Some(ref mut enc) = self.encoder
-                && let Ok(Some((bytes, is_kf))) = enc.encode(&bgra, pts_100ns, force_keyframe)
-            {
-                let mut flags = 0u8;
-                if is_kf || force_keyframe {
-                    flags |= REMOTE_FLAG_KEYFRAME;
+            if let Some(ref mut enc) = self.encoder {
+                match enc.encode(&bgra, pts_100ns, force_keyframe) {
+                    Ok(Some((bytes, is_kf))) => {
+                        self.enc_err_streak = 0;
+                        let mut flags = 0u8;
+                        if is_kf || force_keyframe {
+                            flags |= REMOTE_FLAG_KEYFRAME;
+                        }
+                        if !enc.is_hw {
+                            flags |= REMOTE_FLAG_SW_FALLBACK;
+                        }
+                        return Ok(Some((
+                            EncodedRemoteFrame {
+                                width: w,
+                                height: h,
+                                flags,
+                                payload: bytes,
+                                used_raw_fallback: false,
+                            },
+                            all_black,
+                        )));
+                    }
+                    Ok(None) => {
+                        self.enc_err_streak = 0;
+                        return Ok(None);
+                    }
+                    Err(_) => {
+                        self.enc_err_streak = self.enc_err_streak.saturating_add(1);
+                        if self.enc_err_streak < 3 {
+                            return Ok(None);
+                        }
+                        self.encoder = None;
+                    }
                 }
-                if !enc.is_hw {
-                    flags |= REMOTE_FLAG_SW_FALLBACK;
-                }
-                return Ok(Some((
-                    EncodedRemoteFrame {
-                        width: w,
-                        height: h,
-                        flags,
-                        payload: bytes,
-                        used_raw_fallback: false,
-                    },
-                    all_black,
-                )));
             }
 
-            // Respaldo extremo: convertir BGRA -> RGBA y usar RGB565+RLE si ningún MFT funciona.
+            // Respaldo extremo: BGRA -> RGBA y RGB565+RLE solo si ningún MFT funciona.
             let mut rgba = bgra;
             for px in rgba.as_chunks_mut::<4>().0 {
                 px.swap(0, 2);
@@ -1928,17 +2019,24 @@ mod impl_os {
         prefer_hw: bool,
         decoder: Option<MfVideoDecoder>,
         pts_counter: i64,
+        last_dec_hw: bool,
     }
 
     impl RemoteDecoderPipeline {
         pub fn new(codec: VideoCodec, prefer_hw: bool, width: u32, height: u32) -> Self {
             let decoder = MfVideoDecoder::new(codec, prefer_hw, width, height).ok();
+            let last_dec_hw = decoder.as_ref().is_some_and(|d| d.is_hw);
             Self {
                 codec,
                 prefer_hw,
                 decoder,
                 pts_counter: 0,
+                last_dec_hw,
             }
+        }
+
+        pub fn is_hw(&self) -> bool {
+            self.last_dec_hw
         }
 
         pub fn decode(
@@ -1949,12 +2047,15 @@ mod impl_os {
             payload: &[u8],
         ) -> Result<Option<(u32, u32, Vec<u8>)>> {
             if (flags & REMOTE_FLAG_RAW_FALLBACK) != 0 {
+                self.last_dec_hw = false;
                 return decode_remote_frame_rgb565_rle(payload).map(Some);
             }
             if self.decoder.is_none() {
                 self.decoder = MfVideoDecoder::new(self.codec, self.prefer_hw, width, height).ok();
+                self.last_dec_hw = self.decoder.as_ref().is_some_and(|d| d.is_hw);
             }
             let Some(ref mut dec) = self.decoder else {
+                self.last_dec_hw = false;
                 return Err(anyhow!(
                     "No se pudo inicializar el decodificador Media Foundation."
                 ));

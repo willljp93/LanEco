@@ -119,49 +119,75 @@ impl AccelPreference {
 pub enum RemoteQuality {
     #[default]
     Auto,
-    Smooth,
-    Sharp,
-    SlowWifi,
+    Low,
+    Medium,
+    High,
 }
 
 impl RemoteQuality {
     pub fn to_index(self) -> i32 {
         match self {
             Self::Auto => 0,
-            Self::Smooth => 1,
-            Self::Sharp => 2,
-            Self::SlowWifi => 3,
+            Self::Low => 1,
+            Self::Medium => 2,
+            Self::High => 3,
         }
     }
 
     pub fn from_index(idx: i32) -> Self {
         match idx {
-            1 => Self::Smooth,
-            2 => Self::Sharp,
-            3 => Self::SlowWifi,
+            1 => Self::Low,
+            2 => Self::Medium,
+            3 => Self::High,
             _ => Self::Auto,
         }
     }
 
     pub fn profile_limits(self, base: &NegotiatedCodec) -> (u32, u32, u32, u32) {
+        self.profile_limits_for_source(base, base.target_width, base.target_height)
+    }
+
+    pub fn profile_limits_for_source(
+        self,
+        base: &NegotiatedCodec,
+        src_w: u32,
+        src_h: u32,
+    ) -> (u32, u32, u32, u32) {
         let both_hw = base.encode_hw && base.decode_hw;
-        let (w, h, fps, kbps) = match self {
-            Self::SlowWifi => (854, 480, 10, 1_200),
-            Self::Smooth => (1024, 576, 15, 2_000),
-            Self::Sharp => (
-                base.target_width.clamp(1280, 1920),
-                base.target_height.clamp(720, 1080),
-                base.target_fps.clamp(20, 30),
-                if both_hw { 8_000 } else { 3_500 },
+        let native_w = src_w.max(640);
+        let native_h = src_h.max(360);
+        let (max_w, max_h, fps, kbps) = match self {
+            Self::Low => (
+                ((native_w as f32) * 0.55).round().max(640.0) as u32,
+                ((native_h as f32) * 0.55).round().max(360.0) as u32,
+                15,
+                1_500,
+            ),
+            Self::Medium => (
+                ((native_w as f32) * 0.78).round().max(854.0) as u32,
+                ((native_h as f32) * 0.78).round().max(480.0) as u32,
+                22,
+                3_500,
+            ),
+            Self::High => (
+                native_w.clamp(1280, 2560),
+                native_h.clamp(720, 1440),
+                30,
+                if both_hw { 8_000 } else { 4_500 },
             ),
             Self::Auto => (
-                base.target_width,
-                base.target_height,
-                base.target_fps,
+                native_w.min(base.target_width.max(native_w)),
+                native_h.min(base.target_height.max(native_h)),
+                base.target_fps.max(if both_hw { 24 } else { 15 }),
                 base.bitrate_kbps,
             ),
         };
-        ((w & !1).max(160), (h & !1).max(120), fps.clamp(5, 60), kbps)
+        let scale = ((max_w as f32) / (native_w as f32))
+            .min((max_h as f32) / (native_h as f32))
+            .min(1.0);
+        let out_w = (((native_w as f32) * scale).round() as u32 & !1).max(160);
+        let out_h = (((native_h as f32) * scale).round() as u32 & !1).max(120);
+        (out_w, out_h, fps.clamp(5, 60), kbps)
     }
 }
 
@@ -231,20 +257,41 @@ pub struct NegotiatedCodec {
     pub target_height: u32,
     pub target_fps: u32,
     pub bitrate_kbps: u32,
+    #[serde(default)]
+    pub fallback_notice: Option<String>,
 }
 
 impl NegotiatedCodec {
-    pub fn summary_label(&self) -> String {
+    pub fn codec_mode_label(&self) -> String {
         let enc = if self.encode_hw { "HW" } else { "SW" };
         let dec = if self.decode_hw { "HW" } else { "SW" };
-        format!(
-            "{} ({enc}/{dec}) · {}x{} · {} fps",
-            self.codec.label(),
-            self.target_width,
-            self.target_height,
-            self.target_fps
-        )
+        format!("{} (codif. {enc} / decod. {dec})", self.codec.label())
     }
+
+    pub fn summary_label(&self) -> String {
+        self.codec_mode_label()
+    }
+}
+
+pub fn format_remote_stats(
+    codec: VideoCodec,
+    enc_hw: bool,
+    dec_hw: bool,
+    res_label: &str,
+    real_fps: u32,
+    dropped: u64,
+) -> String {
+    let enc = if enc_hw { "HW" } else { "SW" };
+    let dec = if dec_hw { "HW" } else { "SW" };
+    let res = if res_label.is_empty() {
+        "—"
+    } else {
+        res_label
+    };
+    format!(
+        "{} (codif. {enc} / decod. {dec}) · {res} · {real_fps} fps · desc.: {dropped}",
+        codec.label()
+    )
 }
 
 /// Mensajes de control de asistencia remota (Fase 1: estrictamente solo ver).
@@ -253,6 +300,8 @@ pub enum RemoteControlPayload {
     Request {
         session_id: u64,
         kind: RemoteRequestKind,
+        #[serde(default)]
+        viewer_caps: Option<CodecCaps>,
     },
     Accept {
         session_id: u64,
@@ -391,15 +440,16 @@ fn compute_profile(
     v: CodecCapEntry,
     quality: RemoteQuality,
     rtt_ms: u32,
+    fallback_notice: Option<String>,
 ) -> NegotiatedCodec {
     let both_hw = encode_hw && decode_hw;
     let effective_quality = if quality == RemoteQuality::Auto {
         if rtt_ms >= 120 {
-            RemoteQuality::SlowWifi
+            RemoteQuality::Low
         } else if !both_hw {
-            RemoteQuality::Smooth
+            RemoteQuality::Medium
         } else if matches!(codec, VideoCodec::Av1 | VideoCodec::Hevc) {
-            RemoteQuality::Sharp
+            RemoteQuality::High
         } else {
             RemoteQuality::Auto
         }
@@ -408,15 +458,15 @@ fn compute_profile(
     };
 
     let (cap_w, cap_h, cap_fps, bitrate_kbps) = match effective_quality {
-        RemoteQuality::Sharp => (
+        RemoteQuality::High => (
             if both_hw { 1920 } else { 1280 },
             if both_hw { 1080 } else { 720 },
             if both_hw { 30 } else { 20 },
-            if both_hw { 8_000 } else { 3_500 },
+            if both_hw { 8_000 } else { 4_500 },
         ),
         RemoteQuality::Auto => (1280, 720, 24, if both_hw { 5_000 } else { 2_500 }),
-        RemoteQuality::Smooth => (1024, 576, 15, 2_000),
-        RemoteQuality::SlowWifi => (854, 480, 10, 1_200),
+        RemoteQuality::Medium => (1024, 576, 22, 3_500),
+        RemoteQuality::Low => (854, 480, 15, 1_500),
     };
 
     let max_w = s.max_width.min(v.max_width).max(320);
@@ -431,11 +481,22 @@ fn compute_profile(
         target_height: (cap_h.min(max_h) & !1).max(120),
         target_fps: cap_fps.min(max_fps),
         bitrate_kbps,
+        fallback_notice,
+    }
+}
+
+fn pref_to_codec(pref: CodecPreference) -> Option<VideoCodec> {
+    match pref {
+        CodecPreference::Auto => None,
+        CodecPreference::Av1 => Some(VideoCodec::Av1),
+        CodecPreference::Hevc => Some(VideoCodec::Hevc),
+        CodecPreference::H264 => Some(VideoCodec::H264),
     }
 }
 
 /// Negocia de forma determinista el mejor códec compatible (`AV1 > HEVC > H.264`).
-/// Devuelve error en español llano si se forzó un códec incompatible.
+/// Respeta la preferencia manual cuando ambos equipos la soportan; si no es posible,
+/// cae a un códec compatible con un aviso en español llano.
 pub fn negotiate_codec(
     sharer: &CodecCaps,
     viewer: &CodecCaps,
@@ -443,34 +504,66 @@ pub fn negotiate_codec(
     rtt_ms: u32,
 ) -> Result<NegotiatedCodec, String> {
     let manual_pair = (sharer.manual_override, viewer.manual_override);
-    let candidates: Vec<VideoCodec> = match manual_pair {
-        (CodecPreference::Auto, CodecPreference::Auto) => {
-            vec![VideoCodec::Av1, VideoCodec::Hevc, VideoCodec::H264]
-        }
+    let (candidates, forced_notice_template): (Vec<VideoCodec>, Option<String>) =
+        match manual_pair {
+        (CodecPreference::Auto, CodecPreference::Auto) => (
+            vec![VideoCodec::Av1, VideoCodec::Hevc, VideoCodec::H264],
+            None,
+        ),
         (CodecPreference::Auto, p) | (p, CodecPreference::Auto) => {
-            let forced = match p {
-                CodecPreference::Av1 => VideoCodec::Av1,
-                CodecPreference::Hevc => VideoCodec::Hevc,
-                CodecPreference::H264 => VideoCodec::H264,
-                CodecPreference::Auto => VideoCodec::H264,
-            };
-            vec![forced]
+            if let Some(forced) = pref_to_codec(p) {
+                (
+                    vec![forced],
+                    Some(format!(
+                        "No se pudo usar {} en ambos equipos; se usa ",
+                        forced.label()
+                    )),
+                )
+            } else {
+                (
+                    vec![VideoCodec::Av1, VideoCodec::Hevc, VideoCodec::H264],
+                    None,
+                )
+            }
         }
         (s_pref, v_pref) if s_pref == v_pref => {
-            let forced = match s_pref {
-                CodecPreference::Av1 => VideoCodec::Av1,
-                CodecPreference::Hevc => VideoCodec::Hevc,
-                CodecPreference::H264 => VideoCodec::H264,
-                CodecPreference::Auto => VideoCodec::H264,
-            };
-            vec![forced]
+            if let Some(forced) = pref_to_codec(s_pref) {
+                (
+                    vec![forced],
+                    Some(format!(
+                        "No se pudo usar {} en ambos equipos; se usa ",
+                        forced.label()
+                    )),
+                )
+            } else {
+                (
+                    vec![VideoCodec::Av1, VideoCodec::Hevc, VideoCodec::H264],
+                    None,
+                )
+            }
         }
-        _ => {
-            return Err(
-                "Los códecs elegidos manualmente no coinciden entre ambos equipos. \
-                 Cambia a Automático en Ajustes para continuar."
-                    .to_string(),
-            );
+        (s_pref, v_pref) => {
+            let mut order = Vec::new();
+            if let Some(sc) = pref_to_codec(s_pref) {
+                order.push(sc);
+            }
+            if let Some(vc) = pref_to_codec(v_pref)
+                && !order.contains(&vc)
+            {
+                order.push(vc);
+            }
+            let s_label = pref_to_codec(s_pref)
+                .map(|c| c.label())
+                .unwrap_or("Automático");
+            let v_label = pref_to_codec(v_pref)
+                .map(|c| c.label())
+                .unwrap_or("Automático");
+            (
+                order,
+                Some(format!(
+                    "Cada equipo forzó un códec distinto ({s_label} vs {v_label}); se usa "
+                )),
+            )
         }
     };
 
@@ -478,16 +571,41 @@ pub fn negotiate_codec(
         let s = sharer.entry(codec);
         let v = viewer.entry(codec);
         if let Some((enc_hw, dec_hw)) = pick_best_mode(s, v, sharer.accel_pref, viewer.accel_pref) {
+            let notice = if matches!(
+                manual_pair,
+                (CodecPreference::Av1 | CodecPreference::Hevc | CodecPreference::H264, _)
+            ) && manual_pair.0 != manual_pair.1
+                && manual_pair.1 != CodecPreference::Auto
+            {
+                let v_label = pref_to_codec(manual_pair.1)
+                    .map(|c| c.label())
+                    .unwrap_or("Automático");
+                Some(format!(
+                    "Cada equipo forzó un códec distinto ({} vs {v_label}); se usa {}.",
+                    codec.label(),
+                    codec.label()
+                ))
+            } else {
+                None
+            };
             return Ok(compute_profile(
-                codec, enc_hw, dec_hw, s, v, quality, rtt_ms,
+                codec, enc_hw, dec_hw, s, v, quality, rtt_ms, notice,
             ));
         }
     }
 
-    if manual_pair != (CodecPreference::Auto, CodecPreference::Auto) {
-        return Err("No fue posible usar el códec forzado con tu contacto. \
-             Cambia a Automático en Ajustes para usar un modo compatible."
-            .to_string());
+    // Respaldo robusto a cualquier códec compatible si el forzado no está disponible
+    for codec in [VideoCodec::Av1, VideoCodec::Hevc, VideoCodec::H264] {
+        let s = sharer.entry(codec);
+        let v = viewer.entry(codec);
+        if let Some((enc_hw, dec_hw)) = pick_best_mode(s, v, sharer.accel_pref, viewer.accel_pref) {
+            let notice = forced_notice_template
+                .as_ref()
+                .map(|prefix| format!("{prefix}{}.", codec.label()));
+            return Ok(compute_profile(
+                codec, enc_hw, dec_hw, s, v, quality, rtt_ms, notice,
+            ));
+        }
     }
 
     Err(
@@ -989,15 +1107,23 @@ mod tests {
         assert_eq!(res.codec, VideoCodec::H264);
         assert!(res.encode_hw);
         assert!(!res.decode_hw);
+        assert!(res.fallback_notice.is_none());
 
         let forced_av1 = caps(true, true, true, true, CodecPreference::Av1);
-        let err = negotiate_codec(&forced_av1, &sw_viewer, RemoteQuality::Auto, 20).unwrap_err();
-        assert!(err.contains("Automático"));
+        let fallback = negotiate_codec(&forced_av1, &sw_viewer, RemoteQuality::Auto, 20).unwrap();
+        assert_eq!(fallback.codec, VideoCodec::H264);
+        assert!(fallback.fallback_notice.is_some());
 
         let forced_hevc = caps(false, true, true, true, CodecPreference::Hevc);
         let mismatch =
-            negotiate_codec(&forced_av1, &forced_hevc, RemoteQuality::Auto, 20).unwrap_err();
-        assert!(mismatch.contains("no coinciden"));
+            negotiate_codec(&forced_av1, &forced_hevc, RemoteQuality::Auto, 20).unwrap();
+        assert_eq!(mismatch.codec, VideoCodec::Av1);
+        assert!(
+            mismatch
+                .fallback_notice
+                .as_deref()
+                .is_some_and(|n| n.contains("distinto"))
+        );
     }
 
     #[test]
@@ -1005,11 +1131,11 @@ mod tests {
         let both = caps(true, true, true, true, CodecPreference::Auto);
         let slow = negotiate_codec(&both, &both, RemoteQuality::Auto, 180).unwrap();
         assert!(slow.target_width <= 854);
-        assert!(slow.target_fps <= 10);
+        assert!(slow.target_fps <= 15);
 
-        let sharp = negotiate_codec(&both, &both, RemoteQuality::Sharp, 5).unwrap();
-        assert_eq!(sharp.target_width, 1920);
-        assert_eq!(sharp.target_fps, 30);
+        let high = negotiate_codec(&both, &both, RemoteQuality::High, 5).unwrap();
+        assert_eq!(high.target_width, 1920);
+        assert_eq!(high.target_fps, 30);
     }
 
     #[test]
@@ -1157,16 +1283,74 @@ mod tests {
         let mut v = caps(true, true, true, true, CodecPreference::Auto);
         s.accel_pref = AccelPreference::SoftwareOnly;
         v.accel_pref = AccelPreference::SoftwareOnly;
-        let res = negotiate_codec(&s, &v, RemoteQuality::Sharp, 10).unwrap();
+        let res = negotiate_codec(&s, &v, RemoteQuality::High, 10).unwrap();
         assert_eq!(res.codec, VideoCodec::H264);
         assert!(!res.encode_hw);
         assert!(!res.decode_hw);
         assert_eq!(res.target_width % 2, 0);
         assert_eq!(res.target_height % 2, 0);
 
-        let (qw, qh, qfps, qbps) = RemoteQuality::SlowWifi.profile_limits(&res);
+        let (qw, qh, qfps, qbps) = RemoteQuality::Low.profile_limits(&res);
         assert_eq!((qw % 2, qh % 2), (0, 0));
-        assert_eq!(qfps, 10);
-        assert_eq!(qbps, 1_200);
+        assert_eq!(qfps, 15);
+        assert_eq!(qbps, 1_500);
+    }
+
+    #[test]
+    fn test_quality_indices_and_mapping() {
+        assert_eq!(RemoteQuality::Auto.to_index(), 0);
+        assert_eq!(RemoteQuality::Low.to_index(), 1);
+        assert_eq!(RemoteQuality::Medium.to_index(), 2);
+        assert_eq!(RemoteQuality::High.to_index(), 3);
+
+        assert_eq!(RemoteQuality::from_index(1), RemoteQuality::Low);
+        assert_eq!(RemoteQuality::from_index(2), RemoteQuality::Medium);
+        assert_eq!(RemoteQuality::from_index(3), RemoteQuality::High);
+        assert_eq!(RemoteQuality::from_index(0), RemoteQuality::Auto);
+    }
+
+    #[test]
+    fn manual_codec_preference_is_respected_and_falls_back_with_notice() {
+        let sharer_auto = caps(true, true, true, true, CodecPreference::Auto);
+        let viewer_h264 = caps(true, true, true, true, CodecPreference::H264);
+        let res = negotiate_codec(&sharer_auto, &viewer_h264, RemoteQuality::Auto, 5).unwrap();
+        assert_eq!(res.codec, VideoCodec::H264);
+        assert!(res.fallback_notice.is_none());
+
+        let viewer_hevc_only = caps(false, true, true, true, CodecPreference::Av1);
+        let res2 =
+            negotiate_codec(&sharer_auto, &viewer_hevc_only, RemoteQuality::Auto, 5).unwrap();
+        assert_eq!(res2.codec, VideoCodec::Hevc);
+        assert!(
+            res2.fallback_notice
+                .as_deref()
+                .is_some_and(|n| n.contains("AV1") && n.contains("HEVC"))
+        );
+    }
+
+    #[test]
+    fn quality_profiles_scale_proportionally_for_1366x768() {
+        let both = caps(true, true, true, true, CodecPreference::Auto);
+        let base = negotiate_codec(&both, &both, RemoteQuality::Auto, 10).unwrap();
+        let (lw, lh, lfps, lkbps) = RemoteQuality::Low.profile_limits_for_source(&base, 1366, 768);
+        let (mw, mh, mfps, mkbps) =
+            RemoteQuality::Medium.profile_limits_for_source(&base, 1366, 768);
+        let (hw, hh, hfps, hkbps) = RemoteQuality::High.profile_limits_for_source(&base, 1366, 768);
+        assert!((lw, lh) == (750, 422) || lw <= 760);
+        assert!(mw > lw && mw < hw && mh > lh && mh < hh);
+        assert!(lfps < mfps && mfps < hfps);
+        assert!(lkbps < mkbps && mkbps < hkbps);
+        assert_eq!((hw, hh), (1366, 768));
+    }
+
+    #[test]
+    fn stats_label_does_not_duplicate_resolution_or_fps() {
+        let text = format_remote_stats(VideoCodec::H264, true, false, "1366x768", 24, 3);
+        assert_eq!(text.matches("1366x768").count(), 1);
+        assert_eq!(text.matches("fps").count(), 1);
+        assert!(text.contains("codif. HW"));
+        assert!(text.contains("decod. SW"));
+        assert!(text.contains("desc.: 3"));
     }
 }
+

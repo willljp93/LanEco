@@ -1,6 +1,6 @@
 import { Button, LineEdit, ScrollView } from "std-widgets.slint";
 import {
-    ChatMessageItem, ChatTabItem, Theme, FluentIcon, IconButton, TooltipBar,
+    ChatMessageItem, ChatTabItem, Theme, FluentIcon, IconButton, TooltipBar, AppComboBox,
     SlashCommandItem, EmojiItem, MentionSuggestionItem,
 } from "./theme.slint";
 import { MessageBubble } from "./MessageBubble.slint";
@@ -64,6 +64,17 @@ export component ChatView inherits Rectangle {
     in-out property <bool> selection-mode: false;
     in property <int> selected-count: 0;
     in property <bool> remote-active: false;
+    in property <bool> remote-is-viewing: false;
+    in property <bool> remote-viewer-detached: false;
+    in property <string> remote-viewer-title: "";
+    in property <image> remote-viewer-image;
+    in property <string> remote-viewer-status: "";
+    in property <string> remote-viewer-stats: "";
+    in-out property <bool> remote-viewer-show-stats: false;
+    in-out property <int> remote-viewer-quality-index: 0;
+    in-out property <bool> remote-viewer-fit: true;
+    in-out property <float> remote-viewer-zoom: 1.0;
+    in-out property <bool> remote-viewer-maximized: false;
 
     callback send-input(string);
     callback typing-edited(string);
@@ -110,6 +121,10 @@ export component ChatView inherits Rectangle {
     callback toggle-voice-ptt-mode-clicked();
     callback set-voice-ptt-held(bool);
     callback remote-menu-requested();
+    callback remote-toggle-stats-clicked();
+    callback remote-detach-viewer-clicked();
+    callback remote-stop-clicked();
+    callback remote-quality-changed(int);
     callback react-message-clicked(int, string, string);
     callback pin-message-clicked(int, string, bool);
     callback star-message-clicked(int, string, bool);
@@ -163,6 +178,11 @@ export component ChatView inherits Rectangle {
     changed private-target-id => { root.active-quick-react-idx = -1; }
     changed show-in-chat-search => { root.active-quick-react-idx = -1; }
     changed show-poll-composer => { root.active-quick-react-idx = -1; }
+    changed remote-is-viewing => {
+        if (!self.remote-is-viewing) {
+            root.remote-viewer-maximized = false;
+        }
+    }
     changed selection-mode => {
         if (self.selection-mode) {
             root.active-quick-react-idx = -1;
@@ -1639,6 +1659,225 @@ export component ChatView inherits Rectangle {
                             }
                             open-dm(pid, pnick) => {
                                 root.open-private-chat(pid, pnick);
+                            }
+                        }
+                    }
+
+                    // Vista previa integrada de asistencia remota dentro del flujo del chat
+                    if root.remote-active && root.remote-is-viewing && !root.remote-viewer-detached: VerticalLayout {
+                        padding-left: Theme.space-3;
+                        padding-right: Theme.space-3;
+                        padding-top: Theme.space-2;
+                        padding-bottom: Theme.space-2;
+                        alignment: start;
+
+                        Rectangle {
+                            width: root.remote-viewer-maximized
+                                ? Math.max(240px, chat-scroll.visible-width - Theme.space-3 * 2 - 4px)
+                                : Math.min(Math.max(240px, chat-scroll.visible-width - Theme.space-3 * 2 - 12px), 480px);
+                            height: rv-card-col.preferred-height;
+                            border-radius: Theme.radius-lg;
+                            clip: true;
+                            background: Theme.surface-med;
+                            border-width: 1px;
+                            border-color: Theme.accent-ink.transparentize(0.45);
+                            drop-shadow-color: Theme.glass-shadow;
+                            drop-shadow-blur: 14px;
+                            drop-shadow-offset-y: 4px;
+
+                            rv-card-col := VerticalLayout {
+                                width: parent.width;
+
+                                Rectangle {
+                                    height: 36px;
+                                    background: Theme.surface-low;
+                                    HorizontalLayout {
+                                        padding-left: 10px;
+                                        padding-right: 8px;
+                                        spacing: 6px;
+                                        alignment: space-between;
+
+                                        HorizontalLayout {
+                                            spacing: 6px;
+                                            horizontal-stretch: 1;
+                                            min-width: 0px;
+                                            VerticalLayout {
+                                                alignment: center;
+                                                FluentIcon {
+                                                    width: 14px;
+                                                    height: 14px;
+                                                    icon-name: "eye";
+                                                    icon-color: Theme.accent-ink;
+                                                }
+                                            }
+                                            Text {
+                                                text: root.remote-viewer-title != "" ? root.remote-viewer-title : "Asistencia remota";
+                                                color: Theme.text-primary;
+                                                font-size: Theme.type-caption;
+                                                font-weight: 700;
+                                                min-width: 0px;
+                                                overflow: elide;
+                                                vertical-alignment: center;
+                                            }
+                                            Text {
+                                                text: "· Solo ver";
+                                                color: Theme.text-muted;
+                                                font-size: Theme.type-micro;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+
+                                        HorizontalLayout {
+                                            spacing: 3px;
+                                            IconButton {
+                                                width: 26px;
+                                                height: 26px;
+                                                icon-size: 13px;
+                                                icon-name: "info";
+                                                tooltip: "Mostrar u ocultar estadísticas";
+                                                active: root.remote-viewer-show-stats;
+                                                clicked => { root.remote-toggle-stats-clicked(); }
+                                            }
+                                            IconButton {
+                                                width: 26px;
+                                                height: 26px;
+                                                icon-size: 13px;
+                                                icon-name: root.remote-viewer-maximized ? "minimize" : "maximize";
+                                                tooltip: root.remote-viewer-maximized ? "Restaurar vista previa" : "Maximizar en el chat";
+                                                active: root.remote-viewer-maximized;
+                                                clicked => { root.remote-viewer-maximized = !root.remote-viewer-maximized; }
+                                            }
+                                            IconButton {
+                                                width: 26px;
+                                                height: 26px;
+                                                icon-size: 13px;
+                                                icon-name: "external";
+                                                tooltip: "Separar a ventana propia";
+                                                clicked => { root.remote-detach-viewer-clicked(); }
+                                            }
+                                            Button {
+                                                text: "Cortar";
+                                                primary: true;
+                                                clicked => { root.remote-stop-clicked(); }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                Rectangle {
+                                    height: 1px;
+                                    background: Theme.divider;
+                                }
+
+                                Rectangle {
+                                    height: root.remote-viewer-maximized
+                                        ? Math.max(270px, chat-scroll.visible-height - 130px)
+                                        : 240px;
+                                    background: Theme.is-dark ? #0B0D12 : #111827;
+                                    clip: true;
+
+                                    Image {
+                                        width: root.remote-viewer-fit ? parent.width : Math.max(parent.width, 640px) * root.remote-viewer-zoom;
+                                        height: root.remote-viewer-fit ? parent.height : Math.max(parent.height, 360px) * root.remote-viewer-zoom;
+                                        x: (parent.width - self.width) / 2;
+                                        y: (parent.height - self.height) / 2;
+                                        source: root.remote-viewer-image;
+                                        image-fit: root.remote-viewer-fit ? contain : fill;
+                                    }
+
+                                    if root.remote-viewer-show-stats && root.remote-viewer-stats != "": Rectangle {
+                                        x: 8px;
+                                        y: 8px;
+                                        width: Math.min(parent.width - 16px, rvc-stat-t.preferred-width + 14px);
+                                        height: 22px;
+                                        border-radius: Theme.radius-sm;
+                                        background: #000000C8;
+                                        rvc-stat-t := Text {
+                                            text: root.remote-viewer-stats;
+                                            color: #E2E8F0;
+                                            font-size: 11px;
+                                            horizontal-alignment: center;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+
+                                    if root.remote-viewer-status != "": Rectangle {
+                                        x: (parent.width - self.width) / 2;
+                                        y: parent.height - self.height - 8px;
+                                        width: Math.min(parent.width - 16px, rvc-st-t.preferred-width + 16px);
+                                        height: 24px;
+                                        border-radius: Theme.radius-sm;
+                                        background: #000000B0;
+                                        rvc-st-t := Text {
+                                            text: root.remote-viewer-status;
+                                            color: #FFFFFF;
+                                            font-size: Theme.type-micro;
+                                            horizontal-alignment: center;
+                                            vertical-alignment: center;
+                                            overflow: elide;
+                                        }
+                                    }
+                                }
+
+                                Rectangle {
+                                    height: 1px;
+                                    background: Theme.divider;
+                                }
+
+                                Rectangle {
+                                    height: 38px;
+                                    background: Theme.surface-low;
+                                    HorizontalLayout {
+                                        padding-left: 8px;
+                                        padding-right: 8px;
+                                        spacing: 6px;
+                                        alignment: space-between;
+
+                                        HorizontalLayout {
+                                            spacing: 4px;
+                                            Button {
+                                                text: root.remote-viewer-fit ? "1:1" : "Ajustar";
+                                                clicked => {
+                                                    root.remote-viewer-fit = !root.remote-viewer-fit;
+                                                    if (root.remote-viewer-fit) {
+                                                        root.remote-viewer-zoom = 1.0;
+                                                    }
+                                                }
+                                            }
+                                            Button {
+                                                text: "−";
+                                                enabled: !root.remote-viewer-fit;
+                                                clicked => {
+                                                    root.remote-viewer-zoom = Math.max(0.5, root.remote-viewer-zoom - 0.25);
+                                                }
+                                            }
+                                            Button {
+                                                text: "+";
+                                                enabled: !root.remote-viewer-fit;
+                                                clicked => {
+                                                    root.remote-viewer-zoom = Math.min(3.0, root.remote-viewer-zoom + 0.25);
+                                                }
+                                            }
+                                        }
+
+                                        HorizontalLayout {
+                                            spacing: 6px;
+                                            Text {
+                                                text: "Calidad";
+                                                color: Theme.text-secondary;
+                                                font-size: Theme.type-micro;
+                                                vertical-alignment: center;
+                                            }
+                                            AppComboBox {
+                                                width: 112px;
+                                                dropdown-key: "rv-inline-quality";
+                                                model: ["Automática", "Bajo", "Medio", "Alto"];
+                                                current-index <=> root.remote-viewer-quality-index;
+                                                selected(idx) => { root.remote-quality-changed(idx); }
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }

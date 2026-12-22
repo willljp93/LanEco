@@ -230,6 +230,7 @@ pub enum WirePayload {
         question: String,
         options: Vec<String>,
         allow_multiple: bool,
+        wire_msg_id: u64,
     },
 
     PollVote {
