@@ -585,7 +585,7 @@ fn spawn_remote_capture_thread(cfg: RemoteCaptureLaunch) {
                             }
                         });
                     }
-            };
+                };
             flush_notices(&mut pipeline, &mut active_negotiated);
             let start_instant = Instant::now();
             let mut diag_window_start = Instant::now();
@@ -3845,7 +3845,9 @@ fn run() -> Result<()> {
                 })
                 .unwrap_or((false, false));
             match decide_window_close_action(close_to_tray, notice_shown) {
-                WindowCloseDecision::MinimizeToTray { show_first_time_notice } => {
+                WindowCloseDecision::MinimizeToTray {
+                    show_first_time_notice,
+                } => {
                     if let Some(ui) = ui_weak_close.upgrade() {
                         let _ = ui.hide();
                         vis_close.store(false, Ordering::SeqCst);
