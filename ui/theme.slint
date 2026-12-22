@@ -1,5 +1,11 @@
 import { Palette } from "std-widgets.slint";
 
+export struct ExplorerPeerItem {
+    peer-id: string,
+    nickname: string,
+    selected: bool,
+}
+
 export struct PeerItem {
     peer-id: string,
     nickname: string,
@@ -140,6 +146,7 @@ export struct SearchResultItem {
 
 export struct SettingsData {
     nickname: string,
+    explorer-context-menu: bool,
     language-index: int,
     launch-startup: bool,
     start-minimized: bool,

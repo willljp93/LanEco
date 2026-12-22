@@ -32,6 +32,7 @@ import {
     ViewerQualityChip,
 } from "./theme.slint";
 export {
+    ExplorerPeerItem,
     PeerItem,
     ChatMessageItem,
     ChatTabItem,
@@ -146,6 +147,16 @@ export component MainWindow inherits Window {
     in property <bool> draft-is-exact-command: false;
     in property <string> app-build-label: "LanEco v0.1.0 · local (dev)";
     in property <[SlashCommandItem]> slash-suggestions: [];
+    in-out property <[ExplorerPeerItem]> explorer-peers: [];
+    in-out property <bool> explorer-has-selection: false;
+    in-out property <string> explorer-send-summary: "";
+    in-out property <bool> explorer-send-visible: false;
+    in-out property <bool> remote-is-sharing: false;
+    in-out property <string> remote-share-peer: "";
+    in-out property <string> remote-share-duration: "";
+    callback explorer-toggle-peer(string);
+    callback explorer-cancel-send();
+    callback explorer-confirm-send();
     in-out property <bool> show-slash-suggestions: false;
     in-out property <int> selected-slash-index: 0;
     in property <[MentionSuggestionItem]> mention-suggestions: [];
@@ -5411,7 +5422,7 @@ export component MainWindow inherits Window {
                         x: 10px;
                         y: 7px;
                         width: parent.width - 20px;
-                        text: "No podrá usar tu ratón ni teclado. Puedes cortar en cualquier momento con Ctrl+Alt+Fin.";
+                        text: "No podrá usar tu ratón ni teclado. Puedes desconectar en cualquier momento con Ctrl+Alt+Fin.";
                         color: Theme.text-secondary;
                         font-size: Theme.type-caption;
                         wrap: word-wrap;

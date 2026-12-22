@@ -782,10 +782,7 @@ mod win32_impl {
     pub fn request_firewall_rule_uac() -> Result<()> {
         let exe = std::env::current_exe()?;
         let params = format!(
-            concat!(
-                "advfirewall firewall add rule name=\"{FIREWALL_RULE_NAME}\" dir=in ",
-                "action=allow program=\"{}\" enable=yes profile=private,domain"
-            ),
+            "advfirewall firewall add rule name=\"{FIREWALL_RULE_NAME}\" dir=in action=allow program=\"{}\" enable=yes profile=private,domain",
             exe.display()
         );
         let params_w = HSTRING::from(&params);

@@ -2231,11 +2231,7 @@ async fn run_peer_session(
                                             .emit(NetEvent::ChannelSecurityWarning {
                                                 channel: channel.clone(),
                                                 message: format!(
-                                                    concat!(
-                                                        "Se rechazó un mensaje sin cifrar ",
-                                                        "de {from_nick} en el canal ",
-                                                        "protegido {channel}."
-                                                    )
+                                                    "Se rechazó un mensaje sin cifrar de {from_nick} en el canal protegido {channel}."
                                                 ),
                                             })
                                             .await;
@@ -2279,12 +2275,7 @@ async fn run_peer_session(
                                             .emit(NetEvent::ChannelSecurityWarning {
                                                 channel: channel.clone(),
                                                 message: format!(
-                                                    concat!(
-                                                        "{from_nick} envió un mensaje cifrado ",
-                                                        "en {channel} sin clave configurada ",
-                                                        "localmente. Únete con ",
-                                                        "`/join {channel} <contraseña>`."
-                                                    )
+                                                    "{from_nick} envió un mensaje cifrado en {channel} sin clave configurada localmente. Únete con `/join {channel} <contraseña>`."
                                                 ),
                                             })
                                             .await;
