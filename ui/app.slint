@@ -6377,13 +6377,13 @@ export component RemoteSharePill inherits Window {
     title: "Compartiendo pantalla";
     always-on-top: true;
     no-frame: true;
-    width: root.minimized ? 48px : 420px;
-    height: root.minimized ? 48px : 52px;
+    width: root.pill-minimized ? 48px : 420px;
+    height: root.pill-minimized ? 48px : 52px;
     background: transparent;
 
     in property <string> peer-nick: "";
     in property <string> duration-text: "00:00";
-    in-out property <bool> minimized: false;
+    in-out property <bool> pill-minimized: false;
 
     callback stop-requested();
     callback toggle-minimized-requested();
@@ -6396,7 +6396,7 @@ export component RemoteSharePill inherits Window {
 
     Timer {
         interval: 380ms;
-        running: root.minimized && root.mini-hovered;
+        running: root.pill-minimized && root.mini-hovered;
         triggered => {
             root.mini-hovered = false;
             root.expand-requested();
@@ -6404,7 +6404,7 @@ export component RemoteSharePill inherits Window {
     }
 
     // Modo minimizado: círculo compacto con ojo y punto rojo de grabación
-    if root.minimized: Rectangle {
+    if root.pill-minimized: Rectangle {
         width: 48px;
         height: 48px;
         border-radius: 24px;
@@ -6434,33 +6434,33 @@ export component RemoteSharePill inherits Window {
             border-color: Theme.is-dark ? #1A1D26 : #FFFFFF;
         }
         mini-ta := TouchArea {
-            property <bool> moved: false;
+            property <bool> has-moved: false;
             property <length> press-x: 0px;
             property <length> press-y: 0px;
             mouse-cursor: self.pressed ? grabbing : pointer;
             pointer-event(ev) => {
                 if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
-                    self.moved = false;
+                    self.has-moved = false;
                     self.press-x = self.mouse-x;
                     self.press-y = self.mouse-y;
                     root.mini-hovered = false;
                     root.drag-started();
                 } else if (ev.kind == PointerEventKind.up && ev.button == PointerEventButton.left) {
-                    if (self.moved) {
+                    if (self.has-moved) {
                         root.drag-ended();
                     } else {
                         root.expand-requested();
                     }
-                    self.moved = false;
+                    self.has-moved = false;
                 }
             }
             moved => {
                 if (self.pressed) {
                     if (Math.abs(self.mouse-x - self.press-x) > 4px || Math.abs(self.mouse-y - self.press-y) > 4px) {
-                        self.moved = true;
+                        self.has-moved = true;
                         root.mini-hovered = false;
                     }
-                    if (self.moved) {
+                    if (self.has-moved) {
                         root.drag-moved();
                     }
                 }
@@ -6472,7 +6472,7 @@ export component RemoteSharePill inherits Window {
     }
 
     // Modo expandido: píldora acrílica única con todo dentro, sin desbordes ni recortes
-    if !root.minimized: Rectangle {
+    if !root.pill-minimized: Rectangle {
         width: 420px;
         height: 52px;
         border-radius: 26px;

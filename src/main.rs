@@ -9862,7 +9862,7 @@ fn run() -> Result<()> {
                         let Some(p) = pill_w.upgrade() else {
                             return;
                         };
-                        p.set_minimized(minimized);
+                        p.set_pill_minimized(minimized);
                         let cur = get_raw_window_rect_by_title(PILL_WINDOW_TITLE);
                         let (saved_x, saved_y) = cfg_m
                             .lock()
@@ -9893,14 +9893,14 @@ fn run() -> Result<()> {
                 let mode_tg = set_pill_mode.clone();
                 pill.on_toggle_minimized_requested(move || {
                     if let Some(p) = pill_tg.upgrade() {
-                        mode_tg(!p.get_minimized());
+                        mode_tg(!p.get_pill_minimized());
                     }
                 });
                 let pill_ex = pill.as_weak();
                 let mode_ex = set_pill_mode.clone();
                 pill.on_expand_requested(move || {
                     if let Some(p) = pill_ex.upgrade()
-                        && p.get_minimized()
+                        && p.get_pill_minimized()
                     {
                         mode_ex(false);
                     }
@@ -9926,7 +9926,7 @@ fn run() -> Result<()> {
                     let Some((cx, cy)) = get_cursor_screen_pos() else {
                         return;
                     };
-                    let minimized = pill_mv.upgrade().is_some_and(|p| p.get_minimized());
+                    let minimized = pill_mv.upgrade().is_some_and(|p| p.get_pill_minimized());
                     let (w, h) = pill_bounds_for_mode(minimized);
                     let work = work_area_for_point(cx, cy);
                     let nx = wx.saturating_add(cx.saturating_sub(sx));
@@ -9942,7 +9942,7 @@ fn run() -> Result<()> {
                     if let Ok(mut g) = da_end.lock() {
                         *g = None;
                     }
-                    let minimized = pill_end.upgrade().is_some_and(|p| p.get_minimized());
+                    let minimized = pill_end.upgrade().is_some_and(|p| p.get_pill_minimized());
                     if let Some((rx, ry, _, _)) = get_raw_window_rect_by_title(PILL_WINDOW_TITLE) {
                         let (px, py, _, _) = apply_pill_bounds_at(Some(rx), Some(ry), minimized);
                         if let Ok(mut c) = cfg_end.lock() {
@@ -10340,7 +10340,7 @@ fn run() -> Result<()> {
                         let pill = make_pill();
                         pill.set_peer_nick(pnick.clone().into());
                         pill.set_duration_text("00:00".into());
-                        pill.set_minimized(pill_min);
+                        pill.set_pill_minimized(pill_min);
                         let _ = pill.show();
                         slint::Timer::single_shot(Duration::from_millis(40), move || {
                             let _ = apply_pill_bounds_at(pill_x, pill_y, pill_min);
@@ -13812,7 +13812,7 @@ mod ui_regression_tests {
         assert!(pill_src.contains("root.duration-text"));
         assert!(pill_src.contains("icon-name: \"stop\""));
         assert!(pill_src.contains("text: \"Cortar\""));
-        assert!(pill_src.contains("minimized"));
+        assert!(pill_src.contains("pill-minimized"));
         assert!(pill_src.contains("drag-started"));
         assert!(pill_src.contains("drag-moved"));
         assert!(pill_src.contains("drag-ended"));
