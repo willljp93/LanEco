@@ -531,54 +531,60 @@ fn spawn_remote_capture_thread(cfg: RemoteCaptureLaunch) {
             );
             let mut flush_notices =
                 |pipe: &mut RemoteCapturePipeline, active_neg: &mut NegotiatedCodec| {
-                if let Some(gdi_msg) = pipe.take_gdi_fallback_notice() {
-                    warn!(session_id, msg = %gdi_msg, "Captura remota en respaldo GDI");
-                    send_remote_notice(&rt_handle, &p2p, target_peer, session_id, gdi_msg.clone());
-                    let ui_w = ui_weak.clone();
-                    let _ = slint::invoke_from_event_loop(move || {
-                        if let Some(ui) = ui_w.upgrade() {
-                            system_chat(&ui, "Asistencia remota", gdi_msg);
-                        }
-                    });
-                }
-                if let Some((sw_neg, notice)) = pipe.take_codec_switch_notice() {
-                    warn!(
-                        session_id,
-                        codec = %sw_neg.codec.label(),
-                        enc_hw = sw_neg.encode_hw,
-                        msg = %notice,
-                        "Cambio automático de códec en asistencia remota"
-                    );
-                    *active_neg = sw_neg.clone();
-                    let summary = sw_neg.summary_label();
-                    if let Ok(mut rs) = remote_arc.lock() {
-                        rs.last_codec = sw_neg.codec;
-                        rs.last_enc_hw = sw_neg.encode_hw;
-                        rs.last_dec_hw = sw_neg.decode_hw;
-                        rs.last_codec_summary = summary;
-                        rs.last_diag_error = pipe.last_error().to_string();
+                    if let Some(gdi_msg) = pipe.take_gdi_fallback_notice() {
+                        warn!(session_id, msg = %gdi_msg, "Captura remota en respaldo GDI");
+                        send_remote_notice(
+                            &rt_handle,
+                            &p2p,
+                            target_peer,
+                            session_id,
+                            gdi_msg.clone(),
+                        );
+                        let ui_w = ui_weak.clone();
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(ui) = ui_w.upgrade() {
+                                system_chat(&ui, "Asistencia remota", gdi_msg);
+                            }
+                        });
                     }
-                    let hc = p2p.clone();
-                    let note_send = notice.clone();
-                    rt_handle.spawn(async move {
-                        let _ = hc
-                            .send_command(NetCommand::SendRemoteControl {
-                                target_peer,
-                                payload: RemoteControlPayload::CodecSwitch {
-                                    session_id,
-                                    negotiated: sw_neg,
-                                    notice: note_send,
-                                },
-                            })
-                            .await;
-                    });
-                    let ui_w = ui_weak.clone();
-                    let _ = slint::invoke_from_event_loop(move || {
-                        if let Some(ui) = ui_w.upgrade() {
-                            system_chat(&ui, "Asistencia remota", notice);
+                    if let Some((sw_neg, notice)) = pipe.take_codec_switch_notice() {
+                        warn!(
+                            session_id,
+                            codec = %sw_neg.codec.label(),
+                            enc_hw = sw_neg.encode_hw,
+                            msg = %notice,
+                            "Cambio automático de códec en asistencia remota"
+                        );
+                        *active_neg = sw_neg.clone();
+                        let summary = sw_neg.summary_label();
+                        if let Ok(mut rs) = remote_arc.lock() {
+                            rs.last_codec = sw_neg.codec;
+                            rs.last_enc_hw = sw_neg.encode_hw;
+                            rs.last_dec_hw = sw_neg.decode_hw;
+                            rs.last_codec_summary = summary;
+                            rs.last_diag_error = pipe.last_error().to_string();
                         }
-                    });
-                }
+                        let hc = p2p.clone();
+                        let note_send = notice.clone();
+                        rt_handle.spawn(async move {
+                            let _ = hc
+                                .send_command(NetCommand::SendRemoteControl {
+                                    target_peer,
+                                    payload: RemoteControlPayload::CodecSwitch {
+                                        session_id,
+                                        negotiated: sw_neg,
+                                        notice: note_send,
+                                    },
+                                })
+                                .await;
+                        });
+                        let ui_w = ui_weak.clone();
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(ui) = ui_w.upgrade() {
+                                system_chat(&ui, "Asistencia remota", notice);
+                            }
+                        });
+                    }
             };
             flush_notices(&mut pipeline, &mut active_negotiated);
             let start_instant = Instant::now();
