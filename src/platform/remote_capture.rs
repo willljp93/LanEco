@@ -449,12 +449,10 @@ mod impl_os {
     }
 
     fn mft_friendly_name(act: &IMFActivate) -> String {
-        let mut len: u32 = 0;
-        if unsafe { act.GetStringLength(&MFT_FRIENDLY_NAME_Attribute, &mut len) }.is_err()
-            || len == 0
-        {
-            return "MFT sin nombre".to_string();
-        }
+        let len = match unsafe { act.GetStringLength(&MFT_FRIENDLY_NAME_Attribute) } {
+            Ok(l) if l > 0 => l,
+            _ => return "MFT sin nombre".to_string(),
+        };
         let mut buf = vec![0u16; (len as usize).min(256) + 1];
         let mut written: u32 = 0;
         if unsafe { act.GetString(&MFT_FRIENDLY_NAME_Attribute, &mut buf, Some(&mut written)) }

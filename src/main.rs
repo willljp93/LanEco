@@ -4456,11 +4456,9 @@ fn run() -> Result<()> {
                     "Enviar con LanEco",
                 );
             }
-            show_ui_toast(
-                &ui,
-                &ts_e,
-                format!("Enviando {count_paths} elemento(s) a {count_targets} destinatario(s)."),
-            );
+            let toast_msg =
+                format!("Enviando {count_paths} elemento(s) a {count_targets} destinatario(s).");
+            show_ui_toast(&ui, &ts_e, &toast_msg);
         });
     }
 
@@ -14120,13 +14118,15 @@ fn main() {
 #[cfg(test)]
 mod ui_regression_tests {
     use super::{
-        PEER_NOTICE_COOLDOWN_SECS, PeerNoticeTracker, author_color_rgb, compute_accent_variants,
-        format_day_label, format_full_datetime_from_ms, format_local_time_from_ms,
-        parse_full_ts_day_and_minutes, recompute_message_groups,
+        EXPLORER_IPC_FILE, PEER_NOTICE_COOLDOWN_SECS, PeerNoticeTracker, author_color_rgb,
+        compute_accent_variants, enqueue_explorer_paths, format_day_label, format_explorer_summary,
+        format_full_datetime_from_ms, format_local_time_from_ms, parse_full_ts_day_and_minutes,
+        read_ipc_descriptor, recompute_message_groups, write_ipc_descriptor,
     };
     use crate::core::config::TimeFormat;
     use slint::Model;
-    use std::time::{Duration, Instant};
+    use std::path::PathBuf;
+    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
     fn extract_quoted_literals(src: &str) -> Vec<String> {
         let mut out = Vec::new();

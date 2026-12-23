@@ -6418,6 +6418,8 @@ export component RemoteSharePill inherits Window {
     callback stop-requested();
     callback toggle-minimized-requested();
     callback expand-requested();
+    callback hover-expand-requested();
+    callback hover-collapse-requested();
     callback drag-started();
     callback drag-moved();
     callback drag-ended();
@@ -6429,7 +6431,7 @@ export component RemoteSharePill inherits Window {
         running: root.pill-minimized && root.mini-hovered;
         triggered => {
             root.mini-hovered = false;
-            root.expand-requested();
+            root.hover-expand-requested();
         }
     }
 
@@ -6502,7 +6504,7 @@ export component RemoteSharePill inherits Window {
     }
 
     // Modo expandido: píldora acrílica única con todo dentro, sin desbordes ni recortes
-    if !root.pill-minimized: Rectangle {
+    if !root.pill-minimized: expanded-rect := Rectangle {
         width: 420px;
         height: 52px;
         border-radius: 26px;
@@ -6510,6 +6512,27 @@ export component RemoteSharePill inherits Window {
         background: Theme.is-dark ? #1A1D26EE : #FFFFFFF4;
         border-width: 1.5px;
         border-color: Theme.is-dark ? #F87171CC : #DC2626B8;
+
+        property <bool> any-hovered:
+            pill-bg-ta.has-hover
+            || pill-drag-ta.has-hover
+            || pill-min-ta.has-hover
+            || pill-stop-t.has-hover;
+
+        Timer {
+            interval: 380ms;
+            running: !root.pill-minimized && !expanded-rect.any-hovered;
+            triggered => {
+                root.hover-collapse-requested();
+            }
+        }
+
+        pill-bg-ta := TouchArea {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: parent.height;
+        }
 
         // Zona arrastrable (todo el lado izquierdo excepto botones)
         pill-drag-ta := TouchArea {

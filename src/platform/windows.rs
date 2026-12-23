@@ -486,12 +486,6 @@ mod win32_impl {
         Ok(Some(SingleInstanceGuard { handle }))
     }
 
-    pub fn acquire_profile_mutex(profile: &str) -> Result<SingleInstanceGuard> {
-        try_acquire_profile_mutex(profile)?.ok_or_else(|| {
-            anyhow!("Ya existe una instancia activa de LanEco para el perfil '{profile}'.")
-        })
-    }
-
     pub fn idle_seconds() -> u64 {
         let mut lii = LASTINPUTINFO {
             cbSize: size_of::<LASTINPUTINFO>() as u32,
@@ -718,8 +712,8 @@ mod win32_impl {
         let cmd_val = super::build_explorer_send_command(&exe, profile, portable);
         for key in keys {
             let cmd_key = format!("{key}\\command");
-            for args in [
-                [
+            let reg_cmds: [&[&str]; 4] = [
+                &[
                     "add",
                     key,
                     "/ve",
@@ -729,10 +723,18 @@ mod win32_impl {
                     "Enviar con LanEco",
                     "/f",
                 ],
-                [
-                    "add", key, "/v", "Icon", "/t", "REG_SZ", "/d", &icon_val, "/f",
+                &[
+                    "add",
+                    key,
+                    "/v",
+                    "Icon",
+                    "/t",
+                    "REG_SZ",
+                    "/d",
+                    icon_val.as_str(),
+                    "/f",
                 ],
-                [
+                &[
                     "add",
                     key,
                     "/v",
@@ -743,8 +745,18 @@ mod win32_impl {
                     "Player",
                     "/f",
                 ],
-                ["add", &cmd_key, "/ve", "/t", "REG_SZ", "/d", &cmd_val, "/f"],
-            ] {
+                &[
+                    "add",
+                    cmd_key.as_str(),
+                    "/ve",
+                    "/t",
+                    "REG_SZ",
+                    "/d",
+                    cmd_val.as_str(),
+                    "/f",
+                ],
+            ];
+            for args in reg_cmds {
                 let out = Command::new("reg")
                     .args(args)
                     .creation_flags(CREATE_NO_WINDOW)
@@ -2400,9 +2412,6 @@ mod win32_impl {
     pub fn try_acquire_profile_mutex(_profile: &str) -> Result<Option<SingleInstanceGuard>> {
         Ok(Some(SingleInstanceGuard))
     }
-    pub fn acquire_profile_mutex(_profile: &str) -> Result<SingleInstanceGuard> {
-        Ok(SingleInstanceGuard)
-    }
     pub fn idle_seconds() -> u64 {
         0
     }
@@ -2550,21 +2559,20 @@ mod win32_impl {
 }
 
 pub use win32_impl::{
-    LiveMicCapture, acquire_profile_mutex, apply_window_geometry_by_title, attach_or_alloc_console,
-    cancel_voice_recording, dpapi_protect, dpapi_unprotect, enable_drag_drop_by_title,
-    enumerate_monitor_work_areas, flash_taskbar_by_title, focus_window_by_title,
-    get_cursor_screen_pos, get_raw_window_rect_by_title, get_window_placement_by_title,
-    idle_seconds, is_firewall_rule_present, is_fullscreen_app_active, is_on_battery_saver,
-    is_ptt_hotkey_pressed, is_windows_24h_time, is_windows_dark_mode, is_windows_high_contrast,
-    is_windows_reduced_motion, is_windows_remote_session, is_windows_transparency_enabled,
-    local_hour_24, local_utc_offset_secs, open_external_url, open_local_file,
-    open_native_emoji_picker, position_and_round_pill_window, register_windows_toast_identity,
-    request_firewall_rule_uac, restrict_profile_dir_acl, reveal_in_explorer,
-    set_explorer_context_menu, set_remote_stop_hotkey_active, set_window_appearance_by_title,
-    set_window_icon_by_title, set_windows_startup, shake_window_by_title, show_fatal_error_dialog,
-    show_toast_notification, start_system_event_listener, start_voice_recording,
-    stop_and_save_voice_recording, system_ram_mb, try_acquire_profile_mutex,
-    windows_accent_color_rgb,
+    LiveMicCapture, apply_window_geometry_by_title, attach_or_alloc_console, cancel_voice_recording,
+    dpapi_protect, dpapi_unprotect, enable_drag_drop_by_title, enumerate_monitor_work_areas,
+    flash_taskbar_by_title, focus_window_by_title, get_cursor_screen_pos,
+    get_raw_window_rect_by_title, get_window_placement_by_title, idle_seconds,
+    is_firewall_rule_present, is_fullscreen_app_active, is_on_battery_saver, is_ptt_hotkey_pressed,
+    is_windows_24h_time, is_windows_dark_mode, is_windows_high_contrast, is_windows_reduced_motion,
+    is_windows_remote_session, is_windows_transparency_enabled, local_hour_24,
+    local_utc_offset_secs, open_external_url, open_local_file, open_native_emoji_picker,
+    position_and_round_pill_window, register_windows_toast_identity, request_firewall_rule_uac,
+    restrict_profile_dir_acl, reveal_in_explorer, set_explorer_context_menu,
+    set_remote_stop_hotkey_active, set_window_appearance_by_title, set_window_icon_by_title,
+    set_windows_startup, shake_window_by_title, show_fatal_error_dialog, show_toast_notification,
+    start_system_event_listener, start_voice_recording, stop_and_save_voice_recording,
+    system_ram_mb, try_acquire_profile_mutex, windows_accent_color_rgb,
 };
 
 #[cfg(test)]
