@@ -1444,10 +1444,6 @@ pub struct StaleFrameSlot<T> {
 }
 
 impl<T> StaleFrameSlot<T> {
-    pub fn push(&mut self, seq: u32, frame: T) {
-        let _ = self.push_with_status(seq, frame);
-    }
-
     /// Inserta `frame` y devuelve `(descartado_por_orden, reemplazo_frame_pendiente)`.
     pub fn push_with_status(&mut self, seq: u32, frame: T) -> (bool, bool) {
         if let Some((prev_seq, _)) = &self.latest {
@@ -1686,9 +1682,9 @@ mod tests {
     #[test]
     fn stale_frame_coalescing_drops_old_frames_and_roundtrips_header() {
         let mut slot = StaleFrameSlot::default();
-        slot.push(1, vec![1u8]);
-        slot.push(2, vec![2u8]);
-        slot.push(1, vec![9u8]);
+        assert_eq!(slot.push_with_status(1, vec![1u8]), (false, false));
+        assert_eq!(slot.push_with_status(2, vec![2u8]), (false, true));
+        assert_eq!(slot.push_with_status(1, vec![9u8]), (true, false));
         assert_eq!(slot.dropped_count, 2);
         assert_eq!(slot.take(), Some((2, vec![2u8])));
         assert_eq!(slot.take(), None);

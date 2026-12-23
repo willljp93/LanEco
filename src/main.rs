@@ -36,7 +36,7 @@ use core::remote::{
     RemoteRequestKind, RemoteSessionController, RemoteSessionState, RemoteSourceInfo,
     RemoteSourceKind, RemoteStatsDetailInput, RemoteStopReason, StaleFrameSlot, VideoCodec,
     WatchdogAction, explain_codec_negotiation, format_duration_mmss, format_remote_diagnostics,
-    format_remote_stats_detailed, negotiate_codec,
+    format_remote_stats, format_remote_stats_detailed, negotiate_codec,
 };
 use core::storage::{
     DELIVERY_ACKED, DELIVERY_QUEUED, DELIVERY_SENT, HistoryStore, PollRecord, ReactionSummary,
@@ -11429,16 +11429,27 @@ fn run() -> Result<()> {
                     };
                     let st = match rs.ctrl.state() {
                         RemoteSessionState::ActiveViewing { .. } => {
-                            let label = format_remote_stats_detailed(RemoteStatsDetailInput {
-                                codec: rs.last_codec,
-                                enc_hw: rs.last_enc_hw,
-                                dec_hw: rs.last_dec_hw,
-                                res_label: &rs.last_res_label,
-                                real_fps: rs.last_fps,
-                                rx_frames: rs.rx_frames,
-                                decoded_frames: rs.decoded_frames,
-                                drops: rs.drops,
-                            });
+                            let label = if rs.rx_frames == 0 && rs.drops.total() == 0 {
+                                format_remote_stats(
+                                    rs.last_codec,
+                                    rs.last_enc_hw,
+                                    rs.last_dec_hw,
+                                    &rs.last_res_label,
+                                    rs.last_fps,
+                                    0,
+                                )
+                            } else {
+                                format_remote_stats_detailed(RemoteStatsDetailInput {
+                                    codec: rs.last_codec,
+                                    enc_hw: rs.last_enc_hw,
+                                    dec_hw: rs.last_dec_hw,
+                                    res_label: &rs.last_res_label,
+                                    real_fps: rs.last_fps,
+                                    rx_frames: rs.rx_frames,
+                                    decoded_frames: rs.decoded_frames,
+                                    drops: rs.drops,
+                                })
+                            };
                             Some((label, rs.viewer_weak.clone()))
                         }
                         _ => None,
@@ -14274,6 +14285,7 @@ fn run() -> Result<()> {
                                         } if *sid == session_id
                                     )
                                 {
+                                    let prev_level = rs.adaptive.level();
                                     let is_hw = rs.last_enc_hw && rs.last_dec_hw;
                                     rs.adaptive.apply_feedback(
                                         is_hw,
@@ -14282,6 +14294,18 @@ fn run() -> Result<()> {
                                         rtt_ms,
                                         Instant::now(),
                                     );
+                                    let next_level = rs.adaptive.level();
+                                    if next_level != prev_level {
+                                        debug!(
+                                            session_id,
+                                            prev_level,
+                                            next_level,
+                                            decode_ms_avg,
+                                            queue_len,
+                                            rtt_ms,
+                                            "Ajuste adaptativo de vídeo remoto"
+                                        );
+                                    }
                                 }
                             }
                         }
