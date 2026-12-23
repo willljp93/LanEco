@@ -66,6 +66,9 @@ export component ChatView inherits Rectangle {
     in property <int> selected-count: 0;
     in property <bool> remote-active: false;
     in property <bool> remote-is-viewing: false;
+    in property <bool> remote-is-sharing: false;
+    in property <string> remote-share-peer: "";
+    in property <string> remote-share-duration: "00:00";
     in property <bool> remote-viewer-detached: false;
     in property <string> remote-viewer-title: "";
     in property <image> remote-viewer-image;
@@ -1173,6 +1176,90 @@ export component ChatView inherits Rectangle {
         }
 
         // 2) Banners contextuales estilo Fluent InfoBar con aire y bordes redondeados
+        if root.remote-is-sharing: HorizontalLayout {
+            vertical-stretch: 0;
+            padding-left: Theme.space-3;
+            padding-right: Theme.space-3;
+            padding-top: Theme.space-2;
+            Rectangle {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                height: 40px;
+                clip: true;
+                border-radius: Theme.radius-md;
+                background: Theme.danger-bg;
+                border-width: 1px;
+                border-color: #EF444488;
+                HorizontalLayout {
+                    padding-left: Theme.space-3;
+                    padding-right: 8px;
+                    spacing: Theme.space-2;
+                    alignment: space-between;
+                    HorizontalLayout {
+                        spacing: Theme.space-2;
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        VerticalLayout {
+                            alignment: center;
+                            FluentIcon {
+                                width: 15px;
+                                height: 15px;
+                                icon-name: "eye";
+                                icon-color: Theme.danger-fg;
+                            }
+                        }
+                        Text {
+                            text: "Te están viendo" + (root.remote-share-peer != "" ? " · " + root.remote-share-peer : "") + (root.remote-share-duration != "" ? " (" + root.remote-share-duration + ")" : "");
+                            color: Theme.text-primary;
+                            font-size: Theme.type-secondary;
+                            font-weight: 600;
+                            overflow: elide;
+                            min-width: 0px;
+                            horizontal-stretch: 1;
+                            vertical-alignment: center;
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            height: 28px;
+                            preferred-width: share-stop-row.preferred-width;
+                            border-radius: Theme.radius-sm;
+                            background: share-stop-ta.pressed ? #B91C1C : share-stop-ta.has-hover ? #DC2626 : #EF4444;
+                            accessible-role: button;
+                            accessible-label: "Desconectar compartición de pantalla";
+                            animate background { duration: Theme.dur-fast; easing: ease-out; }
+                            share-stop-row := HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 10px;
+                                spacing: 5px;
+                                alignment: center;
+                                VerticalLayout {
+                                    alignment: center;
+                                    FluentIcon {
+                                        width: 11px;
+                                        height: 11px;
+                                        icon-name: "stop";
+                                        icon-color: #FFFFFF;
+                                    }
+                                }
+                                Text {
+                                    text: "Desconectar";
+                                    color: #FFFFFF;
+                                    font-size: 12px;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            share-stop-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.remote-stop-clicked(); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
         if root.show-firewall-banner: HorizontalLayout {
             vertical-stretch: 0;
             padding-left: Theme.space-3;
@@ -1784,7 +1871,7 @@ export component ChatView inherits Rectangle {
                                             }
                                             ViewerToolButton {
                                                 icon-name: "stop";
-                                                label: "Cortar";
+                                                label: "Desconectar";
                                                 tooltip: "Terminar la sesión remota";
                                                 danger: true;
                                                 clicked => { root.remote-stop-clicked(); }

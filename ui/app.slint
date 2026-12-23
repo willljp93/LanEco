@@ -1094,6 +1094,9 @@ export component MainWindow inherits Window {
                 }
                 remote-active: root.remote-active;
                 remote-is-viewing: root.remote-is-viewing;
+                remote-is-sharing: root.remote-is-sharing;
+                remote-share-peer: root.remote-share-peer;
+                remote-share-duration: root.remote-share-duration;
                 remote-viewer-detached: root.remote-viewer-detached;
                 remote-viewer-title: root.remote-viewer-title;
                 remote-viewer-image: root.remote-viewer-image;
@@ -3579,6 +3582,7 @@ export component MainWindow inherits Window {
                                     SettingCheckBox { text: "Iniciar minimizado en el área de notificaciones"; checked <=> root.settings.start-minimized; toggled => { root.settings-dirty = true; } }
                                     SettingCheckBox { text: "Al cerrar, minimizar a la bandeja del sistema"; checked <=> root.settings.close-to-tray; toggled => { root.settings-dirty = true; } }
                                     SettingCheckBox { text: "Comprobar permiso en el Firewall al iniciar"; checked <=> root.settings.check-firewall; toggled => { root.settings-dirty = true; } }
+                                    SettingCheckBox { text: "Integrar «Enviar con LanEco» en el menú contextual de Windows"; checked <=> root.settings.explorer-context-menu; toggled => { root.settings-dirty = true; } }
                                     Rectangle { height: 1px; background: Theme.divider; }
                                     HorizontalLayout {
                                         spacing: Theme.space-3;
@@ -5312,7 +5316,7 @@ export component MainWindow inherits Window {
                             FluentIcon { width: 15px; height: 15px; icon-name: "stop"; icon-color: Theme.danger-fg; }
                         }
                         Text {
-                            text: "Cortar sesión actual";
+                            text: "Desconectar sesión actual";
                             color: Theme.danger-fg;
                             font-size: Theme.type-body;
                             font-weight: 600;
@@ -6200,13 +6204,50 @@ export component RemoteViewerWindow inherits Window {
                         clicked => { root.toggle-fullscreen-requested(); }
                         hover-changed(s, t, x, y) => { root.update-tip(s, t, x, y + 36px); }
                     }
-                    ViewerToolButton {
-                        icon-name: "stop";
-                        label: "Cortar";
-                        tooltip: "Terminar la sesión remota";
-                        danger: true;
-                        clicked => { root.stop-requested(); }
-                        hover-changed(s, t, x, y) => { root.update-tip(s, t, x, y + 36px); }
+                    Rectangle {
+                        height: 30px;
+                        preferred-width: rvw-stop-row.preferred-width;
+                        border-radius: Theme.radius-md;
+                        background: rvw-stop-ta.pressed ? #B91C1C : rvw-stop-ta.has-hover ? #DC2626 : #EF4444;
+                        accessible-role: button;
+                        accessible-label: "Terminar la sesión remota";
+                        animate background { duration: Theme.dur-fast; easing: ease-out; }
+
+                        rvw-stop-row := HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            spacing: 5px;
+                            alignment: center;
+                            VerticalLayout {
+                                alignment: center;
+                                FluentIcon {
+                                    width: 13px;
+                                    height: 13px;
+                                    icon-name: "stop";
+                                    icon-color: #FFFFFF;
+                                }
+                            }
+                            Text {
+                                text: "Desconectar";
+                                color: #FFFFFF;
+                                font-size: 12px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        rvw-stop-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.stop-requested(); }
+                            changed has-hover => {
+                                root.update-tip(
+                                    self.has-hover,
+                                    "Terminar la sesión remota",
+                                    self.absolute-position.x + self.width / 2,
+                                    self.absolute-position.y + 36px
+                                );
+                            }
+                        }
                     }
                 }
             }
@@ -6538,7 +6579,7 @@ export component RemoteSharePill inherits Window {
         pill-drag-ta := TouchArea {
             x: 0px;
             y: 0px;
-            width: parent.width - 144px;
+            width: parent.width - 170px;
             height: parent.height;
             mouse-cursor: self.pressed ? grabbing : grab;
             pointer-event(ev) => {
@@ -6649,16 +6690,16 @@ export component RemoteSharePill inherits Window {
                 }
             }
 
-            // Botón Cortar integrado dentro de la píldora
+            // Botón Desconectar integrado dentro de la píldora
             VerticalLayout {
                 alignment: center;
                 Rectangle {
-                    width: 88px;
+                    width: 114px;
                     height: 34px;
                     border-radius: 17px;
                     background: pill-stop-t.pressed ? #B91C1C : pill-stop-t.has-hover ? #DC2626 : #EF4444;
                     accessible-role: button;
-                    accessible-label: "Cortar compartición de pantalla";
+                    accessible-label: "Desconectar compartición de pantalla";
                     animate background { duration: Theme.dur-fast; easing: ease-out; }
 
                     HorizontalLayout {
@@ -6676,7 +6717,7 @@ export component RemoteSharePill inherits Window {
                             }
                         }
                         Text {
-                            text: "Cortar";
+                            text: "Desconectar";
                             color: #FFFFFF;
                             font-size: 12px;
                             font-weight: 700;
