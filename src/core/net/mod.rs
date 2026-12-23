@@ -416,8 +416,8 @@ impl P2pHandle {
     pub fn try_send_command(
         &self,
         cmd: NetCommand,
-    ) -> std::result::Result<(), mpsc::error::TrySendError<NetCommand>> {
-        self.cmd_tx.try_send(cmd)
+    ) -> std::result::Result<(), Box<mpsc::error::TrySendError<NetCommand>>> {
+        self.cmd_tx.try_send(cmd).map_err(Box::new)
     }
 
     pub fn remote_in_flight(&self) -> usize {
