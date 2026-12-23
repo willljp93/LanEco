@@ -843,12 +843,7 @@ fn compute_profile(inputs: ProfileInputs) -> NegotiatedCodec {
             if encode_hw { 60 } else { 30 },
             if both_hw { 8_000 } else { 1_800 },
         ),
-        RemoteQuality::Medium => (
-            1280,
-            720,
-            30,
-            if both_hw { 3_500 } else { 1_800 },
-        ),
+        RemoteQuality::Medium => (1280, 720, 30, if both_hw { 3_500 } else { 1_800 }),
         RemoteQuality::Low => (854, 480, 15, 1_000),
     };
 

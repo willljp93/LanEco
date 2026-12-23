@@ -11087,7 +11087,12 @@ fn run() -> Result<()> {
                                     ThemeMode::Light => false,
                                     ThemeMode::System => is_windows_dark_mode(),
                                 };
-                                (c.remote.pill_x, c.remote.pill_y, c.remote.pill_minimized, dark)
+                                (
+                                    c.remote.pill_x,
+                                    c.remote.pill_y,
+                                    c.remote.pill_minimized,
+                                    dark,
+                                )
                             })
                             .unwrap_or((None, None, false, is_windows_dark_mode()));
                         let pill_pos = pill_x.zip(pill_y);
@@ -11682,16 +11687,13 @@ fn run() -> Result<()> {
                                 rs.last_enc_hw = enc_hw;
                                 rs.last_dec_hw = dec_hw;
                                 rs.last_diag_error.clear();
-                                let (stored, replaced) = rs.decoded_slot.push_with_status(
-                                    header.seq,
-                                    (rgba, w, h, header.seq, raw_fb),
-                                );
+                                let (stored, replaced) = rs
+                                    .decoded_slot
+                                    .push_with_status(header.seq, (rgba, w, h, header.seq, raw_fb));
                                 if !stored {
-                                    rs.drops.out_of_order =
-                                        rs.drops.out_of_order.saturating_add(1);
+                                    rs.drops.out_of_order = rs.drops.out_of_order.saturating_add(1);
                                 } else if replaced {
-                                    rs.drops.ui_coalesced =
-                                        rs.drops.ui_coalesced.saturating_add(1);
+                                    rs.drops.ui_coalesced = rs.drops.ui_coalesced.saturating_add(1);
                                 }
                                 let now_fb = Instant::now();
                                 let due = rs

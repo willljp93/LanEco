@@ -169,22 +169,22 @@ fn bgra_to_nv12_into(bgra: &[u8], width: u32, height: u32, out: &mut Vec<u8>) {
             let g11 = bgra[p11 + 1] as i32;
             let r11 = bgra[p11 + 2] as i32;
 
-            y_plane[y0_row + col] = (((66 * r00 + 129 * g00 + 25 * b00 + 128) >> 8) + 16)
-                .clamp(0, 255) as u8;
-            y_plane[y0_row + col + 1] = (((66 * r01 + 129 * g01 + 25 * b01 + 128) >> 8) + 16)
-                .clamp(0, 255) as u8;
-            y_plane[y1_row + col] = (((66 * r10 + 129 * g10 + 25 * b10 + 128) >> 8) + 16)
-                .clamp(0, 255) as u8;
-            y_plane[y1_row + col + 1] = (((66 * r11 + 129 * g11 + 25 * b11 + 128) >> 8) + 16)
-                .clamp(0, 255) as u8;
+            y_plane[y0_row + col] =
+                (((66 * r00 + 129 * g00 + 25 * b00 + 128) >> 8) + 16).clamp(0, 255) as u8;
+            y_plane[y0_row + col + 1] =
+                (((66 * r01 + 129 * g01 + 25 * b01 + 128) >> 8) + 16).clamp(0, 255) as u8;
+            y_plane[y1_row + col] =
+                (((66 * r10 + 129 * g10 + 25 * b10 + 128) >> 8) + 16).clamp(0, 255) as u8;
+            y_plane[y1_row + col + 1] =
+                (((66 * r11 + 129 * g11 + 25 * b11 + 128) >> 8) + 16).clamp(0, 255) as u8;
 
             let b = (b00 + b01 + b10 + b11) >> 2;
             let g = (g00 + g01 + g10 + g11) >> 2;
             let r = (r00 + r01 + r10 + r11) >> 2;
-            uv_plane[uv_row + col] = (((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128)
-                .clamp(0, 255) as u8;
-            uv_plane[uv_row + col + 1] = (((112 * r - 94 * g - 18 * b + 128) >> 8) + 128)
-                .clamp(0, 255) as u8;
+            uv_plane[uv_row + col] =
+                (((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128).clamp(0, 255) as u8;
+            uv_plane[uv_row + col + 1] =
+                (((112 * r - 94 * g - 18 * b + 128) >> 8) + 128).clamp(0, 255) as u8;
         }
     }
 }

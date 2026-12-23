@@ -2612,9 +2612,9 @@ mod win32_impl {
     // ---- Píldora flotante nativa layered (UpdateLayeredWindow + SDF antialias) ----
     mod layered_pill {
         use super::super::{
-            LayeredPillEvent, PILL_EXP_CORE_H, PILL_EXP_CORE_W, PILL_MINI_CORE_H,
-            PILL_MINI_CORE_W, PILL_SHADOW_PAD, layered_pill_collapse_rect,
-            layered_pill_stop_rect, render_layered_pill_canvas,
+            LayeredPillEvent, PILL_EXP_CORE_H, PILL_EXP_CORE_W, PILL_MINI_CORE_H, PILL_MINI_CORE_W,
+            PILL_SHADOW_PAD, layered_pill_collapse_rect, layered_pill_stop_rect,
+            render_layered_pill_canvas,
         };
         use crate::core::config::MonitorRect;
         use std::ffi::c_void;
@@ -2827,10 +2827,7 @@ mod win32_impl {
         ) -> (i32, i32) {
             let max_x = (work.right - core_w - 8).max(work.left + 8);
             let max_y = (work.bottom - core_h - 8).max(work.top + 8);
-            (
-                x.clamp(work.left + 8, max_x),
-                y.clamp(work.top + 8, max_y),
-            )
+            (x.clamp(work.left + 8, max_x), y.clamp(work.top + 8, max_y))
         }
 
         fn core_size(minimized: bool) -> (i32, i32) {
@@ -2863,9 +2860,8 @@ mod win32_impl {
                 bmi_colors: [0],
             };
             let mut bits: *mut c_void = std::ptr::null_mut();
-            let hbmp = unsafe {
-                CreateDIBSection(mem_dc, &bmi, 0, &mut bits, std::ptr::null_mut(), 0)
-            };
+            let hbmp =
+                unsafe { CreateDIBSection(mem_dc, &bmi, 0, &mut bits, std::ptr::null_mut(), 0) };
             if hbmp.is_null() || bits.is_null() {
                 if !hbmp.is_null() {
                     unsafe {
@@ -2885,13 +2881,7 @@ mod win32_impl {
             color: (u8, u8, u8),
         }
 
-        fn blend_text_mask(
-            dst: &mut [u32],
-            cw: i32,
-            ch: i32,
-            text: &str,
-            style: TextDraw,
-        ) {
+        fn blend_text_mask(dst: &mut [u32], cw: i32, ch: i32, text: &str, style: TextDraw) {
             if text.is_empty() {
                 return;
             }
@@ -3017,7 +3007,11 @@ mod win32_impl {
                     format!("Compartiendo · {nick}")
                 };
                 let fg = if dark { (244, 244, 245) } else { (24, 24, 27) };
-                let muted = if dark { (161, 161, 170) } else { (100, 116, 139) };
+                let muted = if dark {
+                    (161, 161, 170)
+                } else {
+                    (100, 116, 139)
+                };
                 let pad = PILL_SHADOW_PAD;
                 blend_text_mask(
                     &mut pixels,
@@ -3087,15 +3081,7 @@ mod win32_impl {
                             alpha_format: 1,
                         };
                         let _ = UpdateLayeredWindow(
-                            hwnd.0,
-                            screen_dc,
-                            &pt_dst,
-                            &sz,
-                            mem_dc,
-                            &pt_src,
-                            0,
-                            &blend,
-                            ULW_ALPHA,
+                            hwnd.0, screen_dc, &pt_dst, &sz, mem_dc, &pt_src, 0, &blend, ULW_ALPHA,
                         );
                         SelectObject(mem_dc, old);
                         DeleteObject(hbmp);
