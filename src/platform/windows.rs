@@ -2559,20 +2559,21 @@ mod win32_impl {
 }
 
 pub use win32_impl::{
-    LiveMicCapture, apply_window_geometry_by_title, attach_or_alloc_console, cancel_voice_recording,
-    dpapi_protect, dpapi_unprotect, enable_drag_drop_by_title, enumerate_monitor_work_areas,
-    flash_taskbar_by_title, focus_window_by_title, get_cursor_screen_pos,
-    get_raw_window_rect_by_title, get_window_placement_by_title, idle_seconds,
-    is_firewall_rule_present, is_fullscreen_app_active, is_on_battery_saver, is_ptt_hotkey_pressed,
-    is_windows_24h_time, is_windows_dark_mode, is_windows_high_contrast, is_windows_reduced_motion,
-    is_windows_remote_session, is_windows_transparency_enabled, local_hour_24,
-    local_utc_offset_secs, open_external_url, open_local_file, open_native_emoji_picker,
-    position_and_round_pill_window, register_windows_toast_identity, request_firewall_rule_uac,
-    restrict_profile_dir_acl, reveal_in_explorer, set_explorer_context_menu,
-    set_remote_stop_hotkey_active, set_window_appearance_by_title, set_window_icon_by_title,
-    set_windows_startup, shake_window_by_title, show_fatal_error_dialog, show_toast_notification,
-    start_system_event_listener, start_voice_recording, stop_and_save_voice_recording,
-    system_ram_mb, try_acquire_profile_mutex, windows_accent_color_rgb,
+    LiveMicCapture, apply_window_geometry_by_title, attach_or_alloc_console,
+    cancel_voice_recording, dpapi_protect, dpapi_unprotect, enable_drag_drop_by_title,
+    enumerate_monitor_work_areas, flash_taskbar_by_title, focus_window_by_title,
+    get_cursor_screen_pos, get_raw_window_rect_by_title, get_window_placement_by_title,
+    idle_seconds, is_firewall_rule_present, is_fullscreen_app_active, is_on_battery_saver,
+    is_ptt_hotkey_pressed, is_windows_24h_time, is_windows_dark_mode, is_windows_high_contrast,
+    is_windows_reduced_motion, is_windows_remote_session, is_windows_transparency_enabled,
+    local_hour_24, local_utc_offset_secs, open_external_url, open_local_file,
+    open_native_emoji_picker, position_and_round_pill_window, register_windows_toast_identity,
+    request_firewall_rule_uac, restrict_profile_dir_acl, reveal_in_explorer,
+    set_explorer_context_menu, set_remote_stop_hotkey_active, set_window_appearance_by_title,
+    set_window_icon_by_title, set_windows_startup, shake_window_by_title, show_fatal_error_dialog,
+    show_toast_notification, start_system_event_listener, start_voice_recording,
+    stop_and_save_voice_recording, system_ram_mb, try_acquire_profile_mutex,
+    windows_accent_color_rgb,
 };
 
 #[cfg(test)]
