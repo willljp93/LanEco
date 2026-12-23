@@ -194,7 +194,7 @@ pub fn sw_fallback_limits(src_w: u32, src_h: u32) -> (u32, u32, u32, u32) {
     let scale = (1280.0 / (nw as f32)).min(720.0 / (nh as f32)).min(1.0);
     let out_w = (((nw as f32) * scale).round() as u32 & !1).max(320);
     let out_h = (((nh as f32) * scale).round() as u32 & !1).max(240);
-    (out_w, out_h, 30, 2_200)
+    (out_w, out_h, 30, 1_800)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -298,6 +298,156 @@ pub fn format_remote_stats(
         "{} (codif. {enc} / decod. {dec}) · {res} · {real_fps} fps · desc.: {dropped}",
         codec.label()
     )
+}
+
+/// Desglose de frames descartados por motivo en la ruta de vídeo remoto.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RemoteDropStats {
+    pub net: u64,
+    pub queue: u64,
+    pub wait_kf: u64,
+    pub ui_coalesced: u64,
+    pub out_of_order: u64,
+    pub encoder_busy: u64,
+}
+
+impl RemoteDropStats {
+    pub fn total(&self) -> u64 {
+        self.net
+            .saturating_add(self.queue)
+            .saturating_add(self.wait_kf)
+            .saturating_add(self.ui_coalesced)
+            .saturating_add(self.out_of_order)
+            .saturating_add(self.encoder_busy)
+    }
+
+    pub fn breakdown_label(&self) -> String {
+        format!(
+            "cola:{} ui:{} red:{} kf:{} orden:{}",
+            self.queue, self.ui_coalesced, self.net, self.wait_kf, self.out_of_order
+        )
+    }
+}
+
+/// Etiqueta de estadísticas del visor con FPS reales, RX/DEC y desglose de descartes.
+pub struct RemoteStatsDetailInput<'a> {
+    pub codec: VideoCodec,
+    pub enc_hw: bool,
+    pub dec_hw: bool,
+    pub res_label: &'a str,
+    pub real_fps: u32,
+    pub rx_frames: u64,
+    pub decoded_frames: u64,
+    pub drops: RemoteDropStats,
+}
+
+pub fn format_remote_stats_detailed(input: RemoteStatsDetailInput<'_>) -> String {
+    let enc = if input.enc_hw { "HW" } else { "SW" };
+    let dec = if input.dec_hw { "HW" } else { "SW" };
+    let res = if input.res_label.is_empty() {
+        "—"
+    } else {
+        input.res_label
+    };
+    let total = input.drops.total();
+    format!(
+        "{} ({enc}/{dec}) · {res} · {} fps · RX {}/DEC {} · desc.: {total} ({})",
+        input.codec.label(),
+        input.real_fps,
+        input.rx_frames,
+        input.decoded_frames,
+        input.drops.breakdown_label()
+    )
+}
+
+/// Controlador adaptativo en lazo cerrado: prioriza fluidez y baja latencia en SW.
+#[derive(Debug, Clone)]
+pub struct AdaptiveVideoController {
+    level: u8,
+    last_adjust: Instant,
+    good_streak: u8,
+}
+
+impl Default for AdaptiveVideoController {
+    fn default() -> Self {
+        Self::new(Instant::now())
+    }
+}
+
+impl AdaptiveVideoController {
+    pub fn new(now: Instant) -> Self {
+        Self {
+            level: 0,
+            last_adjust: now,
+            good_streak: 0,
+        }
+    }
+
+    pub fn level(&self) -> u8 {
+        self.level
+    }
+
+    /// Ajusta el escalón de degradación (0 = óptimo, 3 = mínima carga) según feedback real.
+    pub fn apply_feedback(
+        &mut self,
+        is_hw_pair: bool,
+        decode_ms_avg: u32,
+        queue_len: u32,
+        rtt_ms: u32,
+        now: Instant,
+    ) {
+        if now.duration_since(self.last_adjust) < Duration::from_millis(800) {
+            return;
+        }
+        let congested = queue_len >= 3
+            || rtt_ms >= 90
+            || (!is_hw_pair && decode_ms_avg >= 28)
+            || (is_hw_pair && decode_ms_avg >= 22);
+        let healthy = queue_len <= 1 && rtt_ms <= 35 && decode_ms_avg <= 12;
+
+        if congested {
+            self.good_streak = 0;
+            if self.level < 3 {
+                self.level += 1;
+                self.last_adjust = now;
+            }
+        } else if healthy {
+            self.good_streak = self.good_streak.saturating_add(1);
+            if self.good_streak >= 3 && self.level > 0 {
+                self.level -= 1;
+                self.good_streak = 0;
+                self.last_adjust = now;
+            }
+        } else {
+            self.good_streak = 0;
+        }
+    }
+
+    /// Aplica el escalón actual a `(w, h, fps, kbps)` priorizando fluidez sobre resolución en SW.
+    pub fn scale_limits(
+        &self,
+        base_w: u32,
+        base_h: u32,
+        base_fps: u32,
+        base_kbps: u32,
+        is_hw_pair: bool,
+    ) -> (u32, u32, u32, u32) {
+        let (res_mul, fps_cap, br_mul) = match (self.level, is_hw_pair) {
+            (0, true) => (1.00f32, base_fps.clamp(15, 60), 1.00f32),
+            (1, true) => (0.85, base_fps.min(60), 0.72),
+            (2, true) => (0.72, base_fps.min(45), 0.50),
+            (_, true) => (0.60, base_fps.min(30), 0.35),
+            (0, false) => (1.00, base_fps.min(30), 1.00),
+            (1, false) => (0.75, base_fps.min(30), 0.70),
+            (2, false) => (0.62, base_fps.min(24), 0.50),
+            (_, false) => (0.50, base_fps.min(18), 0.38),
+        };
+        let out_w = (((base_w as f32) * res_mul).round() as u32 & !1).max(480);
+        let out_h = (((base_h as f32) * res_mul).round() as u32 & !1).max(270);
+        let out_fps = fps_cap.clamp(10, 60);
+        let out_kbps = ((base_kbps as f32) * br_mul).round().max(450.0) as u32;
+        (out_w, out_h, out_fps, out_kbps)
+    }
 }
 
 /// Etapa activa de la cadena de respaldo del codificador sin cortar la sesión.
@@ -546,6 +696,15 @@ pub enum RemoteControlPayload {
         session_id: u64,
         reason: String,
     },
+    /// Telemetría periódica del visor para adaptar bitrate, resolución y FPS sin saturar el enlace.
+    Feedback {
+        session_id: u64,
+        decoded_fps: u32,
+        decode_ms_avg: u32,
+        queue_len: u32,
+        dropped_total: u64,
+        rtt_ms: u32,
+    },
 }
 
 /// Cabecera compacta de un frame remoto enviado por stream unidireccional QUIC.
@@ -676,16 +835,21 @@ fn compute_profile(inputs: ProfileInputs) -> NegotiatedCodec {
             if both_hw { 1920 } else { 1280 },
             if both_hw { 1080 } else { 720 },
             if encode_hw { 60 } else { 30 },
-            if both_hw { 10_000 } else { 3_500 },
+            if both_hw { 10_000 } else { 2_200 },
         ),
         RemoteQuality::Auto => (
-            1920,
-            1080,
+            if both_hw { 1920 } else { 1280 },
+            if both_hw { 1080 } else { 720 },
             if encode_hw { 60 } else { 30 },
-            if both_hw { 7_000 } else { 2_500 },
+            if both_hw { 8_000 } else { 1_800 },
         ),
-        RemoteQuality::Medium => (1280, 720, 30, 3_500),
-        RemoteQuality::Low => (854, 480, 15, 1_500),
+        RemoteQuality::Medium => (
+            1280,
+            720,
+            30,
+            if both_hw { 3_500 } else { 1_800 },
+        ),
+        RemoteQuality::Low => (854, 480, 15, 1_000),
     };
 
     let max_w = s.max_width.min(v.max_width).max(320);
@@ -1286,14 +1450,22 @@ pub struct StaleFrameSlot<T> {
 
 impl<T> StaleFrameSlot<T> {
     pub fn push(&mut self, seq: u32, frame: T) {
+        let _ = self.push_with_status(seq, frame);
+    }
+
+    /// Inserta `frame` y devuelve `(descartado_por_orden, reemplazo_frame_pendiente)`.
+    pub fn push_with_status(&mut self, seq: u32, frame: T) -> (bool, bool) {
         if let Some((prev_seq, _)) = &self.latest {
             if seq < *prev_seq {
                 self.dropped_count = self.dropped_count.saturating_add(1);
-                return;
+                return (true, false);
             }
             self.dropped_count = self.dropped_count.saturating_add(1);
+            self.latest = Some((seq, frame));
+            return (false, true);
         }
         self.latest = Some((seq, frame));
+        (false, false)
     }
 
     pub fn take(&mut self) -> Option<(u32, T)> {
@@ -1735,5 +1907,41 @@ mod tests {
         let (sw_1366_w, sw_1366_h, _, _) = sw_fallback_limits(1366, 768);
         assert!(sw_1366_w <= 1280 && sw_1366_h <= 720);
         assert_eq!((sw_1366_w % 2, sw_1366_h % 2), (0, 0));
+    }
+
+    #[test]
+    fn drop_stats_and_adaptive_controller_prioritize_smoothness() {
+        let drops = RemoteDropStats {
+            net: 1,
+            queue: 2,
+            wait_kf: 3,
+            ui_coalesced: 4,
+            out_of_order: 5,
+            encoder_busy: 6,
+        };
+        assert_eq!(drops.total(), 21);
+        let detail = format_remote_stats_detailed(RemoteStatsDetailInput {
+            codec: VideoCodec::Hevc,
+            enc_hw: true,
+            dec_hw: true,
+            res_label: "1920x1080",
+            real_fps: 58,
+            rx_frames: 60,
+            decoded_frames: 58,
+            drops,
+        });
+        assert!(detail.contains("HEVC (HW/HW)"));
+        assert!(detail.contains("58 fps"));
+        assert!(detail.contains("RX 60/DEC 58"));
+        assert!(detail.contains("cola:2 ui:4 red:1 kf:3 orden:5"));
+
+        let t0 = Instant::now();
+        let mut ctrl = AdaptiveVideoController::new(t0);
+        ctrl.apply_feedback(false, 35, 3, 25, t0 + Duration::from_secs(1));
+        assert_eq!(ctrl.level(), 1);
+        let (w, h, fps, kbps) = ctrl.scale_limits(1280, 720, 30, 1_800, false);
+        assert!(w < 1280 && h < 720);
+        assert_eq!(fps, 30);
+        assert!(kbps < 1_800);
     }
 }

@@ -133,6 +133,7 @@ fn fit_dimensions(src_w: u32, src_h: u32, max_w: u32, max_h: u32) -> (u32, u32) 
 }
 
 /// Convierte un búfer BGRA (`[B, G, R, A]`) de dimensiones pares a planar NV12 reutilizando `out`.
+/// Procesa bloques 2×2 en una sola pasada para maximizar localidad de caché L1/L2.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn bgra_to_nv12_into(bgra: &[u8], width: u32, height: u32, out: &mut Vec<u8>) {
     let w = (width & !1) as usize;
@@ -141,45 +142,49 @@ fn bgra_to_nv12_into(bgra: &[u8], width: u32, height: u32, out: &mut Vec<u8>) {
     let uv_len = w * (h / 2);
     out.resize(y_len + uv_len, 0);
     let stride = (width as usize) * 4;
-
-    for row in 0..h {
-        let src_row = row * stride;
-        let dst_row = row * w;
-        for col in 0..w {
-            let px = src_row + col * 4;
-            let b = bgra[px] as i32;
-            let g = bgra[px + 1] as i32;
-            let r = bgra[px + 2] as i32;
-            let y = ((66 * r + 129 * g + 25 * b + 128) >> 8) + 16;
-            out[dst_row + col] = y.clamp(0, 255) as u8;
-        }
-    }
+    let (y_plane, uv_plane) = out.split_at_mut(y_len);
 
     for row in (0..h).step_by(2) {
         let r0 = row * stride;
         let r1 = (row + 1) * stride;
-        let uv_row = y_len + (row / 2) * w;
+        let y0_row = row * w;
+        let y1_row = (row + 1) * w;
+        let uv_row = (row / 2) * w;
         for col in (0..w).step_by(2) {
             let p00 = r0 + col * 4;
             let p01 = p00 + 4;
             let p10 = r1 + col * 4;
             let p11 = p10 + 4;
-            let b =
-                (bgra[p00] as i32 + bgra[p01] as i32 + bgra[p10] as i32 + bgra[p11] as i32) >> 2;
-            let g = (bgra[p00 + 1] as i32
-                + bgra[p01 + 1] as i32
-                + bgra[p10 + 1] as i32
-                + bgra[p11 + 1] as i32)
-                >> 2;
-            let r = (bgra[p00 + 2] as i32
-                + bgra[p01 + 2] as i32
-                + bgra[p10 + 2] as i32
-                + bgra[p11 + 2] as i32)
-                >> 2;
-            let u = ((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128;
-            let v = ((112 * r - 94 * g - 18 * b + 128) >> 8) + 128;
-            out[uv_row + col] = u.clamp(0, 255) as u8;
-            out[uv_row + col + 1] = v.clamp(0, 255) as u8;
+
+            let b00 = bgra[p00] as i32;
+            let g00 = bgra[p00 + 1] as i32;
+            let r00 = bgra[p00 + 2] as i32;
+            let b01 = bgra[p01] as i32;
+            let g01 = bgra[p01 + 1] as i32;
+            let r01 = bgra[p01 + 2] as i32;
+            let b10 = bgra[p10] as i32;
+            let g10 = bgra[p10 + 1] as i32;
+            let r10 = bgra[p10 + 2] as i32;
+            let b11 = bgra[p11] as i32;
+            let g11 = bgra[p11 + 1] as i32;
+            let r11 = bgra[p11 + 2] as i32;
+
+            y_plane[y0_row + col] = (((66 * r00 + 129 * g00 + 25 * b00 + 128) >> 8) + 16)
+                .clamp(0, 255) as u8;
+            y_plane[y0_row + col + 1] = (((66 * r01 + 129 * g01 + 25 * b01 + 128) >> 8) + 16)
+                .clamp(0, 255) as u8;
+            y_plane[y1_row + col] = (((66 * r10 + 129 * g10 + 25 * b10 + 128) >> 8) + 16)
+                .clamp(0, 255) as u8;
+            y_plane[y1_row + col + 1] = (((66 * r11 + 129 * g11 + 25 * b11 + 128) >> 8) + 16)
+                .clamp(0, 255) as u8;
+
+            let b = (b00 + b01 + b10 + b11) >> 2;
+            let g = (g00 + g01 + g10 + g11) >> 2;
+            let r = (r00 + r01 + r10 + r11) >> 2;
+            uv_plane[uv_row + col] = (((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128)
+                .clamp(0, 255) as u8;
+            uv_plane[uv_row + col + 1] = (((112 * r - 94 * g - 18 * b + 128) >> 8) + 128)
+                .clamp(0, 255) as u8;
         }
     }
 }
@@ -198,24 +203,53 @@ pub fn nv12_to_rgba(nv12: &[u8], stride: usize, width: u32, height: u32) -> Resu
     }
 
     let mut rgba = vec![255u8; w * h * 4];
-    for row in 0..h {
-        let y_row = row * stride;
+    for row in (0..h).step_by(2) {
         let uv_row = uv_base + (row / 2) * stride;
-        let dst_row = row * w * 4;
-        for col in 0..w {
-            let y = nv12[y_row + col] as i32;
-            let uv_idx = uv_row + (col & !1);
+        let has_next_row = row + 1 < h;
+        let y0_row = row * stride;
+        let y1_row = (row + 1) * stride;
+        let d0_row = row * w * 4;
+        let d1_row = (row + 1) * w * 4;
+        for col in (0..w).step_by(2) {
+            let uv_idx = uv_row + col;
             let u = nv12[uv_idx] as i32 - 128;
-            let v = nv12[uv_idx + 1] as i32 - 128;
-            let c = y - 16;
-            let r = (298 * c + 409 * v + 128) >> 8;
-            let g = (298 * c - 100 * u - 208 * v + 128) >> 8;
-            let b = (298 * c + 516 * u + 128) >> 8;
-            let dst = dst_row + col * 4;
-            rgba[dst] = r.clamp(0, 255) as u8;
-            rgba[dst + 1] = g.clamp(0, 255) as u8;
-            rgba[dst + 2] = b.clamp(0, 255) as u8;
-            rgba[dst + 3] = 255;
+            let v = if uv_idx + 1 < nv12.len() {
+                nv12[uv_idx + 1] as i32 - 128
+            } else {
+                0
+            };
+            let rv = 409 * v + 128;
+            let guv = -100 * u - 208 * v + 128;
+            let bu = 516 * u + 128;
+            let has_next_col = col + 1 < w;
+
+            let c00 = 298 * (nv12[y0_row + col] as i32 - 16);
+            let d00 = d0_row + col * 4;
+            rgba[d00] = ((c00 + rv) >> 8).clamp(0, 255) as u8;
+            rgba[d00 + 1] = ((c00 + guv) >> 8).clamp(0, 255) as u8;
+            rgba[d00 + 2] = ((c00 + bu) >> 8).clamp(0, 255) as u8;
+
+            if has_next_col {
+                let c01 = 298 * (nv12[y0_row + col + 1] as i32 - 16);
+                let d01 = d00 + 4;
+                rgba[d01] = ((c01 + rv) >> 8).clamp(0, 255) as u8;
+                rgba[d01 + 1] = ((c01 + guv) >> 8).clamp(0, 255) as u8;
+                rgba[d01 + 2] = ((c01 + bu) >> 8).clamp(0, 255) as u8;
+            }
+            if has_next_row {
+                let c10 = 298 * (nv12[y1_row + col] as i32 - 16);
+                let d10 = d1_row + col * 4;
+                rgba[d10] = ((c10 + rv) >> 8).clamp(0, 255) as u8;
+                rgba[d10 + 1] = ((c10 + guv) >> 8).clamp(0, 255) as u8;
+                rgba[d10 + 2] = ((c10 + bu) >> 8).clamp(0, 255) as u8;
+                if has_next_col {
+                    let c11 = 298 * (nv12[y1_row + col + 1] as i32 - 16);
+                    let d11 = d10 + 4;
+                    rgba[d11] = ((c11 + rv) >> 8).clamp(0, 255) as u8;
+                    rgba[d11 + 1] = ((c11 + guv) >> 8).clamp(0, 255) as u8;
+                    rgba[d11 + 2] = ((c11 + bu) >> 8).clamp(0, 255) as u8;
+                }
+            }
         }
     }
     Ok(rgba)
@@ -238,25 +272,51 @@ pub fn i420_to_rgba(i420: &[u8], stride: usize, width: u32, height: u32) -> Resu
     let u_base = y_len;
     let v_base = y_len + plane_uv;
     let mut rgba = vec![255u8; w * h * 4];
-    for row in 0..h {
-        let y_row = row * stride;
-        let u_row = u_base + (row / 2) * uv_stride;
-        let v_row = v_base + (row / 2) * uv_stride;
-        let dst_row = row * w * 4;
-        for col in 0..w {
-            let y = i420[y_row + col] as i32;
+    for row in (0..h).step_by(2) {
+        let uv_r = (row / 2) * uv_stride;
+        let u_row = u_base + uv_r;
+        let v_row = v_base + uv_r;
+        let has_next_row = row + 1 < h;
+        let y0_row = row * stride;
+        let y1_row = (row + 1) * stride;
+        let d0_row = row * w * 4;
+        let d1_row = (row + 1) * w * 4;
+        for col in (0..w).step_by(2) {
             let uv_col = col / 2;
             let u = i420[u_row + uv_col] as i32 - 128;
             let v = i420[v_row + uv_col] as i32 - 128;
-            let c = y - 16;
-            let r = (298 * c + 409 * v + 128) >> 8;
-            let g = (298 * c - 100 * u - 208 * v + 128) >> 8;
-            let b = (298 * c + 516 * u + 128) >> 8;
-            let dst = dst_row + col * 4;
-            rgba[dst] = r.clamp(0, 255) as u8;
-            rgba[dst + 1] = g.clamp(0, 255) as u8;
-            rgba[dst + 2] = b.clamp(0, 255) as u8;
-            rgba[dst + 3] = 255;
+            let rv = 409 * v + 128;
+            let guv = -100 * u - 208 * v + 128;
+            let bu = 516 * u + 128;
+            let has_next_col = col + 1 < w;
+
+            let c00 = 298 * (i420[y0_row + col] as i32 - 16);
+            let d00 = d0_row + col * 4;
+            rgba[d00] = ((c00 + rv) >> 8).clamp(0, 255) as u8;
+            rgba[d00 + 1] = ((c00 + guv) >> 8).clamp(0, 255) as u8;
+            rgba[d00 + 2] = ((c00 + bu) >> 8).clamp(0, 255) as u8;
+
+            if has_next_col {
+                let c01 = 298 * (i420[y0_row + col + 1] as i32 - 16);
+                let d01 = d00 + 4;
+                rgba[d01] = ((c01 + rv) >> 8).clamp(0, 255) as u8;
+                rgba[d01 + 1] = ((c01 + guv) >> 8).clamp(0, 255) as u8;
+                rgba[d01 + 2] = ((c01 + bu) >> 8).clamp(0, 255) as u8;
+            }
+            if has_next_row {
+                let c10 = 298 * (i420[y1_row + col] as i32 - 16);
+                let d10 = d1_row + col * 4;
+                rgba[d10] = ((c10 + rv) >> 8).clamp(0, 255) as u8;
+                rgba[d10 + 1] = ((c10 + guv) >> 8).clamp(0, 255) as u8;
+                rgba[d10 + 2] = ((c10 + bu) >> 8).clamp(0, 255) as u8;
+                if has_next_col {
+                    let c11 = 298 * (i420[y1_row + col + 1] as i32 - 16);
+                    let d11 = d10 + 4;
+                    rgba[d11] = ((c11 + rv) >> 8).clamp(0, 255) as u8;
+                    rgba[d11 + 1] = ((c11 + guv) >> 8).clamp(0, 255) as u8;
+                    rgba[d11 + 2] = ((c11 + bu) >> 8).clamp(0, 255) as u8;
+                }
+            }
         }
     }
     Ok(rgba)
@@ -278,16 +338,49 @@ fn bgra_crop_scale_into(
     let ch = ch.min(src_h.saturating_sub(cy)).max(1);
     let dw = dst_w as usize;
     let dh = dst_h as usize;
-    out_bgra.resize(dw * dh * 4, 0);
+    let dst_row_bytes = dw * 4;
+    out_bgra.resize(dst_row_bytes * dh, 0);
 
+    // Ruta rápida 1:1 sin escalado: copia por fila con detección muestreada de pantalla negra.
+    if cw == dst_w && ch == dst_h {
+        let mut non_zero = false;
+        let x_off = (cx as usize) * 4;
+        let cy_u = cy as usize;
+        for dy in 0..dh {
+            let src_start = (cy_u + dy) * src_pitch + x_off;
+            let src_end = src_start + dst_row_bytes;
+            let dst_start = dy * dst_row_bytes;
+            if src_end <= src.len() {
+                out_bgra[dst_start..dst_start + dst_row_bytes]
+                    .copy_from_slice(&src[src_start..src_end]);
+                if !non_zero {
+                    let row = &out_bgra[dst_start..dst_start + dst_row_bytes];
+                    let step = (dw / 16).max(1) * 4;
+                    let mut i = 0usize;
+                    while i + 2 < row.len() {
+                        if row[i] != 0 || row[i + 1] != 0 || row[i + 2] != 0 {
+                            non_zero = true;
+                            break;
+                        }
+                        i += step;
+                    }
+                }
+            }
+        }
+        return !non_zero;
+    }
+
+    // Ruta escalada: precomputar índices X para evitar divisiones por píxel.
+    let x_map: Vec<usize> = (0..dw)
+        .map(|dx| (cx as usize + (dx * cw as usize) / dw) * 4)
+        .collect();
     let mut non_zero = false;
     for dy in 0..dh {
         let sy = cy as usize + (dy * ch as usize) / dh;
         let src_row = sy * src_pitch;
-        let dst_row = dy * dw * 4;
-        for dx in 0..dw {
-            let sx = cx as usize + (dx * cw as usize) / dw;
-            let sp = src_row + sx * 4;
+        let dst_row = dy * dst_row_bytes;
+        for (dx, &sx_off) in x_map.iter().enumerate() {
+            let sp = src_row + sx_off;
             let dp = dst_row + dx * 4;
             if sp + 3 < src.len() {
                 let b = src[sp];
@@ -297,7 +390,7 @@ fn bgra_crop_scale_into(
                 out_bgra[dp + 1] = g;
                 out_bgra[dp + 2] = r;
                 out_bgra[dp + 3] = 255;
-                if b != 0 || g != 0 || r != 0 {
+                if !non_zero && (b != 0 || g != 0 || r != 0) {
                     non_zero = true;
                 }
             }
@@ -844,7 +937,7 @@ mod impl_os {
             let mut resource = None;
             let res = unsafe {
                 self.duplication
-                    .AcquireNextFrame(16, &mut frame_info, &mut resource)
+                    .AcquireNextFrame(4, &mut frame_info, &mut resource)
             };
             if let Err(err) = res {
                 if err.code() == DXGI_ERROR_WAIT_TIMEOUT {
@@ -946,7 +1039,7 @@ mod impl_os {
             Ok(CaptureStep::Frame {
                 width: dst_w,
                 height: dst_h,
-                bgra: bgra_scratch.clone(),
+                bgra: Vec::new(),
                 all_black,
             })
         }
@@ -1508,7 +1601,7 @@ mod impl_os {
                     let _ = capi.SetValue(&CODECAPI_LOW_LATENCY, &VARIANT::from(true));
                     let _ = capi.SetValue(
                         &CODECAPI_GOP_SIZE,
-                        &VARIANT::from(fps.saturating_mul(2).max(15)),
+                        &VARIANT::from(fps.saturating_mul(5).max(60)),
                     );
                 }
             }
@@ -1575,14 +1668,14 @@ mod impl_os {
                 let mut guard_iters = 0usize;
                 // Usar siempre MF_EVENT_FLAG_NO_WAIT (1) para evitar bloqueo permanente si un
                 // driver HW asíncrono nunca emite METransformNeedInput.
-                while self.async_need_input == 0 && guard_iters < 32 {
+                while self.async_need_input == 0 && guard_iters < 12 {
                     guard_iters += 1;
                     let ev: IMFMediaEvent = match unsafe {
                         event_gen_ref.GetEvent(MEDIA_EVENT_GENERATOR_GET_EVENT_FLAGS(1))
                     } {
                         Ok(ev) => ev,
                         Err(e) if e.code() == MF_E_NO_EVENTS_AVAILABLE => {
-                            if guard_iters <= 8 {
+                            if guard_iters <= 2 {
                                 std::thread::sleep(std::time::Duration::from_millis(1));
                                 continue;
                             }
@@ -1621,13 +1714,13 @@ mod impl_os {
                 self.async_need_input -= 1;
 
                 let mut out_sample: Option<IMFSample> = pending_out;
-                for poll_i in 0..16 {
+                for poll_i in 0..8 {
                     let ev = match unsafe {
                         event_gen_ref.GetEvent(MEDIA_EVENT_GENERATOR_GET_EVENT_FLAGS(1))
                     } {
                         Ok(ev) => ev,
                         Err(e) if e.code() == MF_E_NO_EVENTS_AVAILABLE => {
-                            if out_sample.is_none() && poll_i < 6 {
+                            if out_sample.is_none() && poll_i < 2 {
                                 std::thread::sleep(std::time::Duration::from_millis(1));
                                 continue;
                             }
@@ -1953,10 +2046,10 @@ mod impl_os {
                 // Los MFT asíncronos (HW) emiten METransformNeedInput justo tras
                 // StartOfStream en un hilo interno de MF: esperar brevemente (más en
                 // keyframes) para nunca descartar el IDR.
-                let wait_budget_ms = if is_keyframe { 120u64 } else { 20u64 };
+                let wait_budget_ms = if is_keyframe { 100u64 } else { 8u64 };
                 let wait_start = Instant::now();
                 let mut iters = 0usize;
-                while self.async_need_input == 0 && iters < 160 {
+                while self.async_need_input == 0 && iters < 120 {
                     iters += 1;
                     let ev = match unsafe {
                         event_gen_ref.GetEvent(MEDIA_EVENT_GENERATOR_GET_EVENT_FLAGS(1))
@@ -1996,7 +2089,7 @@ mod impl_os {
                 })?;
                 self.async_need_input -= 1;
 
-                let out_wait_ms = if is_keyframe { 24u64 } else { 4u64 };
+                let out_wait_ms = if is_keyframe { 16u64 } else { 2u64 };
                 let out_start = Instant::now();
                 for _ in 0..48 {
                     let ev = match unsafe {
@@ -2401,30 +2494,25 @@ mod impl_os {
                 }
             };
 
-            let (w, h, bgra, all_black) = match step {
+            let (w, h, all_black) = match step {
                 CaptureStep::Frame {
                     width,
                     height,
                     bgra,
                     all_black,
                 } => {
-                    match &mut self.last_frame {
-                        Some((lw, lh, lbuf, lblack)) if lbuf.capacity() >= bgra.len() => {
-                            *lw = width;
-                            *lh = height;
-                            *lblack = all_black;
-                            lbuf.clear();
-                            lbuf.extend_from_slice(&bgra);
-                        }
-                        slot => {
-                            *slot = Some((width, height, bgra.clone(), all_black));
-                        }
+                    if !bgra.is_empty() {
+                        self.bgra_scratch = bgra;
                     }
-                    (width, height, bgra, all_black)
+                    self.last_frame = Some((width, height, Vec::new(), all_black));
+                    (width, height, all_black)
                 }
                 CaptureStep::Unchanged => {
-                    if force_keyframe && let Some((lw, lh, ref lbgra, lblack)) = self.last_frame {
-                        (lw, lh, lbgra.clone(), lblack)
+                    if force_keyframe
+                        && let Some((lw, lh, _, lblack)) = self.last_frame.as_ref()
+                        && self.bgra_scratch.len() == (*lw as usize) * (*lh as usize) * 4
+                    {
+                        (*lw, *lh, *lblack)
                     } else {
                         return Ok(None);
                     }
@@ -2477,7 +2565,7 @@ mod impl_os {
             if self.stall_tracker.stage() != EncoderStage::RawCompatible
                 && let Some(ref mut enc) = self.encoder
             {
-                match enc.encode(&bgra, pts_100ns, force_keyframe) {
+                match enc.encode(&self.bgra_scratch, pts_100ns, force_keyframe) {
                     Ok(Some((bytes, is_kf))) => {
                         self.stall_tracker.record_emitted();
                         let mut flags = 0u8;
@@ -2542,7 +2630,7 @@ mod impl_os {
             }
 
             // Respaldo extremo: BGRA -> RGBA y RGB565+RLE solo si ningún MFT funciona.
-            let mut rgba = bgra;
+            let mut rgba = self.bgra_scratch.clone();
             for px in rgba.as_chunks_mut::<4>().0 {
                 px.swap(0, 2);
             }

@@ -66,6 +66,226 @@ pub fn build_explorer_send_command(exe_path: &Path, profile: &str, portable: boo
     cmd
 }
 
+/// Eventos emitidos por la píldora flotante nativa layered (Win32).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LayeredPillEvent {
+    StopClicked,
+    Moved { x: i32, y: i32 },
+    ModeChanged { minimized: bool },
+}
+
+pub const PILL_SHADOW_PAD: i32 = 10;
+pub const PILL_MINI_CORE_W: i32 = 42;
+pub const PILL_MINI_CORE_H: i32 = 42;
+pub const PILL_EXP_CORE_W: i32 = 392;
+pub const PILL_EXP_CORE_H: i32 = 44;
+
+/// Dimensiones totales del lienzo (incluyendo margen de sombra suave).
+pub fn layered_pill_canvas_size(minimized: bool) -> (i32, i32) {
+    if minimized {
+        (
+            PILL_MINI_CORE_W + PILL_SHADOW_PAD * 2,
+            PILL_MINI_CORE_H + PILL_SHADOW_PAD * 2,
+        )
+    } else {
+        (
+            PILL_EXP_CORE_W + PILL_SHADOW_PAD * 2,
+            PILL_EXP_CORE_H + PILL_SHADOW_PAD * 2,
+        )
+    }
+}
+
+/// Rectángulo del botón «Desconectar» en coordenadas de lienzo expandido.
+pub fn layered_pill_stop_rect() -> (i32, i32, i32, i32) {
+    let l = PILL_SHADOW_PAD + 256;
+    let t = PILL_SHADOW_PAD + 9;
+    (l, t, l + 96, t + 26)
+}
+
+/// Rectángulo del botón «Contraer» en coordenadas de lienzo expandido.
+pub fn layered_pill_collapse_rect() -> (i32, i32, i32, i32) {
+    let l = PILL_SHADOW_PAD + 358;
+    let t = PILL_SHADOW_PAD + 10;
+    (l, t, l + 24, t + 24)
+}
+
+fn sdf_round_box(px: f32, py: f32, cx: f32, cy: f32, hw: f32, hh: f32, r: f32) -> f32 {
+    let qx = (px - cx).abs() - hw + r;
+    let qy = (py - cy).abs() - hh + r;
+    let ox = qx.max(0.0);
+    let oy = qy.max(0.0);
+    (ox * ox + oy * oy).sqrt() + qx.max(qy).min(0.0) - r
+}
+
+fn sdf_segment(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
+    let vx = bx - ax;
+    let vy = by - ay;
+    let wx = px - ax;
+    let wy = py - ay;
+    let denom = vx * vx + vy * vy;
+    let t = if denom > 1e-6 {
+        ((wx * vx + wy * vy) / denom).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let dx = px - (ax + vx * t);
+    let dy = py - (ay + vy * t);
+    (dx * dx + dy * dy).sqrt()
+}
+
+fn cov_aa(dist: f32) -> f32 {
+    (0.65 - dist).clamp(0.0, 1.0)
+}
+
+#[inline]
+fn blend_premul(dst: &mut u32, sr: u8, sg: u8, sb: u8, sa: f32) {
+    if sa <= 0.001 {
+        return;
+    }
+    let a = sa.clamp(0.0, 1.0);
+    let inv = 1.0 - a;
+    let db = (*dst & 0xFF) as f32;
+    let dg = ((*dst >> 8) & 0xFF) as f32;
+    let dr = ((*dst >> 16) & 0xFF) as f32;
+    let da = ((*dst >> 24) & 0xFF) as f32;
+    let ob = (sb as f32 * a + db * inv).round().clamp(0.0, 255.0) as u32;
+    let og = (sg as f32 * a + dg * inv).round().clamp(0.0, 255.0) as u32;
+    let or = (sr as f32 * a + dr * inv).round().clamp(0.0, 255.0) as u32;
+    let oa = (a * 255.0 + da * inv).round().clamp(0.0, 255.0) as u32;
+    *dst = (oa << 24) | (or << 16) | (og << 8) | ob;
+}
+
+/// Renderiza el fondo, sombra, bordes y glifos de la píldora en BGRA premultiplicado.
+pub fn render_layered_pill_canvas(
+    minimized: bool,
+    dark_mode: bool,
+    hover_stop: bool,
+    hover_collapse: bool,
+    hover_mini: bool,
+) -> (i32, i32, Vec<u32>) {
+    let (cw, ch) = layered_pill_canvas_size(minimized);
+    let mut buf = vec![0u32; (cw * ch) as usize];
+    let pad = PILL_SHADOW_PAD as f32;
+    let (core_w, core_h, radius) = if minimized {
+        (PILL_MINI_CORE_W as f32, PILL_MINI_CORE_H as f32, 21.0)
+    } else {
+        (PILL_EXP_CORE_W as f32, PILL_EXP_CORE_H as f32, 22.0)
+    };
+    let cx = pad + core_w * 0.5;
+    let cy = pad + core_h * 0.5;
+    let hw = core_w * 0.5;
+    let hh = core_h * 0.5;
+
+    let (bg_r, bg_g, bg_b, bg_a) = if dark_mode {
+        (24u8, 24u8, 27u8, 0.94_f32)
+    } else {
+        (255u8, 255u8, 255u8, 0.96_f32)
+    };
+    let (bd_r, bd_g, bd_b, bd_a) = if dark_mode {
+        (255u8, 255u8, 255u8, if hover_mini { 0.34 } else { 0.18 })
+    } else {
+        (15u8, 23u8, 42u8, if hover_mini { 0.24 } else { 0.12 })
+    };
+    let (fg_r, fg_g, fg_b) = if dark_mode {
+        (244u8, 244u8, 245u8)
+    } else {
+        (24u8, 24u8, 27u8)
+    };
+
+    let (sl, st, sr, sb) = layered_pill_stop_rect();
+    let scx = (sl + sr) as f32 * 0.5;
+    let scy = (st + sb) as f32 * 0.5;
+    let shw = (sr - sl) as f32 * 0.5;
+    let shh = (sb - st) as f32 * 0.5;
+
+    let (cl, ct, cr, cb) = layered_pill_collapse_rect();
+    let ccx = (cl + cr) as f32 * 0.5;
+    let ccy = (ct + cb) as f32 * 0.5;
+
+    for y in 0..ch {
+        let py = y as f32 + 0.5;
+        let row = (y * cw) as usize;
+        for x in 0..cw {
+            let px = x as f32 + 0.5;
+            let dst = &mut buf[row + x as usize];
+
+            // Sombra suave desplazada 2px hacia abajo.
+            let ds = sdf_round_box(px, py - 2.0, cx, cy, hw, hh, radius);
+            if ds > -1.0 && ds < 9.0 {
+                let sh_t = (1.0 - (ds + 0.5) / 9.0).clamp(0.0, 1.0);
+                let sh_a = sh_t * sh_t * if dark_mode { 0.42 } else { 0.22 };
+                blend_premul(dst, 0, 0, 0, sh_a);
+            }
+
+            // Superficie principal redondeada con antialias analítico.
+            let d = sdf_round_box(px, py, cx, cy, hw, hh, radius);
+            let fill_c = cov_aa(d);
+            if fill_c > 0.0 {
+                blend_premul(dst, bg_r, bg_g, bg_b, fill_c * bg_a);
+                let border_band = (1.0 - (d + 0.5).abs()).clamp(0.0, 1.0) * fill_c;
+                if border_band > 0.0 {
+                    blend_premul(dst, bd_r, bd_g, bd_b, border_band * bd_a);
+                }
+            }
+
+            if minimized {
+                // Ojo estilizado centrado + punto rojo de privacidad.
+                let ex = px - cx;
+                let ey = py - (cy + 0.5);
+                let eye_top = ((ex / 10.5).powi(2) + ((ey + 4.8) / 7.2).powi(2)).sqrt() - 1.0;
+                let eye_bot = ((ex / 10.5).powi(2) + ((ey - 4.8) / 7.2).powi(2)).sqrt() - 1.0;
+                let eye_edge = eye_top.abs().min(eye_bot.abs()) * 7.8;
+                if ex.abs() <= 10.8 && ey.abs() <= 6.8 {
+                    let stroke = cov_aa(eye_edge - 0.85);
+                    if stroke > 0.0 {
+                        blend_premul(dst, fg_r, fg_g, fg_b, stroke * 0.92);
+                    }
+                }
+                let pupil_d = (ex * ex + ey * ey).sqrt() - 3.0;
+                blend_premul(dst, 239, 68, 68, cov_aa(pupil_d));
+                let dot_dx = px - (cx + 12.0);
+                let dot_dy = py - (cy - 11.5);
+                let ring_d = (dot_dx * dot_dx + dot_dy * dot_dy).sqrt() - 5.2;
+                blend_premul(dst, bg_r, bg_g, bg_b, cov_aa(ring_d));
+                let dot_d = (dot_dx * dot_dx + dot_dy * dot_dy).sqrt() - 3.8;
+                blend_premul(dst, 239, 68, 68, cov_aa(dot_d));
+            } else {
+                // Punto rojo vivo con halo sutil.
+                let dx = px - (pad + 18.0);
+                let dy = py - cy;
+                let halo_d = (dx * dx + dy * dy).sqrt() - 7.5;
+                blend_premul(dst, 239, 68, 68, cov_aa(halo_d) * 0.20);
+                let dot_d = (dx * dx + dy * dy).sqrt() - 4.0;
+                blend_premul(dst, 239, 68, 68, cov_aa(dot_d));
+
+                // Botón rojo «Desconectar».
+                let sd = sdf_round_box(px, py, scx, scy, shw, shh, 13.0);
+                let scov = cov_aa(sd);
+                if scov > 0.0 {
+                    let (rr, rg, rb) = if hover_stop {
+                        (185u8, 28u8, 28u8)
+                    } else {
+                        (220u8, 38u8, 38u8)
+                    };
+                    blend_premul(dst, rr, rg, rb, scov);
+                }
+
+                // Botón circular contraer («—»).
+                let cdx = px - ccx;
+                let cdy = py - ccy;
+                let cd = (cdx * cdx + cdy * cdy).sqrt() - 12.0;
+                if hover_collapse {
+                    let alpha = if dark_mode { 0.16 } else { 0.08 };
+                    blend_premul(dst, fg_r, fg_g, fg_b, cov_aa(cd) * alpha);
+                }
+                let seg = sdf_segment(px, py, ccx - 4.5, ccy, ccx + 4.5, ccy) - 0.9;
+                blend_premul(dst, fg_r, fg_g, fg_b, cov_aa(seg) * 0.85);
+            }
+        }
+    }
+    (cw, ch, buf)
+}
+
 pub fn resolve_profile_paths(force_portable: bool, profile: &str) -> Result<ProfilePaths> {
     let exe_path = env::current_exe().context("No se pudo obtener la ruta del ejecutable")?;
     let exe_dir = exe_path
@@ -2388,6 +2608,915 @@ mod win32_impl {
             .creation_flags(CREATE_NO_WINDOW)
             .output();
     }
+
+    // ---- Píldora flotante nativa layered (UpdateLayeredWindow + SDF antialias) ----
+    mod layered_pill {
+        use super::super::{
+            LayeredPillEvent, PILL_EXP_CORE_H, PILL_EXP_CORE_W, PILL_MINI_CORE_H,
+            PILL_MINI_CORE_W, PILL_SHADOW_PAD, layered_pill_collapse_rect,
+            layered_pill_stop_rect, render_layered_pill_canvas,
+        };
+        use crate::core::config::MonitorRect;
+        use std::ffi::c_void;
+        use std::mem::size_of;
+        use std::sync::{Arc, Mutex, OnceLock};
+        use std::time::{Duration, Instant};
+        use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+        use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DefWindowProcW, DispatchMessageW, GetCursorPos, GetMessageW,
+            GetWindowRect, HWND_TOPMOST, MSG, PostMessageW, RegisterClassExW, SW_HIDE,
+            SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos, ShowWindow,
+            TranslateMessage, WM_APP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_TIMER,
+            WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+        };
+        use windows::core::{HSTRING, PCWSTR, w};
+
+        #[repr(C)]
+        struct BitmapInfoHeader {
+            bi_size: u32,
+            bi_width: i32,
+            bi_height: i32,
+            bi_planes: u16,
+            bi_bit_count: u16,
+            bi_compression: u32,
+            bi_size_image: u32,
+            bi_x_pels_per_meter: i32,
+            bi_y_pels_per_meter: i32,
+            bi_clr_used: u32,
+            bi_clr_important: u32,
+        }
+
+        #[repr(C)]
+        struct BitmapInfo {
+            bmi_header: BitmapInfoHeader,
+            bmi_colors: [u32; 1],
+        }
+
+        #[repr(C)]
+        struct BlendFunction {
+            blend_op: u8,
+            blend_flags: u8,
+            source_constant_alpha: u8,
+            alpha_format: u8,
+        }
+
+        #[repr(C)]
+        struct WinSize {
+            cx: i32,
+            cy: i32,
+        }
+
+        #[link(name = "gdi32")]
+        unsafe extern "system" {
+            fn CreateCompatibleDC(hdc: *mut c_void) -> *mut c_void;
+            fn DeleteDC(hdc: *mut c_void) -> i32;
+            fn SelectObject(hdc: *mut c_void, h: *mut c_void) -> *mut c_void;
+            fn DeleteObject(h: *mut c_void) -> i32;
+            fn CreateDIBSection(
+                hdc: *mut c_void,
+                pbmi: *const BitmapInfo,
+                usage: u32,
+                ppv_bits: *mut *mut c_void,
+                h_section: *mut c_void,
+                offset: u32,
+            ) -> *mut c_void;
+            fn CreateFontW(
+                height: i32,
+                width: i32,
+                escapement: i32,
+                orientation: i32,
+                weight: i32,
+                italic: u32,
+                underline: u32,
+                strike_out: u32,
+                charset: u32,
+                out_precision: u32,
+                clip_precision: u32,
+                quality: u32,
+                pitch_and_family: u32,
+                face_name: *const u16,
+            ) -> *mut c_void;
+            fn SetBkMode(hdc: *mut c_void, mode: i32) -> i32;
+            fn SetTextColor(hdc: *mut c_void, color: u32) -> u32;
+        }
+
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn GetDC(hwnd: *mut c_void) -> *mut c_void;
+            fn ReleaseDC(hwnd: *mut c_void, hdc: *mut c_void) -> i32;
+            fn DrawTextW(
+                hdc: *mut c_void,
+                text: *const u16,
+                cch: i32,
+                rc: *mut RECT,
+                format: u32,
+            ) -> i32;
+            fn UpdateLayeredWindow(
+                hwnd: *mut c_void,
+                hdc_dst: *mut c_void,
+                ppt_dst: *const POINT,
+                psize: *const WinSize,
+                hdc_src: *mut c_void,
+                ppt_src: *const POINT,
+                cr_key: u32,
+                pblend: *const BlendFunction,
+                dw_flags: u32,
+            ) -> i32;
+            fn SetTimer(
+                hwnd: *mut c_void,
+                id_event: usize,
+                elapse_ms: u32,
+                timer_func: *const c_void,
+            ) -> usize;
+            fn KillTimer(hwnd: *mut c_void, id_event: usize) -> i32;
+            fn SetCapture(hwnd: *mut c_void) -> *mut c_void;
+            fn ReleaseCapture() -> i32;
+        }
+
+        const MSG_SHOW: u32 = WM_APP + 101;
+        const MSG_UPDATE: u32 = WM_APP + 102;
+        const MSG_HIDE: u32 = WM_APP + 103;
+        const HOVER_TIMER_ID: usize = 1;
+        const AUTO_COLLAPSE_DELAY: Duration = Duration::from_millis(380);
+        const ULW_ALPHA: u32 = 0x0000_0002;
+        const TRANSPARENT_BK: i32 = 1;
+        const ANTIALIASED_QUALITY: u32 = 4;
+        const DT_LEFT: u32 = 0x0000_0000;
+        const DT_CENTER: u32 = 0x0000_0001;
+        const DT_VCENTER: u32 = 0x0000_0004;
+        const DT_SINGLELINE: u32 = 0x0000_0020;
+        const DT_NOPREFIX: u32 = 0x0000_0800;
+        const DT_END_ELLIPSIS: u32 = 0x0000_8000;
+
+        type EventCb = Arc<dyn Fn(LayeredPillEvent) + Send + Sync>;
+
+        struct PillShared {
+            hwnd_raw: isize,
+            visible: bool,
+            minimized: bool,
+            auto_expanded: bool,
+            leave_since: Option<Instant>,
+            dark_mode: bool,
+            peer_nick: String,
+            duration_text: String,
+            pos: Option<(i32, i32)>,
+            work_areas: Vec<MonitorRect>,
+            hover_stop: bool,
+            hover_collapse: bool,
+            hover_mini: bool,
+            dragging: bool,
+            drag_start_cursor: (i32, i32),
+            drag_start_win: (i32, i32),
+            drag_moved: bool,
+            on_event: Option<EventCb>,
+        }
+
+        impl Default for PillShared {
+            fn default() -> Self {
+                Self {
+                    hwnd_raw: 0,
+                    visible: false,
+                    minimized: false,
+                    auto_expanded: false,
+                    leave_since: None,
+                    dark_mode: true,
+                    peer_nick: String::new(),
+                    duration_text: "00:00".to_string(),
+                    pos: None,
+                    work_areas: Vec::new(),
+                    hover_stop: false,
+                    hover_collapse: false,
+                    hover_mini: false,
+                    dragging: false,
+                    drag_start_cursor: (0, 0),
+                    drag_start_win: (0, 0),
+                    drag_moved: false,
+                    on_event: None,
+                }
+            }
+        }
+
+        static PILL_STATE: OnceLock<Mutex<PillShared>> = OnceLock::new();
+        static PILL_THREAD: OnceLock<std::sync::atomic::AtomicIsize> = OnceLock::new();
+
+        fn state() -> &'static Mutex<PillShared> {
+            PILL_STATE.get_or_init(|| Mutex::new(PillShared::default()))
+        }
+
+        fn work_area_for(areas: &[MonitorRect], x: i32, y: i32) -> MonitorRect {
+            areas
+                .iter()
+                .copied()
+                .find(|m| x >= m.left && x < m.right && y >= m.top && y < m.bottom)
+                .or_else(|| areas.first().copied())
+                .unwrap_or(MonitorRect {
+                    left: 0,
+                    top: 0,
+                    right: 1366,
+                    bottom: 728,
+                })
+        }
+
+        fn clamp_core_pos(
+            x: i32,
+            y: i32,
+            core_w: i32,
+            core_h: i32,
+            work: MonitorRect,
+        ) -> (i32, i32) {
+            let max_x = (work.right - core_w - 8).max(work.left + 8);
+            let max_y = (work.bottom - core_h - 8).max(work.top + 8);
+            (
+                x.clamp(work.left + 8, max_x),
+                y.clamp(work.top + 8, max_y),
+            )
+        }
+
+        fn core_size(minimized: bool) -> (i32, i32) {
+            if minimized {
+                (PILL_MINI_CORE_W, PILL_MINI_CORE_H)
+            } else {
+                (PILL_EXP_CORE_W, PILL_EXP_CORE_H)
+            }
+        }
+
+        fn create_top_down_dib(
+            mem_dc: *mut c_void,
+            w: i32,
+            h: i32,
+        ) -> Option<(*mut c_void, *mut u32)> {
+            let bmi = BitmapInfo {
+                bmi_header: BitmapInfoHeader {
+                    bi_size: size_of::<BitmapInfoHeader>() as u32,
+                    bi_width: w,
+                    bi_height: -h,
+                    bi_planes: 1,
+                    bi_bit_count: 32,
+                    bi_compression: 0,
+                    bi_size_image: 0,
+                    bi_x_pels_per_meter: 0,
+                    bi_y_pels_per_meter: 0,
+                    bi_clr_used: 0,
+                    bi_clr_important: 0,
+                },
+                bmi_colors: [0],
+            };
+            let mut bits: *mut c_void = std::ptr::null_mut();
+            let hbmp = unsafe {
+                CreateDIBSection(mem_dc, &bmi, 0, &mut bits, std::ptr::null_mut(), 0)
+            };
+            if hbmp.is_null() || bits.is_null() {
+                if !hbmp.is_null() {
+                    unsafe {
+                        DeleteObject(hbmp);
+                    }
+                }
+                return None;
+            }
+            Some((hbmp, bits.cast::<u32>()))
+        }
+
+        struct TextDraw {
+            rect: (i32, i32, i32, i32),
+            px_height: i32,
+            weight: i32,
+            format: u32,
+            color: (u8, u8, u8),
+        }
+
+        fn blend_text_mask(
+            dst: &mut [u32],
+            cw: i32,
+            ch: i32,
+            text: &str,
+            style: TextDraw,
+        ) {
+            if text.is_empty() {
+                return;
+            }
+            let wide: Vec<u16> = text.encode_utf16().collect();
+            let face: Vec<u16> = "Segoe UI\0".encode_utf16().collect();
+            unsafe {
+                let screen_dc = GetDC(std::ptr::null_mut());
+                let mem_dc = CreateCompatibleDC(screen_dc);
+                if mem_dc.is_null() {
+                    ReleaseDC(std::ptr::null_mut(), screen_dc);
+                    return;
+                }
+                if let Some((hbmp, bits_ptr)) = create_top_down_dib(mem_dc, cw, ch) {
+                    let len = (cw * ch) as usize;
+                    let mask = std::slice::from_raw_parts_mut(bits_ptr, len);
+                    mask.fill(0);
+                    let old_bmp = SelectObject(mem_dc, hbmp);
+                    let font = CreateFontW(
+                        -style.px_height,
+                        0,
+                        0,
+                        0,
+                        style.weight,
+                        0,
+                        0,
+                        0,
+                        1,
+                        0,
+                        0,
+                        ANTIALIASED_QUALITY,
+                        0,
+                        face.as_ptr(),
+                    );
+                    let old_font = if !font.is_null() {
+                        SelectObject(mem_dc, font)
+                    } else {
+                        std::ptr::null_mut()
+                    };
+                    SetBkMode(mem_dc, TRANSPARENT_BK);
+                    SetTextColor(mem_dc, 0x00FF_FFFF);
+                    let mut rc = RECT {
+                        left: style.rect.0,
+                        top: style.rect.1,
+                        right: style.rect.2,
+                        bottom: style.rect.3,
+                    };
+                    DrawTextW(
+                        mem_dc,
+                        wide.as_ptr(),
+                        wide.len() as i32,
+                        &mut rc,
+                        style.format,
+                    );
+                    let (fr, fg, fb) = style.color;
+                    for i in 0..len {
+                        let px = mask[i];
+                        if px == 0 {
+                            continue;
+                        }
+                        let b = (px & 0xFF) as u8;
+                        let g = ((px >> 8) & 0xFF) as u8;
+                        let r = ((px >> 16) & 0xFF) as u8;
+                        let cov = r.max(g).max(b) as f32 / 255.0;
+                        super::super::blend_premul(&mut dst[i], fr, fg, fb, cov);
+                    }
+                    if !old_font.is_null() {
+                        SelectObject(mem_dc, old_font);
+                    }
+                    if !font.is_null() {
+                        DeleteObject(font);
+                    }
+                    SelectObject(mem_dc, old_bmp);
+                    DeleteObject(hbmp);
+                }
+                DeleteDC(mem_dc);
+                ReleaseDC(std::ptr::null_mut(), screen_dc);
+            }
+        }
+
+        fn paint_pill(hwnd: HWND) {
+            let snap = {
+                let Ok(mut s) = state().lock() else {
+                    return;
+                };
+                let (core_w, core_h) = core_size(s.minimized);
+                let (cx, cy) = match s.pos {
+                    Some((x, y)) => {
+                        let w = work_area_for(&s.work_areas, x, y);
+                        clamp_core_pos(x, y, core_w, core_h, w)
+                    }
+                    None => {
+                        let w = work_area_for(&s.work_areas, 0, 0);
+                        clamp_core_pos(
+                            w.right - core_w - 24,
+                            w.bottom - core_h - 24,
+                            core_w,
+                            core_h,
+                            w,
+                        )
+                    }
+                };
+                s.pos = Some((cx, cy));
+                (
+                    s.minimized,
+                    s.dark_mode,
+                    s.hover_stop,
+                    s.hover_collapse,
+                    s.hover_mini,
+                    s.peer_nick.clone(),
+                    s.duration_text.clone(),
+                    cx,
+                    cy,
+                )
+            };
+            let (minimized, dark, h_stop, h_col, h_mini, nick, dur, core_x, core_y) = snap;
+            let (cw, ch, mut pixels) =
+                render_layered_pill_canvas(minimized, dark, h_stop, h_col, h_mini);
+
+            if !minimized {
+                let label = if nick.is_empty() {
+                    "Compartiendo pantalla".to_string()
+                } else {
+                    format!("Compartiendo · {nick}")
+                };
+                let fg = if dark { (244, 244, 245) } else { (24, 24, 27) };
+                let muted = if dark { (161, 161, 170) } else { (100, 116, 139) };
+                let pad = PILL_SHADOW_PAD;
+                blend_text_mask(
+                    &mut pixels,
+                    cw,
+                    ch,
+                    &label,
+                    TextDraw {
+                        rect: (pad + 32, pad, pad + 206, pad + PILL_EXP_CORE_H),
+                        px_height: 13,
+                        weight: 600,
+                        format: DT_LEFT
+                            | DT_VCENTER
+                            | DT_SINGLELINE
+                            | DT_NOPREFIX
+                            | DT_END_ELLIPSIS,
+                        color: fg,
+                    },
+                );
+                blend_text_mask(
+                    &mut pixels,
+                    cw,
+                    ch,
+                    &dur,
+                    TextDraw {
+                        rect: (pad + 208, pad, pad + 252, pad + PILL_EXP_CORE_H),
+                        px_height: 12,
+                        weight: 500,
+                        format: DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+                        color: muted,
+                    },
+                );
+                let stop_rc = layered_pill_stop_rect();
+                blend_text_mask(
+                    &mut pixels,
+                    cw,
+                    ch,
+                    "Desconectar",
+                    TextDraw {
+                        rect: stop_rc,
+                        px_height: 12,
+                        weight: 600,
+                        format: DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+                        color: (255, 255, 255),
+                    },
+                );
+            }
+
+            unsafe {
+                let screen_dc = GetDC(std::ptr::null_mut());
+                let mem_dc = CreateCompatibleDC(screen_dc);
+                if !mem_dc.is_null() {
+                    if let Some((hbmp, bits_ptr)) = create_top_down_dib(mem_dc, cw, ch) {
+                        let dst_slice =
+                            std::slice::from_raw_parts_mut(bits_ptr, (cw * ch) as usize);
+                        dst_slice.copy_from_slice(&pixels);
+                        let old = SelectObject(mem_dc, hbmp);
+                        let pt_dst = POINT {
+                            x: core_x - PILL_SHADOW_PAD,
+                            y: core_y - PILL_SHADOW_PAD,
+                        };
+                        let pt_src = POINT { x: 0, y: 0 };
+                        let sz = WinSize { cx: cw, cy: ch };
+                        let blend = BlendFunction {
+                            blend_op: 0,
+                            blend_flags: 0,
+                            source_constant_alpha: 255,
+                            alpha_format: 1,
+                        };
+                        let _ = UpdateLayeredWindow(
+                            hwnd.0,
+                            screen_dc,
+                            &pt_dst,
+                            &sz,
+                            mem_dc,
+                            &pt_src,
+                            0,
+                            &blend,
+                            ULW_ALPHA,
+                        );
+                        SelectObject(mem_dc, old);
+                        DeleteObject(hbmp);
+                    }
+                    DeleteDC(mem_dc);
+                }
+                ReleaseDC(std::ptr::null_mut(), screen_dc);
+            }
+        }
+
+        fn hit_rect(px: i32, py: i32, rc: (i32, i32, i32, i32)) -> bool {
+            px >= rc.0 && px < rc.2 && py >= rc.1 && py < rc.3
+        }
+
+        fn cursor_in_canvas(hwnd: HWND) -> Option<(i32, i32)> {
+            let mut pt = POINT::default();
+            let mut wr = RECT::default();
+            unsafe {
+                GetCursorPos(&mut pt).ok()?;
+                GetWindowRect(hwnd, &mut wr).ok()?;
+            }
+            Some((pt.x - wr.left, pt.y - wr.top))
+        }
+
+        fn switch_mode_right_anchored(hwnd: HWND, minimized: bool, auto_exp: bool, emit: bool) {
+            let cb_opt = if let Ok(mut s) = state().lock() {
+                if s.minimized == minimized {
+                    s.auto_expanded = auto_exp;
+                    return;
+                }
+                let (old_w, _) = core_size(s.minimized);
+                let (new_w, new_h) = core_size(minimized);
+                if let Some((ox, oy)) = s.pos {
+                    let right = ox + old_w;
+                    let w = work_area_for(&s.work_areas, right - new_w, oy);
+                    s.pos = Some(clamp_core_pos(right - new_w, oy, new_w, new_h, w));
+                }
+                s.minimized = minimized;
+                s.auto_expanded = auto_exp;
+                s.leave_since = None;
+                s.hover_stop = false;
+                s.hover_collapse = false;
+                s.hover_mini = false;
+                if emit { s.on_event.clone() } else { None }
+            } else {
+                None
+            };
+            paint_pill(hwnd);
+            if let Some(cb) = cb_opt {
+                cb(LayeredPillEvent::ModeChanged { minimized });
+            }
+        }
+
+        unsafe extern "system" fn pill_wndproc(
+            hwnd: HWND,
+            msg: u32,
+            wparam: WPARAM,
+            lparam: LPARAM,
+        ) -> LRESULT {
+            match msg {
+                MSG_SHOW => {
+                    paint_pill(hwnd);
+                    let _ = unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
+                    let _ = unsafe {
+                        SetWindowPos(
+                            hwnd,
+                            Some(HWND_TOPMOST),
+                            0,
+                            0,
+                            0,
+                            0,
+                            SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOMOVE,
+                        )
+                    };
+                    unsafe {
+                        SetTimer(hwnd.0, HOVER_TIMER_ID, 80, std::ptr::null());
+                    }
+                    LRESULT(0)
+                }
+                MSG_UPDATE => {
+                    paint_pill(hwnd);
+                    LRESULT(0)
+                }
+                MSG_HIDE => {
+                    unsafe {
+                        KillTimer(hwnd.0, HOVER_TIMER_ID);
+                    }
+                    let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
+                    LRESULT(0)
+                }
+                WM_TIMER if wparam.0 == HOVER_TIMER_ID => {
+                    let Some((lx, ly)) = cursor_in_canvas(hwnd) else {
+                        return LRESULT(0);
+                    };
+                    let mut repaint = false;
+                    let mut do_expand = false;
+                    let mut do_collapse = false;
+                    if let Ok(mut s) = state().lock() {
+                        if !s.visible || s.dragging {
+                            return LRESULT(0);
+                        }
+                        let (cw, ch) = core_size(s.minimized);
+                        let in_core = lx >= PILL_SHADOW_PAD
+                            && lx < PILL_SHADOW_PAD + cw
+                            && ly >= PILL_SHADOW_PAD
+                            && ly < PILL_SHADOW_PAD + ch;
+                        if s.minimized {
+                            if in_core {
+                                do_expand = true;
+                            } else if s.hover_mini {
+                                s.hover_mini = false;
+                                repaint = true;
+                            }
+                        } else {
+                            let hs = hit_rect(lx, ly, layered_pill_stop_rect());
+                            let hc = hit_rect(lx, ly, layered_pill_collapse_rect());
+                            if hs != s.hover_stop || hc != s.hover_collapse {
+                                s.hover_stop = hs;
+                                s.hover_collapse = hc;
+                                repaint = true;
+                            }
+                            if s.auto_expanded {
+                                if in_core {
+                                    s.leave_since = None;
+                                } else {
+                                    let now = Instant::now();
+                                    let since = *s.leave_since.get_or_insert(now);
+                                    if now.duration_since(since) >= AUTO_COLLAPSE_DELAY {
+                                        do_collapse = true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if do_expand {
+                        switch_mode_right_anchored(hwnd, false, true, false);
+                    } else if do_collapse {
+                        switch_mode_right_anchored(hwnd, true, false, false);
+                    } else if repaint {
+                        paint_pill(hwnd);
+                    }
+                    LRESULT(0)
+                }
+                WM_LBUTTONDOWN => {
+                    let lx = (lparam.0 & 0xFFFF) as i16 as i32;
+                    let ly = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+                    let action = if let Ok(mut s) = state().lock() {
+                        if !s.minimized && hit_rect(lx, ly, layered_pill_stop_rect()) {
+                            (1u8, s.on_event.clone())
+                        } else if !s.minimized && hit_rect(lx, ly, layered_pill_collapse_rect()) {
+                            (2u8, None)
+                        } else {
+                            let mut cur = POINT::default();
+                            let _ = unsafe { GetCursorPos(&mut cur) };
+                            s.dragging = true;
+                            s.drag_moved = false;
+                            s.auto_expanded = false;
+                            s.leave_since = None;
+                            s.drag_start_cursor = (cur.x, cur.y);
+                            s.drag_start_win = s.pos.unwrap_or((cur.x, cur.y));
+                            unsafe {
+                                SetCapture(hwnd.0);
+                            }
+                            (0u8, None)
+                        }
+                    } else {
+                        (0u8, None)
+                    };
+                    match action.0 {
+                        1 => {
+                            if let Some(cb) = action.1 {
+                                cb(LayeredPillEvent::StopClicked);
+                            }
+                        }
+                        2 => switch_mode_right_anchored(hwnd, true, false, true),
+                        _ => {}
+                    }
+                    LRESULT(0)
+                }
+                WM_MOUSEMOVE => {
+                    let move_pos = if let Ok(mut s) = state().lock() {
+                        if !s.dragging {
+                            None
+                        } else {
+                            let mut cur = POINT::default();
+                            if unsafe { GetCursorPos(&mut cur) }.is_err() {
+                                None
+                            } else {
+                                let dx = cur.x - s.drag_start_cursor.0;
+                                let dy = cur.y - s.drag_start_cursor.1;
+                                if dx.abs() > 4 || dy.abs() > 4 {
+                                    s.drag_moved = true;
+                                }
+                                let (cw, ch) = core_size(s.minimized);
+                                let w = work_area_for(&s.work_areas, cur.x, cur.y);
+                                let nx = s.drag_start_win.0 + dx;
+                                let ny = s.drag_start_win.1 + dy;
+                                let clamped = clamp_core_pos(nx, ny, cw, ch, w);
+                                s.pos = Some(clamped);
+                                Some(clamped)
+                            }
+                        }
+                    } else {
+                        None
+                    };
+                    if let Some((cx, cy)) = move_pos {
+                        let _ = unsafe {
+                            SetWindowPos(
+                                hwnd,
+                                Some(HWND_TOPMOST),
+                                cx - PILL_SHADOW_PAD,
+                                cy - PILL_SHADOW_PAD,
+                                0,
+                                0,
+                                SWP_NOACTIVATE | SWP_NOSIZE,
+                            )
+                        };
+                    }
+                    LRESULT(0)
+                }
+                WM_LBUTTONUP => {
+                    let end = if let Ok(mut s) = state().lock() {
+                        if !s.dragging {
+                            None
+                        } else {
+                            s.dragging = false;
+                            unsafe {
+                                ReleaseCapture();
+                            }
+                            Some((s.drag_moved, s.minimized, s.pos, s.on_event.clone()))
+                        }
+                    } else {
+                        None
+                    };
+                    if let Some((moved, minimized, pos, cb_opt)) = end {
+                        if moved {
+                            if let (Some((x, y)), Some(cb)) = (pos, cb_opt) {
+                                cb(LayeredPillEvent::Moved { x, y });
+                            }
+                        } else if minimized {
+                            switch_mode_right_anchored(hwnd, false, false, true);
+                        }
+                    }
+                    LRESULT(0)
+                }
+                _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+            }
+        }
+
+        fn ensure_thread_and_hwnd() -> isize {
+            let slot = PILL_THREAD.get_or_init(|| std::sync::atomic::AtomicIsize::new(0));
+            let cur = slot.load(std::sync::atomic::Ordering::Acquire);
+            if cur != 0 {
+                return cur;
+            }
+            let (tx, rx) = std::sync::mpsc::sync_channel::<isize>(1);
+            let _ = std::thread::Builder::new()
+                .name("laneco-layered-pill".to_string())
+                .spawn(move || unsafe {
+                    let hinst = GetModuleHandleW(None).unwrap_or_default();
+                    let cls = w!("LanEcoLayeredPill");
+                    let wc = WNDCLASSEXW {
+                        cbSize: size_of::<WNDCLASSEXW>() as u32,
+                        lpfnWndProc: Some(pill_wndproc),
+                        hInstance: hinst.into(),
+                        lpszClassName: cls,
+                        ..Default::default()
+                    };
+                    let _ = RegisterClassExW(&wc);
+                    let title = HSTRING::from("LanEco Privacy Pill");
+                    let hwnd_res = CreateWindowExW(
+                        WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                        cls,
+                        PCWSTR(title.as_ptr()),
+                        WS_POPUP,
+                        0,
+                        0,
+                        10,
+                        10,
+                        None,
+                        None,
+                        Some(hinst.into()),
+                        None,
+                    );
+                    let hwnd = match hwnd_res {
+                        Ok(h) if !h.0.is_null() => h,
+                        _ => {
+                            let _ = tx.send(0);
+                            return;
+                        }
+                    };
+                    if let Ok(mut s) = state().lock() {
+                        s.hwnd_raw = hwnd.0 as isize;
+                    }
+                    let _ = tx.send(hwnd.0 as isize);
+                    let mut msg = MSG::default();
+                    while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                        let _ = TranslateMessage(&msg);
+                        DispatchMessageW(&msg);
+                    }
+                });
+            let hwnd_raw = rx.recv_timeout(Duration::from_secs(2)).unwrap_or(0);
+            if hwnd_raw != 0 {
+                slot.store(hwnd_raw, std::sync::atomic::Ordering::Release);
+            }
+            hwnd_raw
+        }
+
+        pub fn show(
+            peer_nick: &str,
+            duration_text: &str,
+            minimized: bool,
+            dark_mode: bool,
+            pos: Option<(i32, i32)>,
+            work_areas: Vec<MonitorRect>,
+            on_event: EventCb,
+        ) -> bool {
+            let hwnd_raw = ensure_thread_and_hwnd();
+            if hwnd_raw == 0 {
+                return false;
+            }
+            if let Ok(mut s) = state().lock() {
+                s.visible = true;
+                s.minimized = minimized;
+                s.auto_expanded = false;
+                s.leave_since = None;
+                s.dark_mode = dark_mode;
+                s.peer_nick = peer_nick.to_string();
+                s.duration_text = duration_text.to_string();
+                s.pos = pos;
+                s.work_areas = work_areas;
+                s.hover_stop = false;
+                s.hover_collapse = false;
+                s.hover_mini = false;
+                s.on_event = Some(on_event);
+            }
+            let _ = unsafe {
+                PostMessageW(
+                    Some(HWND(hwnd_raw as *mut c_void)),
+                    MSG_SHOW,
+                    WPARAM(0),
+                    LPARAM(0),
+                )
+            };
+            true
+        }
+
+        pub fn update(peer_nick: &str, duration_text: &str, dark_mode: bool) {
+            let hwnd_raw = if let Ok(mut s) = state().lock() {
+                if !s.visible {
+                    return;
+                }
+                s.peer_nick = peer_nick.to_string();
+                s.duration_text = duration_text.to_string();
+                s.dark_mode = dark_mode;
+                s.hwnd_raw
+            } else {
+                return;
+            };
+            if hwnd_raw != 0 {
+                let _ = unsafe {
+                    PostMessageW(
+                        Some(HWND(hwnd_raw as *mut c_void)),
+                        MSG_UPDATE,
+                        WPARAM(0),
+                        LPARAM(0),
+                    )
+                };
+            }
+        }
+
+        pub fn hide() {
+            let hwnd_raw = if let Ok(mut s) = state().lock() {
+                s.visible = false;
+                s.dragging = false;
+                s.auto_expanded = false;
+                s.leave_since = None;
+                s.hwnd_raw
+            } else {
+                return;
+            };
+            if hwnd_raw != 0 {
+                let _ = unsafe {
+                    PostMessageW(
+                        Some(HWND(hwnd_raw as *mut c_void)),
+                        MSG_HIDE,
+                        WPARAM(0),
+                        LPARAM(0),
+                    )
+                };
+            }
+        }
+    }
+
+    pub fn show_layered_pill(
+        peer_nick: &str,
+        duration_text: &str,
+        minimized: bool,
+        dark_mode: bool,
+        pos: Option<(i32, i32)>,
+        work_areas: Vec<MonitorRect>,
+        on_event: std::sync::Arc<dyn Fn(super::LayeredPillEvent) + Send + Sync>,
+    ) -> bool {
+        layered_pill::show(
+            peer_nick,
+            duration_text,
+            minimized,
+            dark_mode,
+            pos,
+            work_areas,
+            on_event,
+        )
+    }
+
+    pub fn update_layered_pill(peer_nick: &str, duration_text: &str, dark_mode: bool) {
+        layered_pill::update(peer_nick, duration_text, dark_mode);
+    }
+
+    pub fn hide_layered_pill() {
+        layered_pill::hide();
+    }
 }
 
 #[cfg(not(windows))]
@@ -2556,6 +3685,19 @@ mod win32_impl {
     }
     pub fn restrict_profile_dir_acl(_dir: &std::path::Path) {}
     pub fn set_remote_stop_hotkey_active(_active: bool) {}
+    pub fn show_layered_pill(
+        _peer_nick: &str,
+        _duration_text: &str,
+        _minimized: bool,
+        _dark_mode: bool,
+        _pos: Option<(i32, i32)>,
+        _work_areas: Vec<MonitorRect>,
+        _on_event: std::sync::Arc<dyn Fn(super::LayeredPillEvent) + Send + Sync>,
+    ) -> bool {
+        false
+    }
+    pub fn update_layered_pill(_peer_nick: &str, _duration_text: &str, _dark_mode: bool) {}
+    pub fn hide_layered_pill() {}
 }
 
 pub use win32_impl::{
@@ -2563,17 +3705,17 @@ pub use win32_impl::{
     cancel_voice_recording, dpapi_protect, dpapi_unprotect, enable_drag_drop_by_title,
     enumerate_monitor_work_areas, flash_taskbar_by_title, focus_window_by_title,
     get_cursor_screen_pos, get_raw_window_rect_by_title, get_window_placement_by_title,
-    idle_seconds, is_firewall_rule_present, is_fullscreen_app_active, is_on_battery_saver,
-    is_ptt_hotkey_pressed, is_windows_24h_time, is_windows_dark_mode, is_windows_high_contrast,
-    is_windows_reduced_motion, is_windows_remote_session, is_windows_transparency_enabled,
-    local_hour_24, local_utc_offset_secs, open_external_url, open_local_file,
-    open_native_emoji_picker, position_and_round_pill_window, register_windows_toast_identity,
-    request_firewall_rule_uac, restrict_profile_dir_acl, reveal_in_explorer,
-    set_explorer_context_menu, set_remote_stop_hotkey_active, set_window_appearance_by_title,
-    set_window_icon_by_title, set_windows_startup, shake_window_by_title, show_fatal_error_dialog,
-    show_toast_notification, start_system_event_listener, start_voice_recording,
-    stop_and_save_voice_recording, system_ram_mb, try_acquire_profile_mutex,
-    windows_accent_color_rgb,
+    hide_layered_pill, idle_seconds, is_firewall_rule_present, is_fullscreen_app_active,
+    is_on_battery_saver, is_ptt_hotkey_pressed, is_windows_24h_time, is_windows_dark_mode,
+    is_windows_high_contrast, is_windows_reduced_motion, is_windows_remote_session,
+    is_windows_transparency_enabled, local_hour_24, local_utc_offset_secs, open_external_url,
+    open_local_file, open_native_emoji_picker, position_and_round_pill_window,
+    register_windows_toast_identity, request_firewall_rule_uac, restrict_profile_dir_acl,
+    reveal_in_explorer, set_explorer_context_menu, set_remote_stop_hotkey_active,
+    set_window_appearance_by_title, set_window_icon_by_title, set_windows_startup,
+    shake_window_by_title, show_fatal_error_dialog, show_layered_pill, show_toast_notification,
+    start_system_event_listener, start_voice_recording, stop_and_save_voice_recording,
+    system_ram_mb, try_acquire_profile_mutex, update_layered_pill, windows_accent_color_rgb,
 };
 
 #[cfg(test)]
@@ -2660,5 +3802,24 @@ mod tests {
             cmd_port,
             "\"C:\\Portable\\laneco.exe\" --profile \"default\" --portable --send-files \"%1\""
         );
+    }
+
+    #[test]
+    fn layered_pill_canvas_has_smooth_antialiased_edges() {
+        let (mw, mh, mini) = render_layered_pill_canvas(true, true, false, false, false);
+        assert_eq!((mw, mh), layered_pill_canvas_size(true));
+        let mini_alphas: Vec<u8> = mini.iter().map(|px| (px >> 24) as u8).collect();
+        // Esquinas totalmente transparentes y borde suavizado (no máscara binaria).
+        assert_eq!(mini_alphas[0], 0);
+        assert!(mini_alphas.iter().any(|&a| a > 0 && a < 255));
+        assert!(mini_alphas.iter().any(|&a| a >= 230));
+
+        let (ew, eh, exp) = render_layered_pill_canvas(false, false, true, true, false);
+        assert_eq!((ew, eh), layered_pill_canvas_size(false));
+        let exp_alphas: Vec<u8> = exp.iter().map(|px| (px >> 24) as u8).collect();
+        assert_eq!(exp_alphas[0], 0);
+        assert!(exp_alphas.iter().any(|&a| a > 0 && a < 255));
+        let (sl, st, sr, sb) = layered_pill_stop_rect();
+        assert!(sr > sl && sb > st && sr < ew && sb < eh);
     }
 }

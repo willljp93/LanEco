@@ -620,7 +620,17 @@ export component MainWindow inherits Window {
                 }
                 return EventResult.accept;
             }
+            if (ev.text == Key.Return && root.explorer-send-visible) {
+                if (root.explorer-has-selection) {
+                    root.explorer-confirm-send();
+                }
+                return EventResult.accept;
+            }
             if (ev.text == Key.Escape) {
+                if (root.explorer-send-visible) {
+                    root.explorer-cancel-send();
+                    return EventResult.accept;
+                }
                 if (DropdownState.active-key != "") {
                     DropdownState.close();
                     return EventResult.accept;
@@ -1118,6 +1128,9 @@ export component MainWindow inherits Window {
                 }
                 remote-detach-viewer-clicked => {
                     root.remote-detach-viewer-clicked();
+                }
+                remote-attach-viewer-clicked => {
+                    root.remote-attach-viewer-clicked();
                 }
                 remote-stop-clicked => {
                     root.remote-stop-clicked();
@@ -5503,6 +5516,238 @@ export component MainWindow inherits Window {
         }
     }
 
+    // Selector de contactos para «Enviar con LanEco» desde el Explorador de Windows
+    if root.explorer-send-visible: Rectangle {
+        width: 100%;
+        height: 100%;
+        background: Theme.modal-scrim;
+        TouchArea {}
+        Rectangle {
+            width: Math.min(460px, root.width - 28px);
+            height: Math.min(460px, root.height - 40px);
+            x: (root.width - self.width) / 2;
+            y: (root.height - self.height) / 2;
+            border-radius: Theme.radius-lg;
+            background: Theme.surface-elevated;
+            border-width: 1px;
+            border-color: Theme.border-strong;
+            drop-shadow-color: Theme.glass-shadow;
+            drop-shadow-blur: 24px;
+            drop-shadow-offset-y: 6px;
+            TouchArea {}
+            VerticalLayout {
+                padding: 18px;
+                spacing: 12px;
+                HorizontalLayout {
+                    spacing: 10px;
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 36px;
+                            height: 36px;
+                            border-radius: Theme.radius-md;
+                            background: Theme.accent-ink.transparentize(Theme.is-dark ? 0.78 : 0.86);
+                            FluentIcon {
+                                width: 18px;
+                                height: 18px;
+                                icon-name: "send";
+                                icon-color: Theme.accent-ink;
+                            }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 1;
+                        spacing: 2px;
+                        Text {
+                            text: "Enviar con LanEco";
+                            color: Theme.text-primary;
+                            font-size: 16px;
+                            font-weight: 700;
+                        }
+                        Text {
+                            text: root.explorer-send-summary != ""
+                                ? root.explorer-send-summary
+                                : "Selecciona uno o varios contactos conectados.";
+                            color: Theme.text-secondary;
+                            font-size: Theme.type-caption;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+
+                Rectangle {
+                    vertical-stretch: 1;
+                    min-height: 150px;
+                    border-radius: Theme.radius-md;
+                    background: Theme.bg-surface-alt;
+                    border-width: 1px;
+                    border-color: Theme.border-subtle;
+                    clip: true;
+
+                    if root.explorer-peers.length == 0: VerticalLayout {
+                        alignment: center;
+                        padding: 20px;
+                        spacing: 6px;
+                        Text {
+                            text: "No hay contactos conectados ahora mismo";
+                            color: Theme.text-primary;
+                            font-size: Theme.type-body;
+                            font-weight: 600;
+                            horizontal-alignment: center;
+                        }
+                        Text {
+                            text: "Cuando otro equipo esté en línea en tu red aparecerá aquí.";
+                            color: Theme.text-muted;
+                            font-size: Theme.type-caption;
+                            horizontal-alignment: center;
+                            wrap: word-wrap;
+                        }
+                    }
+
+                    if root.explorer-peers.length > 0: ScrollView {
+                        width: 100%;
+                        height: 100%;
+                        VerticalLayout {
+                            padding: 6px;
+                            spacing: 4px;
+                            for peer in root.explorer-peers: Rectangle {
+                                height: 42px;
+                                border-radius: Theme.radius-sm;
+                                background: peer.selected
+                                    ? Theme.accent-ink.transparentize(Theme.is-dark ? 0.80 : 0.88)
+                                    : exp-peer-ta.has-hover ? Theme.bg-hover : transparent;
+                                border-width: 1px;
+                                border-color: peer.selected
+                                    ? Theme.accent-ink.transparentize(0.45)
+                                    : transparent;
+                                animate background { duration: Theme.dur-fast; easing: ease-out; }
+
+                                HorizontalLayout {
+                                    padding-left: 10px;
+                                    padding-right: 10px;
+                                    spacing: 10px;
+                                    alignment: start;
+                                    VerticalLayout {
+                                        alignment: center;
+                                        Rectangle {
+                                            width: 18px;
+                                            height: 18px;
+                                            border-radius: 4px;
+                                            background: peer.selected
+                                                ? Theme.accent-ink
+                                                : transparent;
+                                            border-width: 1.5px;
+                                            border-color: peer.selected
+                                                ? Theme.accent-ink
+                                                : Theme.border-strong;
+                                            if peer.selected: FluentIcon {
+                                                width: 12px;
+                                                height: 12px;
+                                                icon-name: "check";
+                                                icon-color: #FFFFFF;
+                                            }
+                                        }
+                                    }
+                                    Text {
+                                        text: peer.nickname;
+                                        color: Theme.text-primary;
+                                        font-size: Theme.type-body;
+                                        font-weight: peer.selected ? 600 : 500;
+                                        vertical-alignment: center;
+                                        horizontal-stretch: 1;
+                                        overflow: elide;
+                                    }
+                                }
+                                exp-peer-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.explorer-toggle-peer(peer.peer-id); }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 10px;
+                    Rectangle { horizontal-stretch: 1; }
+                    Rectangle {
+                        height: 36px;
+                        min-width: 104px;
+                        preferred-width: exp-cancel-row.preferred-width + 24px;
+                        border-radius: Theme.radius-md;
+                        background: exp-cancel-ta.pressed ? Theme.surface-pressed :
+                            exp-cancel-ta.has-hover ? Theme.bg-hover : Theme.bg-surface-alt;
+                        border-width: 1px;
+                        border-color: Theme.border-strong;
+                        animate background { duration: Theme.dur-fast; easing: ease-out; }
+                        exp-cancel-row := HorizontalLayout {
+                            padding-left: 12px;
+                            padding-right: 12px;
+                            alignment: center;
+                            Text {
+                                text: "Cancelar";
+                                color: Theme.text-primary;
+                                font-size: 13px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                            }
+                        }
+                        exp-cancel-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.explorer-cancel-send(); }
+                        }
+                    }
+                    Rectangle {
+                        height: 36px;
+                        min-width: 112px;
+                        preferred-width: exp-send-row.preferred-width + 28px;
+                        border-radius: Theme.radius-md;
+                        background: !root.explorer-has-selection ? Theme.bg-surface-alt :
+                            exp-send-ta.pressed ? (Theme.is-dark ? #1D4ED8 : #1E40AF) :
+                            exp-send-ta.has-hover ? (Theme.is-dark ? #3B82F6 : #2563EB) :
+                            Theme.accent-ink;
+                        border-width: root.explorer-has-selection ? 0px : 1px;
+                        border-color: Theme.border-subtle;
+                        opacity: root.explorer-has-selection ? 1.0 : 0.6;
+                        animate background { duration: Theme.dur-fast; easing: ease-out; }
+                        exp-send-row := HorizontalLayout {
+                            padding-left: 14px;
+                            padding-right: 14px;
+                            spacing: 6px;
+                            alignment: center;
+                            VerticalLayout {
+                                alignment: center;
+                                FluentIcon {
+                                    width: 13px;
+                                    height: 13px;
+                                    icon-name: "send";
+                                    icon-color: root.explorer-has-selection
+                                        ? #FFFFFF
+                                        : Theme.text-muted;
+                                }
+                            }
+                            Text {
+                                text: "Enviar";
+                                color: root.explorer-has-selection
+                                    ? #FFFFFF
+                                    : Theme.text-muted;
+                                font-size: 13px;
+                                font-weight: 700;
+                                vertical-alignment: center;
+                            }
+                        }
+                        exp-send-ta := TouchArea {
+                            enabled: root.explorer-has-selection;
+                            mouse-cursor: root.explorer-has-selection ? pointer : default;
+                            clicked => { root.explorer-confirm-send(); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     // Selector de monitor o ventana antes de compartir
     if root.remote-picker-visible: Rectangle {
         width: 100%;
@@ -6381,38 +6626,45 @@ export component RemoteViewerWindow inherits Window {
                         font-size: Theme.type-caption;
                         vertical-alignment: center;
                     }
-                    Rectangle {
-                        height: 30px;
-                        border-radius: Theme.radius-md;
-                        background: Theme.is-dark ? #FFFFFF10 : #0000000A;
-                        border-width: 1px;
-                        border-color: Theme.border-subtle;
-                        HorizontalLayout {
-                            padding: 3px;
-                            spacing: 2px;
-                            ViewerQualityChip {
-                                label: "Automática";
-                                selected: root.quality-index == 0;
-                                clicked => { root.quality-index = 0; root.quality-changed(0); }
-                                hover-changed(s, t, x, y) => { root.update-tip(s, t, x, y - 34px); }
-                            }
-                            ViewerQualityChip {
-                                label: "Bajo";
-                                selected: root.quality-index == 1;
-                                clicked => { root.quality-index = 1; root.quality-changed(1); }
-                                hover-changed(s, t, x, y) => { root.update-tip(s, t, x, y - 34px); }
-                            }
-                            ViewerQualityChip {
-                                label: "Medio";
-                                selected: root.quality-index == 2;
-                                clicked => { root.quality-index = 2; root.quality-changed(2); }
-                                hover-changed(s, t, x, y) => { root.update-tip(s, t, x, y - 34px); }
-                            }
-                            ViewerQualityChip {
-                                label: "Alto";
-                                selected: root.quality-index == 3;
-                                clicked => { root.quality-index = 3; root.quality-changed(3); }
-                                hover-changed(s, t, x, y) => { root.update-tip(s, t, x, y - 34px); }
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            height: 30px;
+                            border-radius: Theme.radius-md;
+                            background: Theme.is-dark ? #FFFFFF10 : #0000000A;
+                            border-width: 1px;
+                            border-color: Theme.border-subtle;
+                            HorizontalLayout {
+                                padding-left: 3px;
+                                padding-right: 3px;
+                                padding-top: 3px;
+                                padding-bottom: 3px;
+                                spacing: 2px;
+                                alignment: center;
+                                ViewerQualityChip {
+                                    label: "Automática";
+                                    selected: root.quality-index == 0;
+                                    clicked => { root.quality-index = 0; root.quality-changed(0); }
+                                    hover-changed(s, t, x, y) => { root.update-tip(s, t, x, y - 34px); }
+                                }
+                                ViewerQualityChip {
+                                    label: "Bajo";
+                                    selected: root.quality-index == 1;
+                                    clicked => { root.quality-index = 1; root.quality-changed(1); }
+                                    hover-changed(s, t, x, y) => { root.update-tip(s, t, x, y - 34px); }
+                                }
+                                ViewerQualityChip {
+                                    label: "Medio";
+                                    selected: root.quality-index == 2;
+                                    clicked => { root.quality-index = 2; root.quality-changed(2); }
+                                    hover-changed(s, t, x, y) => { root.update-tip(s, t, x, y - 34px); }
+                                }
+                                ViewerQualityChip {
+                                    label: "Alto";
+                                    selected: root.quality-index == 3;
+                                    clicked => { root.quality-index = 3; root.quality-changed(3); }
+                                    hover-changed(s, t, x, y) => { root.update-tip(s, t, x, y - 34px); }
+                                }
                             }
                         }
                     }

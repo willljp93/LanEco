@@ -30,12 +30,13 @@ use core::net::{
 };
 use core::protocol::{CAP_REMOTE_DESKTOP, ChatScope, PeerId, PresenceStatus, VoiceSignalKind};
 use core::remote::{
-    AccelPreference, CodecCaps, CodecPreference, FirstFrameWatchdog, NegotiatedCodec,
-    REMOTE_FLAG_KEYFRAME, REMOTE_FLAG_RAW_FALLBACK, REMOTE_FLAG_SW_FALLBACK, RemoteControlPayload,
-    RemoteDiagInput, RemoteFrameHeader, RemoteQuality, RemoteRequestKind, RemoteSessionController,
-    RemoteSessionState, RemoteSourceInfo, RemoteSourceKind, RemoteStopReason, StaleFrameSlot,
-    VideoCodec, WatchdogAction, explain_codec_negotiation, format_duration_mmss,
-    format_remote_diagnostics, format_remote_stats, negotiate_codec,
+    AccelPreference, AdaptiveVideoController, CodecCaps, CodecPreference, FirstFrameWatchdog,
+    NegotiatedCodec, REMOTE_FLAG_KEYFRAME, REMOTE_FLAG_RAW_FALLBACK, REMOTE_FLAG_SW_FALLBACK,
+    RemoteControlPayload, RemoteDiagInput, RemoteDropStats, RemoteFrameHeader, RemoteQuality,
+    RemoteRequestKind, RemoteSessionController, RemoteSessionState, RemoteSourceInfo,
+    RemoteSourceKind, RemoteStatsDetailInput, RemoteStopReason, StaleFrameSlot, VideoCodec,
+    WatchdogAction, explain_codec_negotiation, format_duration_mmss, format_remote_diagnostics,
+    format_remote_stats_detailed, negotiate_codec,
 };
 use core::storage::{
     DELIVERY_ACKED, DELIVERY_QUEUED, DELIVERY_SENT, HistoryStore, PollRecord, ReactionSummary,
@@ -52,21 +53,22 @@ use platform::remote_capture::{
 };
 use platform::tray::{TrayAction, TrayController, TrayPeerEntry};
 use platform::windows::{
-    LiveMicCapture, WinSystemEvent, apply_window_geometry_by_title, attach_or_alloc_console,
-    cancel_voice_recording, copy_text_to_clipboard, enable_drag_drop_by_title,
-    enumerate_monitor_work_areas, flash_taskbar_by_title, focus_window_by_title,
-    get_cursor_screen_pos, get_raw_window_rect_by_title, get_window_placement_by_title,
-    idle_seconds, is_firewall_rule_present, is_fullscreen_app_active, is_on_battery_saver,
-    is_ptt_hotkey_pressed, is_windows_24h_time, is_windows_dark_mode, is_windows_high_contrast,
-    is_windows_reduced_motion, is_windows_remote_session, is_windows_transparency_enabled,
-    local_hour_24, local_utc_offset_secs, open_external_url, open_local_file,
-    open_native_emoji_picker, parse_hotkey_spec, position_and_round_pill_window,
-    read_clipboard_text, register_windows_toast_identity, request_firewall_rule_uac,
-    resolve_profile_paths, reveal_in_explorer, save_clipboard_image_to_temp,
-    set_explorer_context_menu, set_remote_stop_hotkey_active, set_window_appearance_by_title,
-    set_window_icon_by_title, set_windows_startup, shake_window_by_title, show_fatal_error_dialog,
+    LayeredPillEvent, LiveMicCapture, WinSystemEvent, apply_window_geometry_by_title,
+    attach_or_alloc_console, cancel_voice_recording, copy_text_to_clipboard,
+    enable_drag_drop_by_title, enumerate_monitor_work_areas, flash_taskbar_by_title,
+    focus_window_by_title, get_cursor_screen_pos, get_raw_window_rect_by_title,
+    get_window_placement_by_title, hide_layered_pill, idle_seconds, is_firewall_rule_present,
+    is_fullscreen_app_active, is_on_battery_saver, is_ptt_hotkey_pressed, is_windows_24h_time,
+    is_windows_dark_mode, is_windows_high_contrast, is_windows_reduced_motion,
+    is_windows_remote_session, is_windows_transparency_enabled, local_hour_24,
+    local_utc_offset_secs, open_external_url, open_local_file, open_native_emoji_picker,
+    parse_hotkey_spec, position_and_round_pill_window, read_clipboard_text,
+    register_windows_toast_identity, request_firewall_rule_uac, resolve_profile_paths,
+    reveal_in_explorer, save_clipboard_image_to_temp, set_explorer_context_menu,
+    set_remote_stop_hotkey_active, set_window_appearance_by_title, set_window_icon_by_title,
+    set_windows_startup, shake_window_by_title, show_fatal_error_dialog, show_layered_pill,
     show_toast_notification, start_system_event_listener, start_voice_recording,
-    stop_and_save_voice_recording, system_ram_mb, try_acquire_profile_mutex,
+    stop_and_save_voice_recording, system_ram_mb, try_acquire_profile_mutex, update_layered_pill,
     windows_accent_color_rgb,
 };
 use rand::Rng;
@@ -149,6 +151,10 @@ impl RemoteDecodeQueue {
         false
     }
 
+    fn len(&self) -> usize {
+        self.state.lock().map(|g| g.0.len()).unwrap_or(0)
+    }
+
     fn clear(&self) {
         if let Ok(mut guard) = self.state.lock() {
             guard.0.clear();
@@ -186,6 +192,11 @@ struct RemoteShared {
     decoder: Arc<Mutex<Option<RemoteDecoderPipeline>>>,
     decode_queue: Arc<RemoteDecodeQueue>,
     decoded_slot: StaleFrameSlot<(Vec<u8>, u32, u32, u32, bool)>,
+    ui_frame_pending: Arc<AtomicBool>,
+    adaptive: AdaptiveVideoController,
+    drops: RemoteDropStats,
+    decode_ms_ema: f32,
+    last_feedback_sent: Option<Instant>,
     expected_seq: u32,
     rx_frames: u64,
     rx_keyframes: u64,
@@ -226,6 +237,11 @@ impl Default for RemoteShared {
             decoder: Arc::new(Mutex::new(None)),
             decode_queue: Arc::new(RemoteDecodeQueue::new()),
             decoded_slot: StaleFrameSlot::default(),
+            ui_frame_pending: Arc::new(AtomicBool::new(false)),
+            adaptive: AdaptiveVideoController::new(Instant::now()),
+            drops: RemoteDropStats::default(),
+            decode_ms_ema: 0.0,
+            last_feedback_sent: None,
             expected_seq: 0,
             rx_frames: 0,
             rx_keyframes: 0,
@@ -285,6 +301,11 @@ fn clear_remote_ui_and_hide(ui: &MainWindow, remote: &Arc<Mutex<RemoteShared>>) 
             *dec = None;
         }
         rs.decoded_slot = StaleFrameSlot::default();
+        rs.ui_frame_pending.store(false, Ordering::Release);
+        rs.adaptive = AdaptiveVideoController::new(Instant::now());
+        rs.drops = RemoteDropStats::default();
+        rs.decode_ms_ema = 0.0;
+        rs.last_feedback_sent = None;
         rs.expected_seq = 0;
         rs.last_kf_req = None;
         rs.pending_viewer_caps = None;
@@ -326,6 +347,7 @@ fn clear_remote_ui_and_hide(ui: &MainWindow, remote: &Arc<Mutex<RemoteShared>>) 
     if let Some(w) = vw.and_then(|x| x.upgrade()) {
         let _ = w.hide();
     }
+    hide_layered_pill();
     if let Some(p) = pw.and_then(|x| x.upgrade()) {
         let _ = p.hide();
     }
@@ -929,17 +951,32 @@ fn spawn_remote_capture_thread(cfg: RemoteCaptureLaunch) {
                     flush_notices(&mut pipeline, &mut active_negotiated);
                 }
                 let q = RemoteQuality::from_index(quality_atom.load(Ordering::Relaxed) as i32);
-                let (max_w, max_h, fps, kbps) =
+                let (base_w, base_h, base_fps, base_kbps) =
                     q.profile_limits_for_source(&active_negotiated, src_w, src_h);
+                let is_hw_pair = active_negotiated.encode_hw && active_negotiated.decode_hw;
+                let (max_w, max_h, fps, kbps) = if q == RemoteQuality::Auto {
+                    remote_arc
+                        .lock()
+                        .map(|rs| {
+                            rs.adaptive
+                                .scale_limits(base_w, base_h, base_fps, base_kbps, is_hw_pair)
+                        })
+                        .unwrap_or((base_w, base_h, base_fps, base_kbps))
+                } else {
+                    (base_w, base_h, base_fps, base_kbps)
+                };
                 let frame_budget = Duration::from_millis((1000 / fps.clamp(1, 60)) as u64);
                 pipeline.reconfigure_quality(max_w, max_h, fps, kbps);
 
-                let periodic_kf = seq.is_multiple_of(fps.max(10) * 2);
+                let periodic_kf = seq.is_multiple_of(fps.max(10) * 5);
                 let force_kf = force_keyframe.swap(false, Ordering::AcqRel) || periodic_kf;
-                let inflight_limit = if force_kf { 5 } else { 2 };
+                let inflight_limit = if force_kf { 4 } else { 3 };
                 if p2p.remote_in_flight() >= inflight_limit {
-                    std::thread::sleep(Duration::from_millis(4));
+                    std::thread::sleep(Duration::from_millis(2));
                     if p2p.remote_in_flight() >= inflight_limit {
+                        if let Ok(mut rs) = remote_arc.lock() {
+                            rs.drops.net = rs.drops.net.saturating_add(1);
+                        }
                         if force_kf {
                             force_keyframe.store(true, Ordering::Release);
                         }
@@ -10931,6 +10968,7 @@ fn run() -> Result<()> {
             let rem_r = remote_state.clone();
             let p2p_r = p2p_handle.clone();
             let rt_r = rt.handle().clone();
+            let cfg_path_pill = paths.config_path.clone();
             let make_pill = ensure_pill_win.clone();
             main_window.on_remote_confirm_source_clicked(move |src_id| {
                 let Some(ui) = ui_w.upgrade() else {
@@ -11041,21 +11079,78 @@ fn run() -> Result<()> {
                         {
                             tc.set_remote_sharing(Some(pnick.clone()));
                         }
-                        let (pill_x, pill_y, pill_min) = cfg_r
+                        let (pill_x, pill_y, pill_min, pill_dark) = cfg_r
                             .lock()
-                            .map(|c| (c.remote.pill_x, c.remote.pill_y, c.remote.pill_minimized))
-                            .unwrap_or((None, None, false));
-                        let pill = make_pill();
-                        pill.set_peer_nick(pnick.clone().into());
-                        pill.set_duration_text("00:00".into());
-                        pill.set_pill_minimized(pill_min);
-                        let _ = pill.show();
-                        slint::Timer::single_shot(Duration::from_millis(40), move || {
-                            let _ = apply_pill_bounds_at(pill_x, pill_y, pill_min);
-                        });
-                        slint::Timer::single_shot(Duration::from_millis(160), move || {
-                            let _ = apply_pill_bounds_at(pill_x, pill_y, pill_min);
-                        });
+                            .map(|c| {
+                                let dark = match c.appearance.theme {
+                                    ThemeMode::Dark => true,
+                                    ThemeMode::Light => false,
+                                    ThemeMode::System => is_windows_dark_mode(),
+                                };
+                                (c.remote.pill_x, c.remote.pill_y, c.remote.pill_minimized, dark)
+                            })
+                            .unwrap_or((None, None, false, is_windows_dark_mode()));
+                        let pill_pos = pill_x.zip(pill_y);
+                        let ui_lp = ui_w.clone();
+                        let rem_lp = rem_r.clone();
+                        let p2p_lp = p2p_r.clone();
+                        let rt_lp = rt_r.clone();
+                        let cfg_lp = cfg_r.clone();
+                        let path_lp = cfg_path_pill.clone();
+                        let native_ok = show_layered_pill(
+                            &pnick,
+                            "00:00",
+                            pill_min,
+                            pill_dark,
+                            pill_pos,
+                            enumerate_monitor_work_areas(),
+                            Arc::new(move |ev| match ev {
+                                LayeredPillEvent::StopClicked => {
+                                    let u = ui_lp.clone();
+                                    let r = rem_lp.clone();
+                                    let p = p2p_lp.clone();
+                                    let rt_e = rt_lp.clone();
+                                    let _ = slint::invoke_from_event_loop(move || {
+                                        if let Some(ui) = u.upgrade() {
+                                            stop_remote_session_clean(
+                                                &ui,
+                                                &r,
+                                                &p,
+                                                &rt_e,
+                                                RemoteStopReason::UserButton,
+                                                true,
+                                            );
+                                        }
+                                    });
+                                }
+                                LayeredPillEvent::Moved { x, y } => {
+                                    if let Ok(mut c) = cfg_lp.lock() {
+                                        c.remote.pill_x = Some(x);
+                                        c.remote.pill_y = Some(y);
+                                        let _ = c.save(&path_lp);
+                                    }
+                                }
+                                LayeredPillEvent::ModeChanged { minimized } => {
+                                    if let Ok(mut c) = cfg_lp.lock() {
+                                        c.remote.pill_minimized = minimized;
+                                        let _ = c.save(&path_lp);
+                                    }
+                                }
+                            }),
+                        );
+                        if !native_ok {
+                            let pill = make_pill();
+                            pill.set_peer_nick(pnick.clone().into());
+                            pill.set_duration_text("00:00".into());
+                            pill.set_pill_minimized(pill_min);
+                            let _ = pill.show();
+                            slint::Timer::single_shot(Duration::from_millis(40), move || {
+                                let _ = apply_pill_bounds_at(pill_x, pill_y, pill_min);
+                            });
+                            slint::Timer::single_shot(Duration::from_millis(160), move || {
+                                let _ = apply_pill_bounds_at(pill_x, pill_y, pill_min);
+                            });
+                        }
                         let fallback_note = neg.fallback_notice.clone();
                         let hc = p2p_r.clone();
                         let sc = sharer_caps;
@@ -11329,14 +11424,16 @@ fn run() -> Result<()> {
                     };
                     let st = match rs.ctrl.state() {
                         RemoteSessionState::ActiveViewing { .. } => {
-                            let label = format_remote_stats(
-                                rs.last_codec,
-                                rs.last_enc_hw,
-                                rs.last_dec_hw,
-                                &rs.last_res_label,
-                                rs.last_fps,
-                                rs.decoded_slot.dropped_count,
-                            );
+                            let label = format_remote_stats_detailed(RemoteStatsDetailInput {
+                                codec: rs.last_codec,
+                                enc_hw: rs.last_enc_hw,
+                                dec_hw: rs.last_dec_hw,
+                                res_label: &rs.last_res_label,
+                                real_fps: rs.last_fps,
+                                rx_frames: rs.rx_frames,
+                                decoded_frames: rs.decoded_frames,
+                                drops: rs.drops,
+                            });
                             Some((label, rs.viewer_weak.clone()))
                         }
                         _ => None,
@@ -11368,6 +11465,8 @@ fn run() -> Result<()> {
                                 rs.decoded_frames = 0;
                                 rs.decode_none = 0;
                                 rs.decode_errors = 0;
+                                rs.drops = RemoteDropStats::default();
+                                rs.decode_ms_ema = 0.0;
                                 rs.decode_queue.clear();
                                 rs.last_diag_error =
                                     "Sin imagen tras 6 s; renegociando a H.264 SW".to_string();
@@ -11416,6 +11515,13 @@ fn run() -> Result<()> {
                 }
                 if let Some((dur, pw)) = share_info {
                     ui.set_remote_share_duration(dur.clone().into());
+                    let pill_peer = ui.get_remote_share_peer().to_string();
+                    let pill_dark = match ui.get_settings().theme_index {
+                        2 => true,
+                        1 => false,
+                        _ => is_windows_dark_mode(),
+                    };
+                    update_layered_pill(&pill_peer, &dur, pill_dark);
                     if let Some(p) = pw.and_then(|x| x.upgrade()) {
                         p.set_duration_text(dur.into());
                     }
@@ -11526,6 +11632,7 @@ fn run() -> Result<()> {
                     };
                     let outcome = dec_arc.lock().ok().and_then(|mut opt| {
                         opt.as_mut().map(|d| {
+                            let t0 = Instant::now();
                             let res = d.decode(
                                 header.codec,
                                 header.flags,
@@ -11533,12 +11640,13 @@ fn run() -> Result<()> {
                                 header.height as u32,
                                 &payload,
                             );
+                            let dec_ms = t0.elapsed().as_secs_f32() * 1000.0;
                             let hw = d.is_hw();
                             let err_str = d.last_error().to_string();
-                            (res, hw, err_str)
+                            (res, hw, err_str, dec_ms)
                         })
                     });
-                    let Some((res, dec_hw, dec_last_err)) = outcome else {
+                    let Some((res, dec_hw, dec_last_err, dec_ms)) = outcome else {
                         continue;
                     };
                     let mut need_kf = false;
@@ -11546,33 +11654,103 @@ fn run() -> Result<()> {
                         Ok(Some((w, h, rgba))) => {
                             let raw_fb = (header.flags & REMOTE_FLAG_RAW_FALLBACK) != 0;
                             let enc_hw = (header.flags & REMOTE_FLAG_SW_FALLBACK) == 0;
-                            let (was_waiting, rx_f, rx_kf, dec_f, dec_n, dec_e) =
-                                if let Ok(mut rs) = rem_dec.lock() {
-                                    let ww = rs
-                                        .first_frame_watchdog
-                                        .as_ref()
-                                        .is_some_and(|wd| !wd.has_first_frame());
-                                    if let Some(wd) = rs.first_frame_watchdog.as_mut() {
-                                        wd.mark_frame_received();
-                                    }
-                                    rs.decoded_frames = rs.decoded_frames.saturating_add(1);
-                                    rs.last_codec = header.codec;
-                                    rs.last_enc_hw = enc_hw;
-                                    rs.last_dec_hw = dec_hw;
-                                    rs.last_diag_error.clear();
-                                    rs.decoded_slot
-                                        .push(header.seq, (rgba, w, h, header.seq, raw_fb));
-                                    (
-                                        ww,
-                                        rs.rx_frames,
-                                        rs.rx_keyframes,
-                                        rs.decoded_frames,
-                                        rs.decode_none,
-                                        rs.decode_errors,
-                                    )
+                            let (
+                                was_waiting,
+                                rx_f,
+                                rx_kf,
+                                dec_f,
+                                dec_n,
+                                dec_e,
+                                fb_payload,
+                                should_schedule_ui,
+                                pending_flag,
+                            ) = if let Ok(mut rs) = rem_dec.lock() {
+                                let ww = rs
+                                    .first_frame_watchdog
+                                    .as_ref()
+                                    .is_some_and(|wd| !wd.has_first_frame());
+                                if let Some(wd) = rs.first_frame_watchdog.as_mut() {
+                                    wd.mark_frame_received();
+                                }
+                                rs.decoded_frames = rs.decoded_frames.saturating_add(1);
+                                rs.decode_ms_ema = if rs.decode_ms_ema <= 0.01 {
+                                    dec_ms
                                 } else {
-                                    (false, 0, 0, 0, 0, 0)
+                                    rs.decode_ms_ema * 0.8 + dec_ms * 0.2
                                 };
+                                rs.last_codec = header.codec;
+                                rs.last_enc_hw = enc_hw;
+                                rs.last_dec_hw = dec_hw;
+                                rs.last_diag_error.clear();
+                                let (stored, replaced) = rs.decoded_slot.push_with_status(
+                                    header.seq,
+                                    (rgba, w, h, header.seq, raw_fb),
+                                );
+                                if !stored {
+                                    rs.drops.out_of_order =
+                                        rs.drops.out_of_order.saturating_add(1);
+                                } else if replaced {
+                                    rs.drops.ui_coalesced =
+                                        rs.drops.ui_coalesced.saturating_add(1);
+                                }
+                                let now_fb = Instant::now();
+                                let due = rs
+                                    .last_feedback_sent
+                                    .is_none_or(|t| now_fb.duration_since(t).as_millis() >= 500);
+                                let fb = if due {
+                                    rs.last_feedback_sent = Some(now_fb);
+                                    Some((
+                                        from_peer,
+                                        RemoteControlPayload::Feedback {
+                                            session_id: header.session_id,
+                                            decoded_fps: rs.last_fps,
+                                            decode_ms_avg: (rs.decode_ms_ema.max(0.0) * 10.0)
+                                                .round()
+                                                as u32,
+                                            queue_len: u8::try_from(rs.decode_queue.len())
+                                                .unwrap_or(u8::MAX),
+                                            dropped_total: rs.drops.total(),
+                                            rtt_ms: 0,
+                                        },
+                                    ))
+                                } else {
+                                    None
+                                };
+                                let pf = rs.ui_frame_pending.clone();
+                                let sched = stored
+                                    && pf
+                                        .compare_exchange(
+                                            false,
+                                            true,
+                                            Ordering::AcqRel,
+                                            Ordering::Acquire,
+                                        )
+                                        .is_ok();
+                                (
+                                    ww,
+                                    rs.rx_frames,
+                                    rs.rx_keyframes,
+                                    rs.decoded_frames,
+                                    rs.decode_none,
+                                    rs.decode_errors,
+                                    fb,
+                                    sched,
+                                    Some(pf),
+                                )
+                            } else {
+                                (false, 0, 0, 0, 0, 0, None, false, None)
+                            };
+                            if let Some((tp, payload_fb)) = fb_payload {
+                                let hc = p2p_dec.clone();
+                                rt_dec.spawn(async move {
+                                    let _ = hc
+                                        .send_command(NetCommand::SendRemoteControl {
+                                            target_peer: tp,
+                                            payload: payload_fb,
+                                        })
+                                        .await;
+                                });
+                            }
                             if was_waiting {
                                 info!(
                                     session_id = header.session_id,
@@ -11590,51 +11768,60 @@ fn run() -> Result<()> {
                                     "Primera imagen remota recibida y decodificada"
                                 );
                             }
-                            let ui_w = ui_weak_dec.clone();
-                            let r_ui = rem_dec.clone();
-                            let _ = slint::invoke_from_event_loop(move || {
-                                let Some(ui) = ui_w.upgrade() else {
-                                    return;
-                                };
-                                let taken = r_ui
-                                    .lock()
-                                    .ok()
-                                    .and_then(|mut rs| rs.decoded_slot.take().map(|(_, v)| v));
-                                let Some((rgba, w, h, _seq, raw_fb)) = taken else {
-                                    return;
-                                };
-                                let buf =
-                                    SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&rgba, w, h);
-                                let img = Image::from_rgba8(buf);
-                                let (detached, vw) = if let Ok(mut rs) = r_ui.lock() {
-                                    rs.fps_window_frames = rs.fps_window_frames.saturating_add(1);
-                                    let el = rs.fps_window_start.elapsed();
-                                    if el >= Duration::from_secs(1) {
-                                        rs.last_fps = (rs.fps_window_frames as f32
-                                            / el.as_secs_f32())
-                                        .round()
-                                            as u32;
-                                        rs.fps_window_frames = 0;
-                                        rs.fps_window_start = Instant::now();
-                                    }
-                                    rs.last_res_label = format!("{w}x{h}");
-                                    (rs.viewer_detached, rs.viewer_weak.clone())
-                                } else {
-                                    (false, None)
-                                };
-                                ui.set_remote_viewer_image(img.clone());
-                                if raw_fb {
-                                    ui.set_remote_viewer_status(
-                                        "Modo compatible sin códec de vídeo".into(),
+                            if should_schedule_ui && let Some(pending_flag) = pending_flag {
+                                let ui_w = ui_weak_dec.clone();
+                                let r_ui = rem_dec.clone();
+                                let pf_cb = pending_flag.clone();
+                                let res_inv = slint::invoke_from_event_loop(move || {
+                                    pf_cb.store(false, Ordering::Release);
+                                    let Some(ui) = ui_w.upgrade() else {
+                                        return;
+                                    };
+                                    let taken = r_ui
+                                        .lock()
+                                        .ok()
+                                        .and_then(|mut rs| rs.decoded_slot.take().map(|(_, v)| v));
+                                    let Some((rgba, w, h, _seq, raw_fb)) = taken else {
+                                        return;
+                                    };
+                                    let buf = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
+                                        &rgba, w, h,
                                     );
-                                } else {
-                                    ui.set_remote_viewer_status("".into());
+                                    let img = Image::from_rgba8(buf);
+                                    let (detached, vw) = if let Ok(mut rs) = r_ui.lock() {
+                                        rs.fps_window_frames =
+                                            rs.fps_window_frames.saturating_add(1);
+                                        let el = rs.fps_window_start.elapsed();
+                                        if el >= Duration::from_secs(1) {
+                                            rs.last_fps = (rs.fps_window_frames as f32
+                                                / el.as_secs_f32())
+                                            .round()
+                                                as u32;
+                                            rs.fps_window_frames = 0;
+                                            rs.fps_window_start = Instant::now();
+                                        }
+                                        rs.last_res_label = format!("{w}x{h}");
+                                        (rs.viewer_detached, rs.viewer_weak.clone())
+                                    } else {
+                                        (false, None)
+                                    };
+                                    let status = if raw_fb {
+                                        "Modo compatible sin códec de vídeo"
+                                    } else {
+                                        ""
+                                    };
+                                    if detached && let Some(win) = vw.and_then(|x| x.upgrade()) {
+                                        win.set_frame_image(img);
+                                        win.set_status_text(status.into());
+                                    } else {
+                                        ui.set_remote_viewer_image(img);
+                                        ui.set_remote_viewer_status(status.into());
+                                    }
+                                });
+                                if res_inv.is_err() {
+                                    pending_flag.store(false, Ordering::Release);
                                 }
-                                if detached && let Some(win) = vw.and_then(|x| x.upgrade()) {
-                                    win.set_frame_image(img);
-                                    win.set_status_text(ui.get_remote_viewer_status());
-                                }
-                            });
+                            }
                         }
                         Ok(None) => {
                             let (rx_f, rx_kf, dec_f, dec_n) = if let Ok(mut rs) = rem_dec.lock() {
@@ -12418,6 +12605,9 @@ fn run() -> Result<()> {
                         payload,
                     })
                 {
+                    if let Ok(mut rs) = remote_events.lock() {
+                        rs.drops.queue = rs.drops.queue.saturating_add(1);
+                    }
                     need_kf = true;
                 }
                 if need_kf {
@@ -12425,9 +12615,10 @@ fn run() -> Result<()> {
                         .lock()
                         .ok()
                         .map(|mut rs| {
+                            rs.drops.wait_kf = rs.drops.wait_kf.saturating_add(1);
                             let now = Instant::now();
                             let ok = rs.last_kf_req.is_none_or(|t| {
-                                now.duration_since(t) >= Duration::from_millis(500)
+                                now.duration_since(t) >= Duration::from_millis(1000)
                             });
                             if ok {
                                 rs.last_kf_req = Some(now);
@@ -14026,6 +14217,8 @@ fn run() -> Result<()> {
                                                 rs.decoded_frames = 0;
                                                 rs.decode_none = 0;
                                                 rs.decode_errors = 0;
+                                                rs.drops = RemoteDropStats::default();
+                                                rs.decode_ms_ema = 0.0;
                                                 rs.decode_queue.clear();
                                                 if let Ok(mut dec) = rs.decoder.lock() {
                                                     *dec = Some(RemoteDecoderPipeline::new(
@@ -14063,6 +14256,32 @@ fn run() -> Result<()> {
                                 }
                             }
                             RemoteControlPayload::SourceChanged { .. } => {}
+                            RemoteControlPayload::Feedback {
+                                session_id,
+                                decode_ms_avg,
+                                queue_len,
+                                rtt_ms,
+                                ..
+                            } => {
+                                if let Ok(mut rs) = remote_ui.lock()
+                                    && matches!(
+                                        rs.ctrl.state(),
+                                        RemoteSessionState::ActiveSharing {
+                                            session_id: sid,
+                                            ..
+                                        } if *sid == session_id
+                                    )
+                                {
+                                    let is_hw = rs.last_enc_hw && rs.last_dec_hw;
+                                    rs.adaptive.apply_feedback(
+                                        is_hw,
+                                        decode_ms_avg,
+                                        queue_len,
+                                        rtt_ms,
+                                        Instant::now(),
+                                    );
+                                }
+                            }
                         }
                     }
                     NetEvent::RemoteFrameReceived { .. } => {}
@@ -14750,12 +14969,22 @@ mod ui_regression_tests {
         assert!(
             app_slint.contains("Integrar «Enviar con LanEco» en el menú contextual de Windows")
         );
-        assert!(app_slint.contains("explorer-send-visible"));
+        assert!(app_slint.contains("if root.explorer-send-visible: Rectangle"));
+        assert!(app_slint.contains("for peer in root.explorer-peers:"));
+        assert!(app_slint.contains("root.explorer-toggle-peer(peer.peer-id)"));
+        assert!(app_slint.contains("root.explorer-confirm-send()"));
+        assert!(app_slint.contains("root.explorer-cancel-send()"));
+        assert!(app_slint.contains("root.remote-attach-viewer-clicked()"));
+        assert!(!app_slint.contains("text: \"Cortar\""));
+        assert!(!chat_slint.contains("text: \"Cortar\""));
+        assert!(!viewer_src.contains("text: \"Cortar\""));
 
         assert!(chat_slint.contains("ViewerToolButton"));
         assert!(chat_slint.contains("ViewerQualityChip"));
         assert!(chat_slint.contains("Te están viendo"));
         assert!(chat_slint.contains("text: \"Desconectar\""));
+        assert!(chat_slint.contains("text: \"Volver a integrar\""));
+        assert!(chat_slint.contains("root.remote-attach-viewer-clicked()"));
         let rvc_idx = chat_slint
             .find("rv-card-col := VerticalLayout")
             .expect("rv-card-col presente");

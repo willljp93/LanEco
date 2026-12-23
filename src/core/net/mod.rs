@@ -518,6 +518,8 @@ impl DecryptRateLimiter {
     }
 }
 
+type RemoteVideoTx = mpsc::Sender<(RemoteFrameHeader, Vec<u8>)>;
+
 pub(super) struct SharedState {
     identity: NodeIdentity,
     network_cfg: NetworkConfig,
@@ -541,6 +543,7 @@ pub(super) struct SharedState {
     replay_windows: RwLock<HashMap<PeerId, PeerReplayWindow>>,
     discovery_limiter: RwLock<DiscoveryRateLimiter>,
     remote_in_flight: Arc<AtomicUsize>,
+    remote_video_streams: RwLock<HashMap<(PeerId, u64), RemoteVideoTx>>,
     event_tx: mpsc::Sender<NetEvent>,
 }
 
@@ -658,6 +661,7 @@ impl P2pEngine {
             replay_windows: RwLock::new(HashMap::new()),
             discovery_limiter: RwLock::new(DiscoveryRateLimiter::new()),
             remote_in_flight: Arc::new(AtomicUsize::new(0)),
+            remote_video_streams: RwLock::new(HashMap::new()),
             event_tx,
         });
 
@@ -1324,77 +1328,120 @@ impl P2pEngine {
                                     let is_kf = (header.flags
                                         & crate::core::remote::REMOTE_FLAG_KEYFRAME)
                                         != 0;
-                                    let max_in_flight = if is_kf { 6 } else { 4 };
-                                    if state.remote_in_flight.load(Ordering::Relaxed)
-                                        < max_in_flight
-                                    {
-                                        let conn_opt = state
-                                            .peers
-                                            .read()
-                                            .await
-                                            .get(&target_peer)
-                                            .map(|s| s.connection.clone());
-                                        if let Some(conn) = conn_opt {
-                                            let inflight = state.remote_in_flight.clone();
-                                            inflight.fetch_add(1, Ordering::Relaxed);
-                                            tokio::spawn(async move {
-                                                let hdr = header.encode_full();
-                                                let open_res = tokio::time::timeout(
-                                                    Duration::from_millis(400),
-                                                    conn.open_uni(),
-                                                )
-                                                .await;
-                                                match open_res {
-                                                    Ok(Ok(mut send)) => {
-                                                        let write_res = tokio::time::timeout(
-                                                            Duration::from_millis(800),
-                                                            async {
-                                                                send.write_all(&hdr).await?;
-                                                                send.write_all(&payload).await?;
-                                                                send.finish()?;
-                                                                Ok::<(), anyhow::Error>(())
-                                                            },
-                                                        )
-                                                        .await;
-                                                        match write_res {
-                                                            Ok(Ok(())) => {}
-                                                            Ok(Err(e)) => {
-                                                                let _ = send.reset(0u32.into());
-                                                                warn!(
-                                                                    peer = %target_peer.short_hex(),
-                                                                    seq = header.seq,
-                                                                    error = %e,
-                                                                    "Fallo enviando frame QUIC"
-                                                                );
-                                                            }
-                                                            Err(_) => {
-                                                                let _ = send.reset(0u32.into());
-                                                                warn!(
-                                                                    peer = %target_peer.short_hex(),
-                                                                    seq = header.seq,
-                                                                    "Timeout enviando frame QUIC"
-                                                                );
+                                    let key = (target_peer, header.session_id);
+                                    let existing_tx = state
+                                        .remote_video_streams
+                                        .read()
+                                        .await
+                                        .get(&key)
+                                        .cloned();
+                                    let tx_opt = match existing_tx {
+                                        Some(tx) if !tx.is_closed() => Some(tx),
+                                        _ => {
+                                            let conn_opt = state
+                                                .peers
+                                                .read()
+                                                .await
+                                                .get(&target_peer)
+                                                .map(|s| s.connection.clone());
+                                            if let Some(conn) = conn_opt {
+                                                let (tx, mut rx) =
+                                                    mpsc::channel::<(RemoteFrameHeader, Vec<u8>)>(
+                                                        if is_kf { 4 } else { 3 },
+                                                    );
+                                                let tx_reg = tx.clone();
+                                                let st_w = state.clone();
+                                                let inflight = state.remote_in_flight.clone();
+                                                state
+                                                    .remote_video_streams
+                                                    .write()
+                                                    .await
+                                                    .insert(key, tx.clone());
+                                                tokio::spawn(async move {
+                                                    let open_res = tokio::time::timeout(
+                                                        Duration::from_millis(400),
+                                                        conn.open_uni(),
+                                                    )
+                                                    .await;
+                                                    if let Ok(Ok(mut send)) = open_res {
+                                                        loop {
+                                                            let next = tokio::time::timeout(
+                                                                Duration::from_secs(5),
+                                                                rx.recv(),
+                                                            )
+                                                            .await;
+                                                            let Ok(Some((hdr, body))) = next else {
+                                                                let _ = send.finish();
+                                                                break;
+                                                            };
+                                                            let raw_hdr = hdr.encode_full();
+                                                            let wr = tokio::time::timeout(
+                                                                Duration::from_millis(250),
+                                                                async {
+                                                                    send.write_all(&raw_hdr)
+                                                                        .await?;
+                                                                    send.write_all(&body).await?;
+                                                                    Ok::<(), anyhow::Error>(())
+                                                                },
+                                                            )
+                                                            .await;
+                                                            inflight.fetch_sub(
+                                                                1,
+                                                                Ordering::Relaxed,
+                                                            );
+                                                            match wr {
+                                                                Ok(Ok(())) => {}
+                                                                Ok(Err(e)) => {
+                                                                    let _ = send.reset(0u32.into());
+                                                                    warn!(
+                                                                        peer = %target_peer
+                                                                            .short_hex(),
+                                                                        seq = hdr.seq,
+                                                                        error = %e,
+                                                                        "Fallo stream vídeo QUIC"
+                                                                    );
+                                                                    break;
+                                                                }
+                                                                Err(_) => {
+                                                                    let _ = send.reset(0u32.into());
+                                                                    warn!(
+                                                                        peer = %target_peer
+                                                                            .short_hex(),
+                                                                        seq = hdr.seq,
+                                                                        "Timeout stream vídeo QUIC"
+                                                                    );
+                                                                    break;
+                                                                }
                                                             }
                                                         }
-                                                    }
-                                                    Ok(Err(e)) => {
+                                                    } else {
                                                         warn!(
                                                             peer = %target_peer.short_hex(),
-                                                            seq = header.seq,
-                                                            error = %e,
-                                                            "Error abriendo stream QUIC"
+                                                            "No se pudo abrir stream vídeo QUIC"
                                                         );
                                                     }
-                                                    Err(_) => {
-                                                        warn!(
-                                                            peer = %target_peer.short_hex(),
-                                                            seq = header.seq,
-                                                            "Timeout abriendo stream QUIC"
-                                                        );
+                                                    while rx.try_recv().is_ok() {
+                                                        inflight.fetch_sub(1, Ordering::Relaxed);
                                                     }
-                                                }
-                                                inflight.fetch_sub(1, Ordering::Relaxed);
-                                            });
+                                                    let mut map =
+                                                        st_w.remote_video_streams.write().await;
+                                                    if map
+                                                        .get(&key)
+                                                        .is_some_and(|c| c.same_channel(&tx_reg))
+                                                    {
+                                                        map.remove(&key);
+                                                    }
+                                                });
+                                                Some(tx)
+                                            } else {
+                                                None
+                                            }
+                                        }
+                                    };
+                                    if let Some(tx) = tx_opt {
+                                        state.remote_in_flight.fetch_add(1, Ordering::Relaxed);
+                                        if tx.try_send((header, payload)).is_err() {
+                                            state.remote_in_flight.fetch_sub(1, Ordering::Relaxed);
                                         }
                                     }
                                 }
@@ -2033,30 +2080,37 @@ async fn run_peer_session(
                     return;
                 }
                 if prefix == REMOTE_FRAME_MAGIC {
-                    let mut rest = [0u8; REMOTE_FRAME_HEADER_LEN];
-                    if uni_recv.read_exact(&mut rest).await.is_err() {
-                        return;
+                    loop {
+                        let mut rest = [0u8; REMOTE_FRAME_HEADER_LEN];
+                        if uni_recv.read_exact(&mut rest).await.is_err() {
+                            break;
+                        }
+                        let mut full = [0u8; REMOTE_FRAME_HEADER_LEN + 4];
+                        full[0..4].copy_from_slice(&prefix);
+                        full[4..].copy_from_slice(&rest);
+                        let Some(header) = RemoteFrameHeader::decode_full(&full) else {
+                            break;
+                        };
+                        let len = header.payload_len as usize;
+                        if len == 0 || len > MAX_REMOTE_FRAME_BYTES {
+                            break;
+                        }
+                        let mut payload = vec![0u8; len];
+                        if uni_recv.read_exact(&mut payload).await.is_err() {
+                            break;
+                        }
+                        st.emit(NetEvent::RemoteFrameReceived {
+                            from_peer: peer_id,
+                            header,
+                            payload,
+                        })
+                        .await;
+                        if uni_recv.read_exact(&mut prefix).await.is_err()
+                            || prefix != REMOTE_FRAME_MAGIC
+                        {
+                            break;
+                        }
                     }
-                    let mut full = [0u8; REMOTE_FRAME_HEADER_LEN + 4];
-                    full[0..4].copy_from_slice(&prefix);
-                    full[4..].copy_from_slice(&rest);
-                    let Some(header) = RemoteFrameHeader::decode_full(&full) else {
-                        return;
-                    };
-                    let len = header.payload_len as usize;
-                    if len == 0 || len > MAX_REMOTE_FRAME_BYTES {
-                        return;
-                    }
-                    let mut payload = vec![0u8; len];
-                    if uni_recv.read_exact(&mut payload).await.is_err() {
-                        return;
-                    }
-                    st.emit(NetEvent::RemoteFrameReceived {
-                        from_peer: peer_id,
-                        header,
-                        payload,
-                    })
-                    .await;
                 } else if let Err(err) =
                     handle_inbound_file_stream_with_prefix(st, peer_id, uni_recv, prefix).await
                 {
@@ -3272,6 +3326,7 @@ mod tests {
             replay_windows: RwLock::new(HashMap::new()),
             discovery_limiter: RwLock::new(DiscoveryRateLimiter::new()),
             remote_in_flight: Arc::new(AtomicUsize::new(0)),
+            remote_video_streams: RwLock::new(HashMap::new()),
             event_tx,
         });
 

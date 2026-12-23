@@ -127,6 +127,7 @@ export component ChatView inherits Rectangle {
     callback remote-menu-requested();
     callback remote-toggle-stats-clicked();
     callback remote-detach-viewer-clicked();
+    callback remote-attach-viewer-clicked();
     callback remote-stop-clicked();
     callback remote-quality-changed(int);
     callback react-message-clicked(int, string, string);
@@ -1762,6 +1763,80 @@ export component ChatView inherits Rectangle {
                         }
                     }
 
+                    // Aviso compacto cuando el visor remoto está abierto en ventana separada
+                    if root.remote-active && root.remote-is-viewing && root.remote-viewer-detached: VerticalLayout {
+                        padding-left: Theme.space-3;
+                        padding-right: Theme.space-3;
+                        padding-top: Theme.space-2;
+                        padding-bottom: Theme.space-2;
+                        alignment: start;
+
+                        Rectangle {
+                            height: 48px;
+                            border-radius: Theme.radius-md;
+                            background: Theme.surface-elevated;
+                            border-width: 1px;
+                            border-color: Theme.border-subtle;
+                            HorizontalLayout {
+                                padding-left: 14px;
+                                padding-right: 12px;
+                                spacing: 10px;
+                                alignment: space-between;
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    alignment: center;
+                                    VerticalLayout {
+                                        alignment: center;
+                                        FluentIcon {
+                                            width: 15px;
+                                            height: 15px;
+                                            icon-name: "monitor";
+                                            icon-color: Theme.accent-ink;
+                                        }
+                                    }
+                                    Text {
+                                        text: "Visor abierto en ventana separada";
+                                        color: Theme.text-primary;
+                                        font-size: Theme.type-caption;
+                                        font-weight: 600;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    Rectangle {
+                                        height: 30px;
+                                        min-width: 126px;
+                                        preferred-width: rv-reattach-row.preferred-width + 20px;
+                                        border-radius: Theme.radius-sm;
+                                        background: rv-reattach-ta.pressed ? Theme.surface-pressed :
+                                            rv-reattach-ta.has-hover ? Theme.bg-hover : Theme.bg-surface-alt;
+                                        border-width: 1px;
+                                        border-color: Theme.border-strong;
+                                        animate background { duration: Theme.dur-fast; easing: ease-out; }
+                                        rv-reattach-row := HorizontalLayout {
+                                            padding-left: 10px;
+                                            padding-right: 10px;
+                                            spacing: 6px;
+                                            alignment: center;
+                                            Text {
+                                                text: "Volver a integrar";
+                                                color: Theme.text-primary;
+                                                font-size: Theme.type-caption;
+                                                font-weight: 600;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+                                        rv-reattach-ta := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => { root.remote-attach-viewer-clicked(); }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     // Vista previa integrada de asistencia remota dentro del flujo del chat
                     if root.remote-active && root.remote-is-viewing && !root.remote-viewer-detached: VerticalLayout {
                         padding-left: Theme.space-3;
@@ -1949,8 +2024,8 @@ export component ChatView inherits Rectangle {
                                     height: 44px;
                                     background: Theme.surface-low;
                                     HorizontalLayout {
-                                        padding-left: 10px;
-                                        padding-right: 10px;
+                                        padding-left: 12px;
+                                        padding-right: 12px;
                                         spacing: 8px;
                                         alignment: space-between;
 
@@ -2004,38 +2079,45 @@ export component ChatView inherits Rectangle {
                                                 font-size: Theme.type-caption;
                                                 vertical-alignment: center;
                                             }
-                                            Rectangle {
-                                                height: 30px;
-                                                border-radius: Theme.radius-md;
-                                                background: Theme.is-dark ? #FFFFFF10 : #0000000A;
-                                                border-width: 1px;
-                                                border-color: Theme.border-subtle;
-                                                HorizontalLayout {
-                                                    padding: 3px;
-                                                    spacing: 2px;
-                                                    ViewerQualityChip {
-                                                        label: rv-card-col.width >= 470px ? "Automática" : "Auto";
-                                                        selected: root.remote-viewer-quality-index == 0;
-                                                        clicked => { root.remote-viewer-quality-index = 0; root.remote-quality-changed(0); }
-                                                        hover-changed(s, t, x, y) => { root.viewer-hover-tip(s, t, x, y); }
-                                                    }
-                                                    ViewerQualityChip {
-                                                        label: "Bajo";
-                                                        selected: root.remote-viewer-quality-index == 1;
-                                                        clicked => { root.remote-viewer-quality-index = 1; root.remote-quality-changed(1); }
-                                                        hover-changed(s, t, x, y) => { root.viewer-hover-tip(s, t, x, y); }
-                                                    }
-                                                    ViewerQualityChip {
-                                                        label: "Medio";
-                                                        selected: root.remote-viewer-quality-index == 2;
-                                                        clicked => { root.remote-viewer-quality-index = 2; root.remote-quality-changed(2); }
-                                                        hover-changed(s, t, x, y) => { root.viewer-hover-tip(s, t, x, y); }
-                                                    }
-                                                    ViewerQualityChip {
-                                                        label: "Alto";
-                                                        selected: root.remote-viewer-quality-index == 3;
-                                                        clicked => { root.remote-viewer-quality-index = 3; root.remote-quality-changed(3); }
-                                                        hover-changed(s, t, x, y) => { root.viewer-hover-tip(s, t, x, y); }
+                                            VerticalLayout {
+                                                alignment: center;
+                                                Rectangle {
+                                                    height: 30px;
+                                                    border-radius: Theme.radius-md;
+                                                    background: Theme.is-dark ? #FFFFFF10 : #0000000A;
+                                                    border-width: 1px;
+                                                    border-color: Theme.border-subtle;
+                                                    HorizontalLayout {
+                                                        padding-left: 3px;
+                                                        padding-right: 3px;
+                                                        padding-top: 3px;
+                                                        padding-bottom: 3px;
+                                                        spacing: 2px;
+                                                        alignment: center;
+                                                        ViewerQualityChip {
+                                                            label: rv-card-col.width >= 470px ? "Automática" : "Auto";
+                                                            selected: root.remote-viewer-quality-index == 0;
+                                                            clicked => { root.remote-viewer-quality-index = 0; root.remote-quality-changed(0); }
+                                                            hover-changed(s, t, x, y) => { root.viewer-hover-tip(s, t, x, y); }
+                                                        }
+                                                        ViewerQualityChip {
+                                                            label: "Bajo";
+                                                            selected: root.remote-viewer-quality-index == 1;
+                                                            clicked => { root.remote-viewer-quality-index = 1; root.remote-quality-changed(1); }
+                                                            hover-changed(s, t, x, y) => { root.viewer-hover-tip(s, t, x, y); }
+                                                        }
+                                                        ViewerQualityChip {
+                                                            label: "Medio";
+                                                            selected: root.remote-viewer-quality-index == 2;
+                                                            clicked => { root.remote-viewer-quality-index = 2; root.remote-quality-changed(2); }
+                                                            hover-changed(s, t, x, y) => { root.viewer-hover-tip(s, t, x, y); }
+                                                        }
+                                                        ViewerQualityChip {
+                                                            label: "Alto";
+                                                            selected: root.remote-viewer-quality-index == 3;
+                                                            clicked => { root.remote-viewer-quality-index = 3; root.remote-quality-changed(3); }
+                                                            hover-changed(s, t, x, y) => { root.viewer-hover-tip(s, t, x, y); }
+                                                        }
                                                     }
                                                 }
                                             }
