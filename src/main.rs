@@ -11939,9 +11939,9 @@ fn run() -> Result<()> {
                             .ok()
                             .map(|mut rs| {
                                 let now = Instant::now();
-                                let ok = rs.last_kf_req.is_none_or(|t| {
-                                    now.duration_since(t) >= KEYFRAME_REQ_COOLDOWN
-                                });
+                                let ok = rs
+                                    .last_kf_req
+                                    .is_none_or(|t| now.duration_since(t) >= KEYFRAME_REQ_COOLDOWN);
                                 if ok {
                                     rs.last_kf_req = Some(now);
                                 }
@@ -12668,9 +12668,9 @@ fn run() -> Result<()> {
                         .map(|mut rs| {
                             rs.drops.wait_kf = rs.drops.wait_kf.saturating_add(1);
                             let now = Instant::now();
-                            let ok = rs.last_kf_req.is_none_or(|t| {
-                                now.duration_since(t) >= KEYFRAME_REQ_COOLDOWN
-                            });
+                            let ok = rs
+                                .last_kf_req
+                                .is_none_or(|t| now.duration_since(t) >= KEYFRAME_REQ_COOLDOWN);
                             if ok {
                                 rs.last_kf_req = Some(now);
                             }

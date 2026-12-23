@@ -590,10 +590,8 @@ mod impl_os {
                     let _ = out_mt.SetUINT64(&MF_MT_FRAME_SIZE, frame_size);
                     let _ = out_mt.SetUINT64(&MF_MT_FRAME_RATE, frame_rate);
                     let _ = out_mt.SetUINT32(&MF_MT_AVG_BITRATE, 2_000_000);
-                    let _ = out_mt.SetUINT32(
-                        &MF_MT_INTERLACE_MODE,
-                        MFVideoInterlace_Progressive.0 as u32,
-                    );
+                    let _ = out_mt
+                        .SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32);
                     let _ = out_mt.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, (1u64 << 32) | 1u64);
                     out_ok = mft.SetOutputType(out_id, &out_mt, 0).is_ok();
                 }
