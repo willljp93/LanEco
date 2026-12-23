@@ -518,7 +518,116 @@ impl DecryptRateLimiter {
     }
 }
 
-type RemoteVideoTx = mpsc::Sender<(RemoteFrameHeader, Vec<u8>)>;
+struct RemoteVideoSlotState {
+    pending: std::collections::VecDeque<(RemoteFrameHeader, Vec<u8>)>,
+    closed: bool,
+}
+
+#[derive(Clone)]
+struct RemoteVideoSlot {
+    inner: Arc<std::sync::Mutex<RemoteVideoSlotState>>,
+    notify: Arc<tokio::sync::Notify>,
+}
+
+impl RemoteVideoSlot {
+    fn new() -> Self {
+        Self {
+            inner: Arc::new(std::sync::Mutex::new(RemoteVideoSlotState {
+                pending: std::collections::VecDeque::with_capacity(2),
+                closed: false,
+            })),
+            notify: Arc::new(tokio::sync::Notify::new()),
+        }
+    }
+
+    fn is_closed(&self) -> bool {
+        self.inner.lock().map(|g| g.closed).unwrap_or(true)
+    }
+
+    fn same_slot(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.inner, &other.inner)
+    }
+
+    /// Inserta el frame más reciente descartando P-frames viejos sin enviar.
+    /// Devuelve `(enqueued, dropped_count)` para mantener `remote_in_flight` exacto.
+    fn push_latest(
+        &self,
+        header: RemoteFrameHeader,
+        payload: Vec<u8>,
+        is_kf: bool,
+    ) -> (bool, usize) {
+        let mut guard = match self.inner.lock() {
+            Ok(g) => g,
+            Err(_) => return (false, 0),
+        };
+        if guard.closed {
+            return (false, 0);
+        }
+        let mut dropped = 0usize;
+        if is_kf {
+            let before = guard.pending.len();
+            guard
+                .pending
+                .retain(|(h, _)| (h.flags & crate::core::remote::REMOTE_FLAG_KEYFRAME) != 0);
+            dropped = dropped.saturating_add(before.saturating_sub(guard.pending.len()));
+            if guard.pending.len() >= 2 {
+                guard.pending.pop_front();
+                dropped = dropped.saturating_add(1);
+            }
+        } else {
+            // Latest-frame-wins: reemplaza el último P-frame pendiente si aún no salió.
+            if let Some(pos) = guard
+                .pending
+                .iter()
+                .rposition(|(h, _)| (h.flags & crate::core::remote::REMOTE_FLAG_KEYFRAME) == 0)
+            {
+                guard.pending.remove(pos);
+                dropped = dropped.saturating_add(1);
+            }
+            if guard.pending.len() >= 2 {
+                guard.pending.pop_front();
+                dropped = dropped.saturating_add(1);
+            }
+        }
+        guard.pending.push_back((header, payload));
+        drop(guard);
+        self.notify.notify_one();
+        (true, dropped)
+    }
+
+    async fn pop_wait(&self, timeout: Duration) -> Option<(RemoteFrameHeader, Vec<u8>)> {
+        let deadline = tokio::time::Instant::now() + timeout;
+        loop {
+            let notified = self.notify.notified();
+            {
+                let mut guard = self.inner.lock().ok()?;
+                if let Some(item) = guard.pending.pop_front() {
+                    return Some(item);
+                }
+                if guard.closed {
+                    return None;
+                }
+            }
+            if tokio::time::timeout_at(deadline, notified).await.is_err() {
+                return None;
+            }
+        }
+    }
+
+    fn close_and_drain(&self) -> usize {
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.closed = true;
+            let n = guard.pending.len();
+            guard.pending.clear();
+            self.notify.notify_waiters();
+            n
+        } else {
+            0
+        }
+    }
+}
+
+type RemoteVideoTx = RemoteVideoSlot;
 
 pub(super) struct SharedState {
     identity: NodeIdentity,
@@ -1345,18 +1454,16 @@ impl P2pEngine {
                                                 .get(&target_peer)
                                                 .map(|s| s.connection.clone());
                                             if let Some(conn) = conn_opt {
-                                                let (tx, mut rx) =
-                                                    mpsc::channel::<(RemoteFrameHeader, Vec<u8>)>(
-                                                        if is_kf { 4 } else { 3 },
-                                                    );
-                                                let tx_reg = tx.clone();
+                                                let slot = RemoteVideoSlot::new();
+                                                let slot_reg = slot.clone();
+                                                let slot_w = slot.clone();
                                                 let st_w = state.clone();
                                                 let inflight = state.remote_in_flight.clone();
                                                 state
                                                     .remote_video_streams
                                                     .write()
                                                     .await
-                                                    .insert(key, tx.clone());
+                                                    .insert(key, slot.clone());
                                                 tokio::spawn(async move {
                                                     let open_res = tokio::time::timeout(
                                                         Duration::from_millis(400),
@@ -1364,16 +1471,10 @@ impl P2pEngine {
                                                     )
                                                     .await;
                                                     if let Ok(Ok(mut send)) = open_res {
-                                                        loop {
-                                                            let next = tokio::time::timeout(
-                                                                Duration::from_secs(5),
-                                                                rx.recv(),
-                                                            )
-                                                            .await;
-                                                            let Ok(Some((hdr, body))) = next else {
-                                                                let _ = send.finish();
-                                                                break;
-                                                            };
+                                                        while let Some((hdr, body)) = slot_w
+                                                            .pop_wait(Duration::from_secs(5))
+                                                            .await
+                                                        {
                                                             let raw_hdr = hdr.encode_full();
                                                             let wr = tokio::time::timeout(
                                                                 Duration::from_millis(250),
@@ -1414,34 +1515,45 @@ impl P2pEngine {
                                                                 }
                                                             }
                                                         }
+                                                        let _ = send.finish();
                                                     } else {
                                                         warn!(
                                                             peer = %target_peer.short_hex(),
                                                             "No se pudo abrir stream vídeo QUIC"
                                                         );
                                                     }
-                                                    while rx.try_recv().is_ok() {
-                                                        inflight.fetch_sub(1, Ordering::Relaxed);
+                                                    let drained = slot_w.close_and_drain();
+                                                    if drained > 0 {
+                                                        inflight.fetch_sub(
+                                                            drained,
+                                                            Ordering::Relaxed,
+                                                        );
                                                     }
                                                     let mut map =
                                                         st_w.remote_video_streams.write().await;
                                                     if map
                                                         .get(&key)
-                                                        .is_some_and(|c| c.same_channel(&tx_reg))
+                                                        .is_some_and(|c| c.same_slot(&slot_reg))
                                                     {
                                                         map.remove(&key);
                                                     }
                                                 });
-                                                Some(tx)
+                                                Some(slot)
                                             } else {
                                                 None
                                             }
                                         }
                                     };
-                                    if let Some(tx) = tx_opt {
-                                        state.remote_in_flight.fetch_add(1, Ordering::Relaxed);
-                                        if tx.try_send((header, payload)).is_err() {
-                                            state.remote_in_flight.fetch_sub(1, Ordering::Relaxed);
+                                    if let Some(slot) = tx_opt {
+                                        let (enqueued, dropped) =
+                                            slot.push_latest(header, payload, is_kf);
+                                        if enqueued {
+                                            state.remote_in_flight.fetch_add(1, Ordering::Relaxed);
+                                        }
+                                        if dropped > 0 {
+                                            state
+                                                .remote_in_flight
+                                                .fetch_sub(dropped, Ordering::Relaxed);
                                         }
                                     }
                                 }

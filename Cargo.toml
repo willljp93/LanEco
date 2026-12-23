@@ -24,7 +24,7 @@ rustls-pki-types = "1"
 rcgen = "0.14.12"
 
 # Descubrimiento de red e interfaces (NIC)
-mdns-sd = "0.22"
+mdns-sd = "0.23"
 socket2 = "0.6"
 if-addrs = "0.16"
 

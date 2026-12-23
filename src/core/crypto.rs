@@ -468,15 +468,25 @@ pub fn build_quic_configs(
     let mut client_config = quinn::ClientConfig::new(Arc::new(quic_client_crypto));
 
     let mut transport = quinn::TransportConfig::default();
+    // Keep-alive periódico para mantener mapeos NAT/firewall y detectar caídas rápidas en LAN.
     let keep_alive = Duration::from_secs(heartbeat_secs.max(2));
+    // Idle timeout al menos 2x heartbeat + margen para tolerar pausas cortas de Wi-Fi/ahorro CPU.
     let idle = Duration::from_secs(idle_timeout_secs.max(heartbeat_secs * 2 + 2));
     transport.keep_alive_interval(Some(keep_alive));
     let idle_timeout = quinn::IdleTimeout::try_from(idle)
         .map_err(|_| anyhow!("Timeout de inactividad fuera de rango"))?;
     transport.max_idle_timeout(Some(idle_timeout));
-    // Amplias ventanas de flujo QUIC para video 60 fps en LAN sin bloqueos por backpressure.
+    // BBR prioriza ancho de banda medido y colas cortas frente a Cubic, evitando caídas bruscas
+    // ante pequeño jitter o pérdida puntual en LAN/Wi-Fi durante vídeo a 60 fps.
+    transport.congestion_controller_factory(Arc::new(quinn::congestion::BbrConfig::default()));
+    // RTT inicial de 15 ms (vs 333 ms RFC 9002) para arranque y recuperación rápidos en LAN.
+    transport.initial_rtt(Duration::from_millis(15));
+    // 256 streams uni concurrentes cubren vídeo, control y transferencias paralelas sin bloqueo.
     let _ = transport.max_concurrent_uni_streams(256u32.into());
-    transport.stream_receive_window((2u32 * 1024 * 1024).into());
+    // Ventana de stream de 1 MiB: absorbe ráfagas IDR (150–400 KB) sin acumular muchos frames
+    // viejos; en LAN (RTT ~2 ms) sigue permitiendo >400 MB/s por transferencia.
+    transport.stream_receive_window((1024u32 * 1024).into());
+    // Ventanas agregadas de conexión de 8 MiB para coexistencia fluida de vídeo, chat y archivos.
     transport.receive_window((8u32 * 1024 * 1024).into());
     transport.send_window(8 * 1024 * 1024);
     let transport_arc = Arc::new(transport);

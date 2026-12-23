@@ -35,8 +35,8 @@ use core::remote::{
     RemoteControlPayload, RemoteDiagInput, RemoteDropStats, RemoteFrameHeader, RemoteQuality,
     RemoteRequestKind, RemoteSessionController, RemoteSessionState, RemoteSourceInfo,
     RemoteSourceKind, RemoteStatsDetailInput, RemoteStopReason, StaleFrameSlot, VideoCodec,
-    WatchdogAction, explain_codec_negotiation, format_duration_mmss, format_remote_diagnostics,
-    format_remote_stats, format_remote_stats_detailed, negotiate_codec,
+    WatchdogAction, explain_codec_negotiation, format_codec_probe_summary, format_duration_mmss,
+    format_remote_diagnostics, format_remote_stats, format_remote_stats_detailed, negotiate_codec,
 };
 use core::storage::{
     DELIVERY_ACKED, DELIVERY_QUEUED, DELIVERY_SENT, HistoryStore, PollRecord, ReactionSummary,
@@ -182,6 +182,8 @@ impl RemoteDecodeQueue {
     }
 }
 
+const KEYFRAME_REQ_COOLDOWN: Duration = Duration::from_millis(750);
+
 struct RemoteShared {
     ctrl: RemoteSessionController,
     capture_stop: Arc<AtomicBool>,
@@ -216,6 +218,8 @@ struct RemoteShared {
     last_enc_hw: bool,
     last_dec_hw: bool,
     last_codec_summary: String,
+    probe_summary: String,
+    last_stats_text: String,
     last_res_label: String,
     capture_backend: String,
     last_diag_error: String,
@@ -261,6 +265,8 @@ impl Default for RemoteShared {
             last_enc_hw: false,
             last_dec_hw: false,
             last_codec_summary: String::new(),
+            probe_summary: String::new(),
+            last_stats_text: String::new(),
             last_res_label: String::new(),
             capture_backend: String::new(),
             last_diag_error: String::new(),
@@ -316,6 +322,8 @@ fn clear_remote_ui_and_hide(ui: &MainWindow, remote: &Arc<Mutex<RemoteShared>>) 
         rs.last_enc_hw = false;
         rs.last_dec_hw = false;
         rs.last_codec_summary.clear();
+        rs.probe_summary.clear();
+        rs.last_stats_text.clear();
         rs.last_res_label.clear();
         rs.capture_backend.clear();
         rs.last_diag_error.clear();
@@ -1088,11 +1096,19 @@ fn spawn_remote_capture_thread(cfg: RemoteCaptureLaunch) {
                                 seq = seq.wrapping_add(1);
                             }
                             Err(_) => {
+                                if let Ok(mut rs) = remote_arc.lock() {
+                                    rs.drops.net = rs.drops.net.saturating_add(1);
+                                }
                                 force_keyframe.store(true, Ordering::Release);
                             }
                         }
                     }
                     Ok(None) => {
+                        if pipeline.last_empty_was_busy()
+                            && let Ok(mut rs) = remote_arc.lock()
+                        {
+                            rs.drops.encoder_busy = rs.drops.encoder_busy.saturating_add(1);
+                        }
                         flush_notices(&mut pipeline, &mut active_negotiated);
                     }
                     Err(err) => {
@@ -10788,7 +10804,12 @@ fn run() -> Result<()> {
                 match res {
                     Some(Ok(sid)) => {
                         let req_viewer_caps = if kind == RemoteRequestKind::AskToView {
-                            Some(detect_local_codec_caps(manual, accel))
+                            let caps = detect_local_codec_caps(manual, accel);
+                            let ps = format_codec_probe_summary(&caps);
+                            if let Ok(mut rs) = rem_r.lock() {
+                                rs.probe_summary = ps;
+                            }
+                            Some(caps)
                         } else {
                             None
                         };
@@ -10880,7 +10901,9 @@ fn run() -> Result<()> {
                     .map(|c| (c.remote.preferred_codec, c.remote.accel_preference))
                     .unwrap_or((CodecPreference::Auto, AccelPreference::Auto));
                 let local_caps = detect_local_codec_caps(manual, accel);
+                let local_probe_summary = format_codec_probe_summary(&local_caps);
                 let accepted = rem_r.lock().ok().and_then(|mut rs| {
+                    rs.probe_summary = local_probe_summary;
                     let sid = match rs.ctrl.state() {
                         RemoteSessionState::PendingIncoming { session_id, .. } => *session_id,
                         _ => return None,
@@ -11041,6 +11064,7 @@ fn run() -> Result<()> {
                     rs.last_enc_hw = neg.encode_hw;
                     rs.last_dec_hw = neg.decode_hw;
                     rs.last_codec_summary = summary;
+                    rs.probe_summary = format_codec_probe_summary(&sharer_caps);
                     rs.capture_backend.clear();
                     rs.last_diag_error.clear();
                     rs.diag_summary.clear();
@@ -11429,7 +11453,7 @@ fn run() -> Result<()> {
                     };
                     let st = match rs.ctrl.state() {
                         RemoteSessionState::ActiveViewing { .. } => {
-                            let label = if rs.rx_frames == 0 && rs.drops.total() == 0 {
+                            let base_label = if rs.rx_frames == 0 && rs.drops.total() == 0 {
                                 format_remote_stats(
                                     rs.last_codec,
                                     rs.last_enc_hw,
@@ -11450,7 +11474,17 @@ fn run() -> Result<()> {
                                     drops: rs.drops,
                                 })
                             };
-                            Some((label, rs.viewer_weak.clone()))
+                            let label = if rs.probe_summary.is_empty() {
+                                base_label
+                            } else {
+                                format!("{base_label} · {}", rs.probe_summary)
+                            };
+                            if label != rs.last_stats_text {
+                                rs.last_stats_text = label.clone();
+                                Some((label, rs.viewer_weak.clone()))
+                            } else {
+                                None
+                            }
                         }
                         _ => None,
                     };
@@ -11825,10 +11859,14 @@ fn run() -> Result<()> {
                                     };
                                     if detached && let Some(win) = vw.and_then(|x| x.upgrade()) {
                                         win.set_frame_image(img);
-                                        win.set_status_text(status.into());
+                                        if win.get_status_text().as_str() != status {
+                                            win.set_status_text(status.into());
+                                        }
                                     } else {
                                         ui.set_remote_viewer_image(img);
-                                        ui.set_remote_viewer_status(status.into());
+                                        if ui.get_remote_viewer_status().as_str() != status {
+                                            ui.set_remote_viewer_status(status.into());
+                                        }
                                     }
                                 });
                                 if res_inv.is_err() {
@@ -11902,7 +11940,7 @@ fn run() -> Result<()> {
                             .map(|mut rs| {
                                 let now = Instant::now();
                                 let ok = rs.last_kf_req.is_none_or(|t| {
-                                    now.duration_since(t) >= Duration::from_millis(500)
+                                    now.duration_since(t) >= KEYFRAME_REQ_COOLDOWN
                                 });
                                 if ok {
                                     rs.last_kf_req = Some(now);
@@ -12631,7 +12669,7 @@ fn run() -> Result<()> {
                             rs.drops.wait_kf = rs.drops.wait_kf.saturating_add(1);
                             let now = Instant::now();
                             let ok = rs.last_kf_req.is_none_or(|t| {
-                                now.duration_since(t) >= Duration::from_millis(1000)
+                                now.duration_since(t) >= KEYFRAME_REQ_COOLDOWN
                             });
                             if ok {
                                 rs.last_kf_req = Some(now);

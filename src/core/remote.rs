@@ -254,6 +254,29 @@ impl CodecCaps {
     }
 }
 
+/// Resumen compacto de las capacidades reales probadas por inicialización MFT.
+pub fn format_codec_probe_summary(caps: &CodecCaps) -> String {
+    let tag = |e: CodecCapEntry| -> &'static str {
+        match (e.hw_enc, e.hw_dec, e.sw_enc, e.sw_dec) {
+            (true, true, _, _) => "HW/HW",
+            (true, false, _, true) => "HW/SW",
+            (true, false, _, false) => "HW/-",
+            (false, true, true, _) => "SW/HW",
+            (false, true, false, _) => "-/HW",
+            (false, false, true, true) => "SW/SW",
+            (false, false, true, false) => "SW/-",
+            (false, false, false, true) => "-/SW",
+            (false, false, false, false) => "-",
+        }
+    };
+    format!(
+        "probe AV1:{} HEVC:{} H264:{}",
+        tag(caps.av1),
+        tag(caps.hevc),
+        tag(caps.h264)
+    )
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NegotiatedCodec {
     pub codec: VideoCodec,
@@ -323,8 +346,13 @@ impl RemoteDropStats {
 
     pub fn breakdown_label(&self) -> String {
         format!(
-            "cola:{} ui:{} red:{} kf:{} orden:{}",
-            self.queue, self.ui_coalesced, self.net, self.wait_kf, self.out_of_order
+            "cola:{} ui:{} red:{} kf:{} orden:{} enc:{}",
+            self.queue,
+            self.ui_coalesced,
+            self.net,
+            self.wait_kf,
+            self.out_of_order,
+            self.encoder_busy
         )
     }
 }
@@ -1924,7 +1952,27 @@ mod tests {
         assert!(detail.contains("HEVC (HW/HW)"));
         assert!(detail.contains("58 fps"));
         assert!(detail.contains("RX 60/DEC 58"));
-        assert!(detail.contains("cola:2 ui:4 red:1 kf:3 orden:5"));
+        assert!(detail.contains("cola:2 ui:4 red:1 kf:3 orden:5 enc:6"));
+
+        let probe_caps = CodecCaps {
+            av1: CodecCapEntry::default(),
+            hevc: CodecCapEntry {
+                hw_enc: true,
+                hw_dec: true,
+                ..Default::default()
+            },
+            h264: CodecCapEntry {
+                hw_enc: true,
+                hw_dec: false,
+                sw_dec: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert_eq!(
+            format_codec_probe_summary(&probe_caps),
+            "probe AV1:- HEVC:HW/HW H264:HW/SW"
+        );
 
         let t0 = Instant::now();
         let mut ctrl = AdaptiveVideoController::new(t0);
