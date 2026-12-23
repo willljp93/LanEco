@@ -11709,8 +11709,8 @@ fn run() -> Result<()> {
                                             decode_ms_avg: (rs.decode_ms_ema.max(0.0) * 10.0)
                                                 .round()
                                                 as u32,
-                                            queue_len: u8::try_from(rs.decode_queue.len())
-                                                .unwrap_or(u8::MAX),
+                                            queue_len: u32::try_from(rs.decode_queue.len())
+                                                .unwrap_or(u32::MAX),
                                             dropped_total: rs.drops.total(),
                                             rtt_ms: 0,
                                         },
