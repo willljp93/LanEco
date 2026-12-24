@@ -4,7 +4,8 @@
 
 | Versión | Soporte de seguridad |
 | --- | --- |
-| `0.1.x` (`PROTOCOL_VERSION = 2`) | Soportada |
+| `0.2.x` (`PROTOCOL_VERSION = 2`) | Soportada |
+| `0.1.x` | Reemplazada por `0.2.x` (sin nuevos parches) |
 | `< 0.1.0` / nodos `PROTOCOL_VERSION = 1` | No soportada |
 
 ## Modelo de seguridad de LanEco
@@ -52,4 +53,4 @@ Si descubres un fallo de seguridad (por ejemplo, en validación TOFU/mTLS, cifra
    - Descripción del problema e impacto potencial.
    - Versión o commit afectado.
    - Pasos reproducibles o prueba de concepto mínima.
-3. Trabajaremos para confirmar el reporte lo antes posible, publicar un parche y coordinar la divulgación responsable en `CHANGELOG.md` y GitHub Releases.
+3. Trabajaremos para confirmar el reporte lo antes posible, publicar un parche subiendo primero la versión y `CHANGELOG.md` con CI en verde antes de crear el tag `vX.Y.Z` correspondiente, y coordinar la divulgación responsable en GitHub Releases.

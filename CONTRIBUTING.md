@@ -31,6 +31,15 @@
 - Verifica tanto el modo **Claro** como el **Oscuro** (y **Sistema / Automático**).
 - Respeta `Theme.reduced-motion` en cualquier animación nueva y asegúrate de no usar `clip: true` junto con `drop-shadow-*` en el mismo elemento Slint.
 
+## Publicación de versiones (Releases)
+
+El flujo oficial de release se activa por tag `vX.Y.Z` (`.github/workflows/release.yml`) y requiere seguir este orden:
+
+1. Actualizar la versión a `X.Y.Z` en `Cargo.toml`, `package.json` y el valor por defecto de `installer/setup.iss`.
+2. Cerrar `[No publicado]` en `CHANGELOG.md` como `[X.Y.Z] - AAAA-MM-DD` y mantener actualizado `README.md`.
+3. Enviar esos cambios a `main` y esperar a que el CI de Windows (`ci.yml`) termine en verde.
+4. Solo tras confirmar el CI verde y las pruebas finales, crear y subir el tag `vX.Y.Z` para generar el instalador, el ZIP portable, las sumas SHA-256 y la release en GitHub.
+
 ## Reportar errores o sugerencias
 
 Usa las plantillas disponibles en **Issues** del repositorio para reportar fallos o proponer nuevas funcionalidades. Incluye versión de Windows, versión/commit de LanEco y pasos exactos para reproducir el problema.

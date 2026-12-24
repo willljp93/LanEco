@@ -24,20 +24,54 @@
 - **Llamadas de voz P2P y Push-to-Talk:** Comunicación de voz en tiempo real sobre **QUIC** cifrado con modo continuo o **Push-to-Talk** por atajo configurable (`F9`).
 - **Buzón compartido y Portapapeles TOFU:** Pestaña *Buzón* para publicar/descargar archivos en la LAN y compartir portapapeles de forma segura solo con pares verificados.
 - **Transferencias verificadas con BLAKE3:** Envío y recepción de archivos individuales o carpetas completas con control de pausa, cancelación, límite de ancho de banda y política de aceptación configurable.
+- **Asistencia remota (fase 1 — solo ver):**
+  - Permite **ver la pantalla** de un contacto **sin control remoto**, en el propio chat privado o en una ventana separada, siempre con **consentimiento explícito** en cada petición, bloqueo opcional por contacto y corte rápido (`Ctrl+Alt+Fin` o botón **Desconectar**).
+  - **Pantalla completa real** (solo imagen, sin barras ni bordes) con un **notch superior** centrado que aparece al pasar el cursor por el borde superior y ofrece **Desconectar**, **Salir de pantalla completa** y **Volver a integrar**. También se sale de pantalla completa con la tecla `Esc`.
+  - **Códecs de vídeo:** negociación automática `AV1 > HEVC > H.264`. **AV1** solo se utiliza y aparece como opción manual cuando el equipo tiene **codificador AV1 por hardware**; en caso contrario hace *fallback* automático a **HEVC** o **H.264**, priorizando fluidez (≥60 fps en hardware) y sin degradar en pantallas sin movimiento.
+  - **Indicador «te están viendo»:** píldora flotante siempre encima mientras compartes pantalla (arrastrable, minimizable, con duración y botón **Desconectar**), más una opción persistente en *Ajustes > Asistencia remota* para **ocultarlo** en la sesión actual y en sesiones futuras.
+- **Menú contextual «Enviar con LanEco»:** Integración con el Explorador de Windows (disponible desde la instalación sin permisos de administrador, configurable en *Ajustes > General*) para enviar archivos o carpetas seleccionadas —incluida multiselección— reutilizando la instancia abierta de LanEco.
 - **Diseño nativo Windows 11 (Fluent 2 + Expressive):**
   - Interfaz nativa en **Slint 1.19 (`fluent`)** con modo **Sistema / Claro / Oscuro**, 5 colores de acento, 6 estilos de chat (*Compacto, Burbujas, Tarjetas, IRC, WhatsApp, Telegram*), efecto cristal (*Acrylic/blur*) y soporte automático de **Reduce Motion** (`SPI_GETCLIENTAREAANIMATION`).
   - Paneles laterales izquierdo (contactos/canales) y derecho (*Detalles / Envíos / Buzón*) con ocultación automática en ventanas estrechas.
-- **Integración nativa con Windows:** Bandeja del sistema (*System Tray*), **No Molestar Inteligente** (horario programado, detección automática de pantalla completa y avisos urgentes TOFU), notificaciones **Windows Toast**, sonidos WAV por evento, comprobación de regla de **Windows Defender Firewall**, inicio con Windows (HKCU), modo portable y perfiles múltiples aislados.
+- **Integración nativa con Windows:** Bandeja del sistema (*System Tray*) con submenú *«Enviar mensaje a…»* y minimizado opcional al cerrar, **No Molestar Inteligente** (horario programado, detección automática de pantalla completa y avisos urgentes TOFU), notificaciones **Windows Toast**, sonidos WAV por evento, comprobación de regla de **Windows Defender Firewall**, inicio con Windows (HKCU), modo portable y perfiles múltiples aislados.
 
 ---
 
-## Instalación y pruebas rápidas
+## Requisitos, instalación y verificación
 
-### 1. Descargar desde GitHub (Windows x64)
-- **Instalador o ZIP portable:** Desde la sección [**Releases**](https://github.com/willljp93/LanEco/releases) puedes descargar `LanEco-vX.Y.Z-win64-setup.exe` o `LanEco-vX.Y.Z-win64-portable.zip`.
-- **Artefactos de desarrollo:** Desde la pestaña [**Actions**](https://github.com/willljp93/LanEco/actions) puedes descargar `laneco-win64-test-bundle`.
+### Requisitos mínimos
+- **Sistema operativo:** Windows 10 (1809 / compilación `17763` o superior) o Windows 11 (**x64**).
+- **Red:** conexión LAN o VLAN (ZeroTier / Tailscale) con tráfico UDP permitido para el puerto QUIC configurado (`45555` por omisión).
+- **Asistencia remota:** Windows 10/11 con soporte Media Foundation; **AV1** requiere codificador AV1 por hardware en el equipo que comparte pantalla (de lo contrario se usa HEVC o H.264 automáticamente).
+- **Compatibilidad de protocolo:** la versión `0.2.0` usa el **protocolo v2** (`laneco/2`) y **no es compatible** con nodos `0.1.0` (protocolo v1).
 
-### 2. Probar dos nodos en una sola PC
+### Instalador frente a Portable
+Desde la sección [**Releases**](https://github.com/willljp93/LanEco/releases) puedes elegir el formato que prefieras (y desde [**Actions**](https://github.com/willljp93/LanEco/actions) los artefactos de prueba `laneco-win64-test-bundle`):
+
+| Aspecto | Instalador (`LanEco-vX.Y.Z-win64-setup.exe`) | Portable (`LanEco-vX.Y.Z-win64-portable.zip`) |
+| --- | --- | --- |
+| Instalación | Asistente Inno Setup con accesos directos opcionales | Descomprimir y ejecutar `laneco.exe` |
+| Ubicación de datos | Perfil de usuario en Windows (`AppData`) | Junto al ejecutable (`portable.flag` incluido) |
+| Regla de firewall | Opción en el instalador (si se ejecuta como administrador) | Se gestiona desde LanEco o Windows Defender |
+| Menú del Explorador «Enviar con LanEco» | Pensado para la copia instalada (configurable en *Ajustes > General*) | Desactivable en *Ajustes > General* si no se desea registrar en HKCU |
+| Desinstalación | Desde Configuración de Windows / Agregar o quitar programas | Borrar la carpeta descomprimida |
+
+### Aviso de Windows SmartScreen (binarios sin firma)
+Los ejecutables e instaladores de LanEco se publican actualmente **sin firma digital de código**, por lo que Windows SmartScreen puede mostrar una advertencia al abrirlos por primera vez. Si verificaste la descarga desde GitHub y su hash SHA-256:
+1. Pulsa **Más información**.
+2. Pulsa **Ejecutar de todas formas**.
+
+### Verificar la descarga con `SHA256SUMS.txt`
+Antes de instalar o ejecutar, descarga `SHA256SUMS.txt` junto al instalador o ZIP portable y compara su hash en PowerShell:
+
+```powershell
+Get-FileHash .\LanEco-v0.2.0-win64-setup.exe -Algorithm SHA256
+Get-Content .\SHA256SUMS.txt
+```
+
+El valor `Hash` (sin distinguir mayúsculas/minúsculas) debe coincidir exactamente con la línea correspondiente en `SHA256SUMS.txt`.
+
+### Probar dos nodos en una sola PC
 1. Descomprime el paquete portable (`laneco-win64-test-bundle` o el ZIP portable).
 2. Ejecuta `PROBAR_DOS_NODOS.bat` para abrir dos instancias independientes en localhost (`nodo1` en puerto `45555` y `nodo2` en `45556` conectado a `127.0.0.1:45555`).
 3. También puedes iniciar instancias personalizadas por consola:
