@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn resolve_build_label() -> String {
-    let version = env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.1.0".to_string());
+    let version = env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.2.0".to_string());
     let build_number = env::var("LANECO_BUILD_NUMBER").unwrap_or_default();
     let build_number = build_number.trim();
     let raw_sha = env::var("LANECO_GIT_SHA").unwrap_or_default();

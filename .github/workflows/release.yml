@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Versión del release (ej: v0.1.0)'
+        description: 'Versión del release (ej: v0.2.0)'
         required: true
-        default: 'v0.1.0'
+        default: 'v0.2.0'
 
 permissions:
   contents: write
@@ -83,7 +83,7 @@ jobs:
           Get-ChildItem "dist/release" -File | ForEach-Object {
             $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
             "$hash  $($_.Name)"
-          } | Out-File -FilePath "dist/release/checksums-sha256.txt" -Encoding utf8
+          } | Out-File -FilePath "dist/release/SHA256SUMS.txt" -Encoding utf8
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
