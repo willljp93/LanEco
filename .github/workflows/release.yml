@@ -80,10 +80,14 @@ jobs:
 
           iscc.exe "/DMyAppVersion=$cleanVer" "/Odist\release" "installer\setup.iss"
 
-          Get-ChildItem "dist/release" -File | ForEach-Object {
-            $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-            "$hash  $($_.Name)"
-          } | Out-File -FilePath "dist/release/SHA256SUMS.txt" -Encoding utf8
+          $checksumLines = Get-ChildItem "dist/release" -File |
+            Where-Object { $_.Name -ne "SHA256SUMS.txt" } |
+            Sort-Object Name |
+            ForEach-Object {
+              $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+              "$hash  $($_.Name)"
+            }
+          $checksumLines | Out-File -FilePath "dist/release/SHA256SUMS.txt" -Encoding utf8
 
       - name: Upload dry-run release artifact
         if: github.event_name == 'workflow_dispatch'
