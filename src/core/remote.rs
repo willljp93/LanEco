@@ -1752,15 +1752,30 @@ mod tests {
     #[test]
     fn stale_frame_coalescing_drops_old_frames_and_roundtrips_header() {
         let mut slot = StaleFrameSlot::default();
-        assert_eq!(slot.push_frame(1, true, vec![1u8]), FramePushOutcome::Stored);
-        assert_eq!(slot.push_frame(2, false, vec![2u8]), FramePushOutcome::Replaced);
-        assert_eq!(slot.push_frame(1, false, vec![9u8]), FramePushOutcome::DroppedOutOfOrder);
+        assert_eq!(
+            slot.push_frame(1, true, vec![1u8]),
+            FramePushOutcome::Stored
+        );
+        assert_eq!(
+            slot.push_frame(2, false, vec![2u8]),
+            FramePushOutcome::Replaced
+        );
+        assert_eq!(
+            slot.push_frame(1, false, vec![9u8]),
+            FramePushOutcome::DroppedOutOfOrder
+        );
         assert_eq!(slot.dropped_count, 2);
         assert_eq!(slot.take(), Some((2, vec![2u8])));
         // Un P-frame antiguo tras renderizar el seq=2 sigue descartándose.
-        assert_eq!(slot.push_frame(1, false, vec![8u8]), FramePushOutcome::DroppedOutOfOrder);
+        assert_eq!(
+            slot.push_frame(1, false, vec![8u8]),
+            FramePushOutcome::DroppedOutOfOrder
+        );
         // Un keyframe tras reinicio de secuencia nunca se descarta por orden.
-        assert_eq!(slot.push_frame(0, true, vec![7u8]), FramePushOutcome::Stored);
+        assert_eq!(
+            slot.push_frame(0, true, vec![7u8]),
+            FramePushOutcome::Stored
+        );
         assert_eq!(slot.take(), Some((0, vec![7u8])));
         assert_eq!(slot.take(), None);
 
