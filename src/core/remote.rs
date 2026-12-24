@@ -67,26 +67,6 @@ pub enum CodecPreference {
     Av1,
 }
 
-impl CodecPreference {
-    pub fn to_index(self) -> i32 {
-        match self {
-            Self::Auto => 0,
-            Self::H264 => 1,
-            Self::Hevc => 2,
-            Self::Av1 => 3,
-        }
-    }
-
-    pub fn from_index(idx: i32) -> Self {
-        match idx {
-            1 => Self::H264,
-            2 => Self::Hevc,
-            3 => Self::Av1,
-            _ => Self::Auto,
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum AccelPreference {
@@ -389,13 +369,27 @@ pub fn format_remote_stats_detailed(input: RemoteStatsDetailInput<'_>) -> String
 }
 
 const ADAPTIVE_STARTUP_GRACE: Duration = Duration::from_secs(4);
-const ADAPTIVE_STEP_COOLDOWN: Duration = Duration::from_secs(2);
+const ADAPTIVE_DEGRADE_COOLDOWN: Duration = Duration::from_secs(2);
+const ADAPTIVE_RECOVER_COOLDOWN: Duration = Duration::from_millis(1500);
 const ADAPTIVE_DEGRADE_STREAK: u8 = 3;
-const ADAPTIVE_RECOVER_STREAK: u8 = 4;
+const ADAPTIVE_RECOVER_STREAK: u8 = 3;
+const ADAPTIVE_STATIC_FPS_THRESHOLD: u32 = 10;
+const ADAPTIVE_HW_ACTIVE_FPS_LOW: u32 = 45;
 // `decode_ms_avg` viaja en décimas de milisegundo para mantener compatibilidad en red.
 const ADAPTIVE_SW_DECODE_CONGESTED_TENTHS: u32 = 280; // 28.0 ms
 const ADAPTIVE_HW_DECODE_CONGESTED_TENTHS: u32 = 220; // 22.0 ms
 const ADAPTIVE_DECODE_HEALTHY_TENTHS: u32 = 120; // 12.0 ms
+
+/// Muestra real enviada por el visor para el controlador adaptativo de vídeo.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct AdaptiveFeedback {
+    pub is_hw_pair: bool,
+    pub decoded_fps: u32,
+    pub decode_ms_avg_tenths: u32,
+    pub queue_len: u32,
+    pub dropped_total: u64,
+    pub rtt_ms: u32,
+}
 
 /// Controlador adaptativo en lazo cerrado: prioriza fluidez y baja latencia en SW y ≥60 fps en HW.
 #[derive(Debug, Clone)]
@@ -403,6 +397,7 @@ pub struct AdaptiveVideoController {
     level: u8,
     started_at: Instant,
     last_adjust: Instant,
+    last_dropped_total: Option<u64>,
     bad_streak: u8,
     good_streak: u8,
 }
@@ -419,6 +414,7 @@ impl AdaptiveVideoController {
             level: 0,
             started_at: now,
             last_adjust: now,
+            last_dropped_total: None,
             bad_streak: 0,
             good_streak: 0,
         }
@@ -429,33 +425,48 @@ impl AdaptiveVideoController {
     }
 
     /// Ajusta el escalón de degradación (0 = óptimo, 3 = mínima carga) según feedback real.
-    /// `decode_ms_avg_tenths` se expresa en décimas de ms (p. ej. `284` = `28.4 ms`).
-    pub fn apply_feedback(
-        &mut self,
-        is_hw_pair: bool,
-        decode_ms_avg_tenths: u32,
-        queue_len: u32,
-        rtt_ms: u32,
-        now: Instant,
-    ) {
+    /// Distingue pantalla quieta (DXGI no emite si no hay cambios) de congestión real.
+    pub fn apply_feedback(&mut self, fb: AdaptiveFeedback, now: Instant) {
+        let dropped_delta = match self.last_dropped_total {
+            Some(prev) => fb.dropped_total.saturating_sub(prev),
+            None => 0,
+        };
+        self.last_dropped_total = Some(fb.dropped_total);
+
         if now.duration_since(self.started_at) < ADAPTIVE_STARTUP_GRACE {
             self.bad_streak = 0;
             self.good_streak = 0;
             return;
         }
-        if now.duration_since(self.last_adjust) < ADAPTIVE_STEP_COOLDOWN {
+
+        let has_backpressure = fb.queue_len >= 2 || fb.rtt_ms >= 90 || dropped_delta > 0;
+        let static_screen = fb.decoded_fps <= ADAPTIVE_STATIC_FPS_THRESHOLD && !has_backpressure;
+        if static_screen {
+            self.bad_streak = 0;
             return;
         }
-        let congested = queue_len >= 3
-            || rtt_ms >= 90
-            || (!is_hw_pair && decode_ms_avg_tenths >= ADAPTIVE_SW_DECODE_CONGESTED_TENTHS)
-            || (is_hw_pair && decode_ms_avg_tenths >= ADAPTIVE_HW_DECODE_CONGESTED_TENTHS);
-        let healthy = queue_len <= 1
-            && rtt_ms <= 35
-            && decode_ms_avg_tenths <= ADAPTIVE_DECODE_HEALTHY_TENTHS;
 
+        let decode_pressure = if fb.is_hw_pair {
+            fb.decode_ms_avg_tenths >= ADAPTIVE_HW_DECODE_CONGESTED_TENTHS
+                && (fb.queue_len >= 1
+                    || dropped_delta > 0
+                    || fb.decoded_fps < ADAPTIVE_HW_ACTIVE_FPS_LOW)
+        } else {
+            fb.decode_ms_avg_tenths >= ADAPTIVE_SW_DECODE_CONGESTED_TENTHS
+        };
+        let congested =
+            fb.queue_len >= 3 || fb.rtt_ms >= 90 || dropped_delta > 0 || decode_pressure;
+        let healthy = fb.queue_len <= 1
+            && fb.rtt_ms <= 35
+            && dropped_delta == 0
+            && fb.decode_ms_avg_tenths <= ADAPTIVE_DECODE_HEALTHY_TENTHS;
+
+        let elapsed = now.duration_since(self.last_adjust);
         if congested {
             self.good_streak = 0;
+            if elapsed < ADAPTIVE_DEGRADE_COOLDOWN {
+                return;
+            }
             self.bad_streak = self.bad_streak.saturating_add(1);
             if self.bad_streak >= ADAPTIVE_DEGRADE_STREAK && self.level < 3 {
                 self.level += 1;
@@ -464,6 +475,9 @@ impl AdaptiveVideoController {
             }
         } else if healthy {
             self.bad_streak = 0;
+            if elapsed < ADAPTIVE_RECOVER_COOLDOWN {
+                return;
+            }
             self.good_streak = self.good_streak.saturating_add(1);
             if self.good_streak >= ADAPTIVE_RECOVER_STREAK && self.level > 0 {
                 self.level -= 1;
@@ -826,11 +840,13 @@ fn pick_best_mode(
     v: CodecCapEntry,
     sharer_accel: AccelPreference,
     viewer_accel: AccelPreference,
+    allow_sw_enc: bool,
 ) -> Option<(bool, bool)> {
     let force_sw_enc = sharer_accel == AccelPreference::SoftwareOnly;
     let force_sw_dec = viewer_accel == AccelPreference::SoftwareOnly;
     let allow_hw_enc = !force_sw_enc && s.hw_enc;
     let allow_hw_dec = !force_sw_dec && v.hw_dec;
+    let can_sw_enc = allow_sw_enc && s.sw_enc;
 
     if allow_hw_enc && allow_hw_dec {
         return Some((true, true));
@@ -838,10 +854,10 @@ fn pick_best_mode(
     if allow_hw_enc && v.sw_dec {
         return Some((true, false));
     }
-    if s.sw_enc && allow_hw_dec {
+    if can_sw_enc && allow_hw_dec {
         return Some((false, true));
     }
-    if s.sw_enc && v.sw_dec {
+    if can_sw_enc && v.sw_dec {
         return Some((false, false));
     }
     None
@@ -1046,7 +1062,10 @@ pub fn negotiate_codec(
     for codec in candidates {
         let s = sharer.entry(codec);
         let v = viewer.entry(codec);
-        if let Some((enc_hw, dec_hw)) = pick_best_mode(s, v, sharer.accel_pref, viewer.accel_pref) {
+        let allow_sw_enc = codec != VideoCodec::Av1;
+        if let Some((enc_hw, dec_hw)) =
+            pick_best_mode(s, v, sharer.accel_pref, viewer.accel_pref, allow_sw_enc)
+        {
             let notice = if manual_pair.0 != CodecPreference::Auto
                 && manual_pair.1 != CodecPreference::Auto
                 && manual_pair.0 != manual_pair.1
@@ -1074,7 +1093,10 @@ pub fn negotiate_codec(
     for codec in [VideoCodec::Av1, VideoCodec::Hevc, VideoCodec::H264] {
         let s = sharer.entry(codec);
         let v = viewer.entry(codec);
-        if let Some((enc_hw, dec_hw)) = pick_best_mode(s, v, sharer.accel_pref, viewer.accel_pref) {
+        let allow_sw_enc = codec != VideoCodec::Av1;
+        if let Some((enc_hw, dec_hw)) =
+            pick_best_mode(s, v, sharer.accel_pref, viewer.accel_pref, allow_sw_enc)
+        {
             let notice = forced_notice_template
                 .as_ref()
                 .map(|prefix| format!("{prefix}{}.", codec.label()));
@@ -1096,6 +1118,68 @@ pub fn negotiate_codec(
          Comprueba las extensiones de vídeo de Windows."
             .to_string(),
     )
+}
+
+/// Indica si un códec puede ofrecerse como opción manual en este equipo.
+/// AV1 se habilita únicamente cuando existe codificador por hardware real.
+pub fn codec_has_manual_encoder(caps: &CodecCaps, codec: VideoCodec) -> bool {
+    let entry = caps.entry(codec);
+    match codec {
+        VideoCodec::Av1 => entry.hw_enc,
+        VideoCodec::Hevc | VideoCodec::H264 => entry.hw_enc || entry.sw_enc,
+    }
+}
+
+pub fn codec_option_label(pref: CodecPreference) -> &'static str {
+    match pref {
+        CodecPreference::Auto => "Automático (AV1 > HEVC > H.264)",
+        CodecPreference::H264 => "H.264",
+        CodecPreference::Hevc => "HEVC / H.265",
+        CodecPreference::Av1 => "AV1 (solo hardware)",
+    }
+}
+
+/// Construye la lista filtrada de preferencias manuales de códec según los codificadores
+/// realmente disponibles en este equipo, junto con una nota explicativa breve si alguno se oculta.
+pub fn available_manual_codec_options(caps: &CodecCaps) -> (Vec<CodecPreference>, String) {
+    let mut prefs = vec![CodecPreference::Auto];
+    let mut hidden: Vec<&'static str> = Vec::new();
+    for (pref, codec, missing_msg) in [
+        (
+            CodecPreference::H264,
+            VideoCodec::H264,
+            "H.264 (sin codificador)",
+        ),
+        (
+            CodecPreference::Hevc,
+            VideoCodec::Hevc,
+            "HEVC (sin codificador)",
+        ),
+        (
+            CodecPreference::Av1,
+            VideoCodec::Av1,
+            "AV1 (sin codificador por hardware)",
+        ),
+    ] {
+        if codec_has_manual_encoder(caps, codec) {
+            prefs.push(pref);
+        } else {
+            hidden.push(missing_msg);
+        }
+    }
+    let note = if hidden.is_empty() {
+        String::new()
+    } else if hidden == ["AV1 (sin codificador por hardware)"] {
+        "AV1 no aparece en la lista manual: este equipo no tiene codificador AV1 por hardware. \
+         En Automático se negociará el mejor códec compatible."
+            .to_string()
+    } else {
+        format!(
+            "Ocultos por falta de codificador: {}. En Automático se negociará el mejor disponible.",
+            hidden.join(", ")
+        )
+    };
+    (prefs, note)
 }
 
 /// Estado explícito de la sesión de asistencia remota (Fase 1: solo ver).
@@ -2039,18 +2123,46 @@ mod tests {
         let t0 = Instant::now();
         let mut ctrl = AdaptiveVideoController::new(t0);
         // Durante la gracia inicial (4 s) no degrada aunque llegue un pico frío.
-        ctrl.apply_feedback(true, 284, 0, 10, t0 + Duration::from_secs(2));
+        ctrl.apply_feedback(
+            AdaptiveFeedback {
+                is_hw_pair: true,
+                decoded_fps: 60,
+                decode_ms_avg_tenths: 284,
+                queue_len: 0,
+                dropped_total: 0,
+                rtt_ms: 10,
+            },
+            t0 + Duration::from_secs(2),
+        );
         assert_eq!(ctrl.level(), 0);
         // 180 décimas (18.0 ms) en HW NO es congestión (antes se comparaba contra 22 como ms).
-        ctrl.apply_feedback(true, 180, 0, 10, t0 + Duration::from_secs(6));
-        ctrl.apply_feedback(true, 180, 0, 10, t0 + Duration::from_secs(9));
-        ctrl.apply_feedback(true, 180, 0, 10, t0 + Duration::from_secs(12));
+        for step in [6u64, 9, 12] {
+            ctrl.apply_feedback(
+                AdaptiveFeedback {
+                    is_hw_pair: true,
+                    decoded_fps: 60,
+                    decode_ms_avg_tenths: 180,
+                    queue_len: 0,
+                    dropped_total: 0,
+                    rtt_ms: 10,
+                },
+                t0 + Duration::from_secs(step),
+            );
+        }
         assert_eq!(ctrl.level(), 0);
         // Congestión real requiere 3 muestras seguidas tras el periodo de gracia.
-        ctrl.apply_feedback(false, 350, 3, 25, t0 + Duration::from_secs(15));
-        ctrl.apply_feedback(false, 350, 3, 25, t0 + Duration::from_secs(17));
+        let sw_bad = AdaptiveFeedback {
+            is_hw_pair: false,
+            decoded_fps: 20,
+            decode_ms_avg_tenths: 350,
+            queue_len: 3,
+            dropped_total: 0,
+            rtt_ms: 25,
+        };
+        ctrl.apply_feedback(sw_bad, t0 + Duration::from_secs(15));
+        ctrl.apply_feedback(sw_bad, t0 + Duration::from_secs(17));
         assert_eq!(ctrl.level(), 0);
-        ctrl.apply_feedback(false, 350, 3, 25, t0 + Duration::from_secs(19));
+        ctrl.apply_feedback(sw_bad, t0 + Duration::from_secs(19));
         assert_eq!(ctrl.level(), 1);
         let (w, h, fps, kbps) = ctrl.scale_limits(1280, 720, 30, 1_800, false);
         assert!(w < 1280 && h < 720);
@@ -2060,7 +2172,17 @@ mod tests {
         let mut hw = AdaptiveVideoController::new(t0);
         let mut t = t0 + Duration::from_secs(5);
         for _ in 0..6 {
-            hw.apply_feedback(true, 260, 0, 10, t);
+            hw.apply_feedback(
+                AdaptiveFeedback {
+                    is_hw_pair: true,
+                    decoded_fps: 35,
+                    decode_ms_avg_tenths: 260,
+                    queue_len: 2,
+                    dropped_total: 0,
+                    rtt_ms: 10,
+                },
+                t,
+            );
             t += Duration::from_secs(3);
         }
         assert_eq!(hw.level(), 2);
@@ -2068,13 +2190,107 @@ mod tests {
         assert!(hw_w < 1366 && hw_h < 768);
         assert_eq!(hw_fps, 60);
         assert!(hw_kbps < 6_000);
-        // Recuperación tras 4 muestras sanas seguidas (con enfriamiento ≥2 s).
-        for _ in 0..3 {
-            hw.apply_feedback(true, 80, 0, 10, t);
-            t += Duration::from_secs(3);
+        // Recuperación tras 3 muestras sanas seguidas (con enfriamiento ≥1.5 s).
+        for _ in 0..2 {
+            hw.apply_feedback(
+                AdaptiveFeedback {
+                    is_hw_pair: true,
+                    decoded_fps: 60,
+                    decode_ms_avg_tenths: 80,
+                    queue_len: 0,
+                    dropped_total: 0,
+                    rtt_ms: 10,
+                },
+                t,
+            );
+            t += Duration::from_secs(2);
         }
         assert_eq!(hw.level(), 2);
-        hw.apply_feedback(true, 80, 0, 10, t);
+        hw.apply_feedback(
+            AdaptiveFeedback {
+                is_hw_pair: true,
+                decoded_fps: 60,
+                decode_ms_avg_tenths: 80,
+                queue_len: 0,
+                dropped_total: 0,
+                rtt_ms: 10,
+            },
+            t,
+        );
         assert_eq!(hw.level(), 1);
+    }
+
+    #[test]
+    fn static_screen_never_degrades_adaptive_controller() {
+        let t0 = Instant::now();
+        let mut ctrl = AdaptiveVideoController::new(t0);
+        let mut t = t0 + Duration::from_secs(5);
+        // Simula pantalla quieta (3 fps) con pico de decodificación en frío y sin cola ni red.
+        for _ in 0..10 {
+            ctrl.apply_feedback(
+                AdaptiveFeedback {
+                    is_hw_pair: true,
+                    decoded_fps: 3,
+                    decode_ms_avg_tenths: 320,
+                    queue_len: 0,
+                    dropped_total: 2,
+                    rtt_ms: 8,
+                },
+                t,
+            );
+            t += Duration::from_secs(2);
+        }
+        assert_eq!(ctrl.level(), 0);
+        let (_, _, fps, _) = ctrl.scale_limits(1366, 768, 60, 10_000, true);
+        assert_eq!(fps, 60);
+    }
+
+    #[test]
+    fn av1_manual_option_and_negotiation_require_hardware_encoder() {
+        let gtx1050 = CodecCaps {
+            av1: CodecCapEntry {
+                hw_enc: false,
+                hw_dec: true,
+                sw_enc: true, // Incluso si llegara reportado SW, jamás se negocia ni se lista.
+                sw_dec: true,
+                max_width: 3840,
+                max_height: 2160,
+                max_fps: 60,
+            },
+            hevc: CodecCapEntry {
+                hw_enc: true,
+                hw_dec: true,
+                sw_enc: false,
+                sw_dec: true,
+                max_width: 3840,
+                max_height: 2160,
+                max_fps: 60,
+            },
+            h264: CodecCapEntry {
+                hw_enc: true,
+                hw_dec: true,
+                sw_enc: true,
+                sw_dec: true,
+                max_width: 1920,
+                max_height: 1080,
+                max_fps: 60,
+            },
+            ..Default::default()
+        };
+        let (prefs, note) = available_manual_codec_options(&gtx1050);
+        assert_eq!(
+            prefs,
+            vec![
+                CodecPreference::Auto,
+                CodecPreference::H264,
+                CodecPreference::Hevc,
+            ]
+        );
+        assert!(note.contains("AV1"));
+        assert!(!codec_has_manual_encoder(&gtx1050, VideoCodec::Av1));
+
+        let neg = negotiate_codec(&gtx1050, &gtx1050, RemoteQuality::Auto, 10).expect("neg");
+        assert_eq!(neg.codec, VideoCodec::Hevc);
+        assert!(neg.encode_hw && neg.decode_hw);
     }
 }

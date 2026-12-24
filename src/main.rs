@@ -30,14 +30,15 @@ use core::net::{
 };
 use core::protocol::{CAP_REMOTE_DESKTOP, ChatScope, PeerId, PresenceStatus, VoiceSignalKind};
 use core::remote::{
-    AccelPreference, AdaptiveVideoController, CodecCaps, CodecPreference, FirstFrameWatchdog,
-    FramePushOutcome, NegotiatedCodec, REMOTE_FLAG_KEYFRAME, REMOTE_FLAG_RAW_FALLBACK,
-    REMOTE_FLAG_SW_FALLBACK, RemoteControlPayload, RemoteDiagInput, RemoteDropStats,
-    RemoteFrameHeader, RemoteQuality, RemoteRequestKind, RemoteSessionController,
+    AccelPreference, AdaptiveFeedback, AdaptiveVideoController, CodecCaps, CodecPreference,
+    FirstFrameWatchdog, FramePushOutcome, NegotiatedCodec, REMOTE_FLAG_KEYFRAME,
+    REMOTE_FLAG_RAW_FALLBACK, REMOTE_FLAG_SW_FALLBACK, RemoteControlPayload, RemoteDiagInput,
+    RemoteDropStats, RemoteFrameHeader, RemoteQuality, RemoteRequestKind, RemoteSessionController,
     RemoteSessionState, RemoteSourceInfo, RemoteSourceKind, RemoteStatsDetailInput,
-    RemoteStopReason, StaleFrameSlot, VideoCodec, WatchdogAction, explain_codec_negotiation,
-    format_codec_probe_summary, format_duration_mmss, format_remote_diagnostics,
-    format_remote_stats, format_remote_stats_detailed, negotiate_codec,
+    RemoteStopReason, StaleFrameSlot, VideoCodec, WatchdogAction, available_manual_codec_options,
+    codec_option_label, explain_codec_negotiation, format_codec_probe_summary,
+    format_duration_mmss, format_remote_diagnostics, format_remote_stats,
+    format_remote_stats_detailed, negotiate_codec,
 };
 use core::storage::{
     DELIVERY_ACKED, DELIVERY_QUEUED, DELIVERY_SENT, HistoryStore, PollRecord, ReactionSummary,
@@ -213,6 +214,7 @@ struct RemoteShared {
     active_peer_id: Option<PeerId>,
     viewer_quality: RemoteQuality,
     viewer_detached: bool,
+    show_indicator: bool,
     fps_window_start: Instant,
     fps_window_frames: u32,
     last_fps: u32,
@@ -261,6 +263,7 @@ impl Default for RemoteShared {
             active_peer_id: None,
             viewer_quality: RemoteQuality::Auto,
             viewer_detached: false,
+            show_indicator: true,
             fps_window_start: Instant::now(),
             fps_window_frames: 0,
             last_fps: 0,
@@ -357,6 +360,10 @@ fn clear_remote_ui_and_hide(ui: &MainWindow, remote: &Arc<Mutex<RemoteShared>>) 
         rs.decode_queue.clear();
     }
     if let Some(w) = vw.and_then(|x| x.upgrade()) {
+        if w.get_is_fullscreen() {
+            w.set_is_fullscreen(false);
+            w.window().set_fullscreen(false);
+        }
         let _ = w.hide();
     }
     hide_layered_pill();
@@ -2869,10 +2876,24 @@ fn apply_saved_appearance(ui: &MainWindow, cfg: &AppConfig, window_title: &str) 
     ui.invoke_set_backdrop_status(i32::from(report.effective_material), report.message.into());
 }
 
+fn build_codec_picker_options(
+    caps: &CodecCaps,
+    current: CodecPreference,
+) -> (Vec<slint::SharedString>, Vec<CodecPreference>, i32, String) {
+    let (prefs, note) = available_manual_codec_options(caps);
+    let labels = prefs
+        .iter()
+        .map(|p| slint::SharedString::from(codec_option_label(*p)))
+        .collect();
+    let idx = prefs.iter().position(|p| *p == current).unwrap_or(0) as i32;
+    (labels, prefs, idx, note)
+}
+
 fn to_settings_data(
     cfg: &AppConfig,
     downloads_fallback: &std::path::Path,
     preferred_nic_index: i32,
+    remote_codec_index: i32,
 ) -> SettingsData {
     SettingsData {
         nickname: cfg.general.nickname.clone().into(),
@@ -3010,10 +3031,11 @@ fn to_settings_data(
             PerformanceProfile::Lite => 3,
         },
         remote_enabled: cfg.remote.enabled,
-        remote_codec_index: cfg.remote.preferred_codec.to_index(),
+        remote_codec_index,
         remote_accel_index: cfg.remote.accel_preference.to_index(),
         remote_quality_index: cfg.remote.default_quality.to_index(),
         remote_show_stats: cfg.remote.show_stats_by_default,
+        remote_show_indicator: cfg.remote.show_watching_indicator,
     }
 }
 
@@ -3833,6 +3855,11 @@ fn run() -> Result<()> {
     });
     main_window.set_trusted_peers_summary(trusted_summary.into());
     main_window.set_blocked_peers_summary(blocked_summary.into());
+    let local_codec_caps = detect_local_codec_caps(CodecPreference::Auto, AccelPreference::Auto);
+    let (codec_labels, codec_raw_list, init_codec_index, codec_note) =
+        build_codec_picker_options(&local_codec_caps, config.remote.preferred_codec);
+    main_window.set_remote_codec_options(ModelRc::new(VecModel::from(codec_labels)));
+    main_window.set_remote_codec_note(codec_note.into());
     main_window.set_remote_blocked_summary(format_remote_blocked_summary(&config).into());
     main_window.set_chat_font_px(f32::from(config.appearance.chat_font_size.clamp(10, 26)));
     let init_os_dark = is_windows_dark_mode();
@@ -3874,6 +3901,7 @@ fn run() -> Result<()> {
         &config,
         &paths.downloads_dir,
         init_nic_index,
+        init_codec_index,
     ));
     main_window.invoke_set_os_dark_mode(init_os_dark);
     main_window.invoke_set_reduced_motion(is_windows_reduced_motion());
@@ -4032,6 +4060,7 @@ fn run() -> Result<()> {
 
     let shared_config = Arc::new(Mutex::new(config.clone()));
     let nic_raw_names = Arc::new(Mutex::new(nic_raw_list));
+    let codec_raw_prefs = Arc::new(Mutex::new(codec_raw_list));
     let peer_directory: Arc<Mutex<HashMap<String, PeerDirEntry>>> =
         Arc::new(Mutex::new(HashMap::new()));
     let local_dropzone_paths: Arc<Mutex<HashMap<String, PathBuf>>> =
@@ -7385,6 +7414,8 @@ fn run() -> Result<()> {
         let cfg_open = shared_config.clone();
         let dl_open = paths.downloads_dir.clone();
         let nic_open = nic_raw_names.clone();
+        let codec_open = codec_raw_prefs.clone();
+        let caps_open = local_codec_caps.clone();
         let ui_weak = main_window.as_weak();
         let title_open = window_title.clone();
         main_window.on_open_settings_requested(move || {
@@ -7394,6 +7425,11 @@ fn run() -> Result<()> {
                 if let Ok(mut guard) = nic_open.lock() {
                     *guard = raw_list;
                 }
+                let (c_labels, c_prefs, codec_idx, c_note) =
+                    build_codec_picker_options(&caps_open, cfg.remote.preferred_codec);
+                if let Ok(mut guard) = codec_open.lock() {
+                    *guard = c_prefs;
+                }
                 let (trusted_sum, blocked_sum) = summarize_privacy(&cfg);
                 if let Some(ui) = ui_weak.upgrade() {
                     ui.set_nic_options(ModelRc::new(VecModel::from(labels)));
@@ -7402,9 +7438,11 @@ fn run() -> Result<()> {
                     } else {
                         summary.into()
                     });
+                    ui.set_remote_codec_options(ModelRc::new(VecModel::from(c_labels)));
+                    ui.set_remote_codec_note(c_note.into());
                     ui.set_trusted_peers_summary(trusted_sum.into());
                     ui.set_blocked_peers_summary(blocked_sum.into());
-                    ui.set_settings(to_settings_data(&cfg, &dl_open, nic_idx));
+                    ui.set_settings(to_settings_data(&cfg, &dl_open, nic_idx, codec_idx));
                     apply_saved_appearance(&ui, &cfg, &title_open);
                 }
             }
@@ -7416,6 +7454,8 @@ fn run() -> Result<()> {
         let cfg_path = paths.config_path.clone();
         let dl_save = paths.downloads_dir.clone();
         let nic_save = nic_raw_names.clone();
+        let codec_save = codec_raw_prefs.clone();
+        let caps_save = local_codec_caps.clone();
         let prof_name = paths.profile_name.clone();
         let tray_save = tray_ctrl.clone();
         let h_save = p2p_handle.clone();
@@ -7642,10 +7682,35 @@ fn run() -> Result<()> {
                     _ => PerformanceProfile::Auto,
                 };
                 cfg.remote.enabled = s.remote_enabled;
-                cfg.remote.preferred_codec = CodecPreference::from_index(s.remote_codec_index);
+                cfg.remote.preferred_codec = codec_save
+                    .lock()
+                    .ok()
+                    .and_then(|list| {
+                        usize::try_from(s.remote_codec_index)
+                            .ok()
+                            .and_then(|i| list.get(i).copied())
+                    })
+                    .unwrap_or(CodecPreference::Auto);
                 cfg.remote.accel_preference = AccelPreference::from_index(s.remote_accel_index);
                 cfg.remote.default_quality = RemoteQuality::from_index(s.remote_quality_index);
                 cfg.remote.show_stats_by_default = s.remote_show_stats;
+                cfg.remote.show_watching_indicator = s.remote_show_indicator;
+                let pill_weak_to_hide = if let Ok(mut rs) = rem_save.lock() {
+                    rs.show_indicator = s.remote_show_indicator;
+                    if !s.remote_show_indicator {
+                        rs.pill_weak.clone()
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                if !s.remote_show_indicator {
+                    hide_layered_pill();
+                    if let Some(p) = pill_weak_to_hide.and_then(|x| x.upgrade()) {
+                        let _ = p.hide();
+                    }
+                }
 
                 register_windows_toast_identity(&cfg.notifications.toast_app_name);
                 if let Err(err) = set_windows_startup(
@@ -7687,7 +7752,13 @@ fn run() -> Result<()> {
                 if let Ok(mut guard) = nic_save.lock() {
                     *guard = raw_list;
                 }
-                let saved_settings = to_settings_data(&cfg, &dl_save, saved_nic_idx);
+                let (c_labels, c_prefs, saved_codec_idx, c_note) =
+                    build_codec_picker_options(&caps_save, cfg.remote.preferred_codec);
+                if let Ok(mut guard) = codec_save.lock() {
+                    *guard = c_prefs;
+                }
+                let saved_settings =
+                    to_settings_data(&cfg, &dl_save, saved_nic_idx, saved_codec_idx);
 
                 let mut status_msg = String::new();
                 if let Some(ui) = ui_weak.upgrade() {
@@ -7698,6 +7769,8 @@ fn run() -> Result<()> {
                     } else {
                         nic_summary.into()
                     });
+                    ui.set_remote_codec_options(ModelRc::new(VecModel::from(c_labels)));
+                    ui.set_remote_codec_note(c_note.into());
                     ui.set_settings(saved_settings);
                     ui.set_ptt_hotkey_label(new_ptt_label.into());
                     ui.set_dnd_auto_active(auto_dnd_now);
@@ -10451,6 +10524,10 @@ fn run() -> Result<()> {
                         ui.set_remote_viewer_detached(false);
                     }
                     if let Some(w) = vw_att.upgrade() {
+                        if w.get_is_fullscreen() {
+                            w.set_is_fullscreen(false);
+                            w.window().set_fullscreen(false);
+                        }
                         let _ = w.hide();
                     }
                 });
@@ -11109,7 +11186,7 @@ fn run() -> Result<()> {
                         {
                             tc.set_remote_sharing(Some(pnick.clone()));
                         }
-                        let (pill_x, pill_y, pill_min, pill_dark) = cfg_r
+                        let (pill_x, pill_y, pill_min, pill_dark, show_ind) = cfg_r
                             .lock()
                             .map(|c| {
                                 let dark = match c.appearance.theme {
@@ -11122,69 +11199,77 @@ fn run() -> Result<()> {
                                     c.remote.pill_y,
                                     c.remote.pill_minimized,
                                     dark,
+                                    c.remote.show_watching_indicator,
                                 )
                             })
-                            .unwrap_or((None, None, false, is_windows_dark_mode()));
-                        let pill_pos = pill_x.zip(pill_y);
-                        let ui_lp = ui_w.clone();
-                        let rem_lp = rem_r.clone();
-                        let p2p_lp = p2p_r.clone();
-                        let rt_lp = rt_r.clone();
-                        let cfg_lp = cfg_r.clone();
-                        let path_lp = cfg_path_pill.clone();
-                        let native_ok = show_layered_pill(
-                            &pnick,
-                            "00:00",
-                            pill_min,
-                            pill_dark,
-                            pill_pos,
-                            enumerate_monitor_work_areas(),
-                            Arc::new(move |ev| match ev {
-                                LayeredPillEvent::StopClicked => {
-                                    let u = ui_lp.clone();
-                                    let r = rem_lp.clone();
-                                    let p = p2p_lp.clone();
-                                    let rt_e = rt_lp.clone();
-                                    let _ = slint::invoke_from_event_loop(move || {
-                                        if let Some(ui) = u.upgrade() {
-                                            stop_remote_session_clean(
-                                                &ui,
-                                                &r,
-                                                &p,
-                                                &rt_e,
-                                                RemoteStopReason::UserButton,
-                                                true,
-                                            );
+                            .unwrap_or((None, None, false, is_windows_dark_mode(), true));
+                        if let Ok(mut rs) = rem_r.lock() {
+                            rs.show_indicator = show_ind;
+                        }
+                        if show_ind {
+                            let pill_pos = pill_x.zip(pill_y);
+                            let ui_lp = ui_w.clone();
+                            let rem_lp = rem_r.clone();
+                            let p2p_lp = p2p_r.clone();
+                            let rt_lp = rt_r.clone();
+                            let cfg_lp = cfg_r.clone();
+                            let path_lp = cfg_path_pill.clone();
+                            let native_ok = show_layered_pill(
+                                &pnick,
+                                "00:00",
+                                pill_min,
+                                pill_dark,
+                                pill_pos,
+                                enumerate_monitor_work_areas(),
+                                Arc::new(move |ev| match ev {
+                                    LayeredPillEvent::StopClicked => {
+                                        let u = ui_lp.clone();
+                                        let r = rem_lp.clone();
+                                        let p = p2p_lp.clone();
+                                        let rt_e = rt_lp.clone();
+                                        let _ = slint::invoke_from_event_loop(move || {
+                                            if let Some(ui) = u.upgrade() {
+                                                stop_remote_session_clean(
+                                                    &ui,
+                                                    &r,
+                                                    &p,
+                                                    &rt_e,
+                                                    RemoteStopReason::UserButton,
+                                                    true,
+                                                );
+                                            }
+                                        });
+                                    }
+                                    LayeredPillEvent::Moved { x, y } => {
+                                        if let Ok(mut c) = cfg_lp.lock() {
+                                            c.remote.pill_x = Some(x);
+                                            c.remote.pill_y = Some(y);
+                                            let _ = c.save(&path_lp);
                                         }
-                                    });
-                                }
-                                LayeredPillEvent::Moved { x, y } => {
-                                    if let Ok(mut c) = cfg_lp.lock() {
-                                        c.remote.pill_x = Some(x);
-                                        c.remote.pill_y = Some(y);
-                                        let _ = c.save(&path_lp);
                                     }
-                                }
-                                LayeredPillEvent::ModeChanged { minimized } => {
-                                    if let Ok(mut c) = cfg_lp.lock() {
-                                        c.remote.pill_minimized = minimized;
-                                        let _ = c.save(&path_lp);
+                                    LayeredPillEvent::ModeChanged { minimized } => {
+                                        if let Ok(mut c) = cfg_lp.lock() {
+                                            c.remote.pill_minimized = minimized;
+                                            let _ = c.save(&path_lp);
+                                        }
                                     }
-                                }
-                            }),
-                        );
-                        if !native_ok {
-                            let pill = make_pill();
-                            pill.set_peer_nick(pnick.clone().into());
-                            pill.set_duration_text("00:00".into());
-                            pill.set_pill_minimized(pill_min);
-                            let _ = pill.show();
-                            slint::Timer::single_shot(Duration::from_millis(40), move || {
-                                let _ = apply_pill_bounds_at(pill_x, pill_y, pill_min);
-                            });
-                            slint::Timer::single_shot(Duration::from_millis(160), move || {
-                                let _ = apply_pill_bounds_at(pill_x, pill_y, pill_min);
-                            });
+                                }),
+                            );
+                            if !native_ok {
+                                let pill = make_pill();
+                                pill.set_peer_nick(pnick.clone().into());
+                                pill.set_duration_text("00:00".into());
+                                pill.set_pill_minimized(pill_min);
+                                let _ = pill.show();
+                                slint::Timer::single_shot(Duration::from_millis(40), move || {
+                                    let _ = apply_pill_bounds_at(pill_x, pill_y, pill_min);
+                                });
+                                slint::Timer::single_shot(Duration::from_millis(160), move || {
+                                    let _ = apply_pill_bounds_at(pill_x, pill_y, pill_min);
+                                });
+                            }
+                        } else {
+                            hide_layered_pill();
                         }
                         let fallback_note = neg.fallback_notice.clone();
                         let hc = p2p_r.clone();
@@ -11454,6 +11539,7 @@ fn run() -> Result<()> {
                         RemoteSessionState::ActiveSharing { started_at, .. } => Some((
                             format_duration_mmss(now.duration_since(*started_at).as_secs()),
                             rs.pill_weak.clone(),
+                            rs.show_indicator,
                         )),
                         _ => None,
                     };
@@ -11571,17 +11657,19 @@ fn run() -> Result<()> {
                 if ui.get_remote_consent_visible() {
                     ui.set_remote_consent_secs(rem_secs as i32);
                 }
-                if let Some((dur, pw)) = share_info {
+                if let Some((dur, pw, show_ind)) = share_info {
                     ui.set_remote_share_duration(dur.clone().into());
-                    let pill_peer = ui.get_remote_share_peer().to_string();
-                    let pill_dark = match ui.get_settings().theme_index {
-                        2 => true,
-                        1 => false,
-                        _ => is_windows_dark_mode(),
-                    };
-                    update_layered_pill(&pill_peer, &dur, pill_dark);
-                    if let Some(p) = pw.and_then(|x| x.upgrade()) {
-                        p.set_duration_text(dur.into());
+                    if show_ind {
+                        let pill_peer = ui.get_remote_share_peer().to_string();
+                        let pill_dark = match ui.get_settings().theme_index {
+                            2 => true,
+                            1 => false,
+                            _ => is_windows_dark_mode(),
+                        };
+                        update_layered_pill(&pill_peer, &dur, pill_dark);
+                        if let Some(p) = pw.and_then(|x| x.upgrade()) {
+                            p.set_duration_text(dur.into());
+                        }
                     }
                 }
                 if let Some((label, vw)) = stats_info {
@@ -11769,12 +11857,19 @@ fn run() -> Result<()> {
                                     .last_feedback_sent
                                     .is_none_or(|t| now_fb.duration_since(t).as_millis() >= 500);
                                 let fb = if due {
+                                    let el_fb = rs.fps_window_start.elapsed();
+                                    let fb_fps = if el_fb >= Duration::from_secs(1) {
+                                        (rs.fps_window_frames as f32 / el_fb.as_secs_f32()).round()
+                                            as u32
+                                    } else {
+                                        rs.last_fps
+                                    };
                                     rs.last_feedback_sent = Some(now_fb);
                                     Some((
                                         from_peer,
                                         RemoteControlPayload::Feedback {
                                             session_id: header.session_id,
-                                            decoded_fps: rs.last_fps,
+                                            decoded_fps: fb_fps,
                                             decode_ms_avg: (rs.decode_ms_ema.max(0.0) * 10.0)
                                                 .round()
                                                 as u32,
@@ -14337,10 +14432,11 @@ fn run() -> Result<()> {
                             RemoteControlPayload::SourceChanged { .. } => {}
                             RemoteControlPayload::Feedback {
                                 session_id,
+                                decoded_fps,
                                 decode_ms_avg,
                                 queue_len,
+                                dropped_total,
                                 rtt_ms,
-                                ..
                             } => {
                                 if let Ok(mut rs) = remote_ui.lock()
                                     && matches!(
@@ -14354,10 +14450,14 @@ fn run() -> Result<()> {
                                     let prev_level = rs.adaptive.level();
                                     let is_hw = rs.last_enc_hw && rs.last_dec_hw;
                                     rs.adaptive.apply_feedback(
-                                        is_hw,
-                                        decode_ms_avg,
-                                        queue_len,
-                                        rtt_ms,
+                                        AdaptiveFeedback {
+                                            is_hw_pair: is_hw,
+                                            decoded_fps,
+                                            decode_ms_avg_tenths: decode_ms_avg,
+                                            queue_len,
+                                            dropped_total,
+                                            rtt_ms,
+                                        },
                                         Instant::now(),
                                     );
                                     let next_level = rs.adaptive.level();
@@ -14366,8 +14466,10 @@ fn run() -> Result<()> {
                                             session_id,
                                             prev_level,
                                             next_level,
+                                            decoded_fps,
                                             decode_ms_avg,
                                             queue_len,
+                                            dropped_total,
                                             rtt_ms,
                                             "Ajuste adaptativo de vídeo remoto"
                                         );
@@ -15104,9 +15206,20 @@ mod ui_regression_tests {
                 && rvc_src.contains("alignment: center;")
                 && rvc_src.contains("ViewerToolButton {")
         );
+        assert!(viewer_src.contains("notch-open"));
+        assert!(viewer_src.contains("notch-edge-hovered"));
+        assert!(viewer_src.contains("Volver a integrar"));
+        assert!(viewer_src.contains("Salir de pantalla completa"));
+        assert!(viewer_src.contains("visible: !root.is-fullscreen;"));
+        assert!(app_slint.contains("remote-codec-options"));
+        assert!(app_slint.contains("remote-codec-note"));
+        assert!(app_slint.contains("remote-show-indicator"));
+        assert!(theme_slint.contains("remote-show-indicator: bool,"));
         let main_rs = include_str!("main.rs");
         assert!(main_rs.contains("FramePushOutcome::DroppedOutOfOrder"));
         assert!(main_rs.contains("p2p_dec.peer_rtt_ms(&from_peer)"));
+        assert!(main_rs.contains("AdaptiveFeedback {"));
+        assert!(main_rs.contains("show_watching_indicator"));
     }
 
     #[test]

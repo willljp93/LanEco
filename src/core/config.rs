@@ -68,6 +68,7 @@ pub struct RemoteAssistanceConfig {
     pub pill_x: Option<i32>,
     pub pill_y: Option<i32>,
     pub pill_minimized: bool,
+    pub show_watching_indicator: bool,
 }
 
 impl Default for RemoteAssistanceConfig {
@@ -82,6 +83,7 @@ impl Default for RemoteAssistanceConfig {
             pill_x: None,
             pill_y: None,
             pill_minimized: false,
+            show_watching_indicator: true,
         }
     }
 }
@@ -1274,5 +1276,20 @@ blur_intensity = 0
         assert_eq!(parsed.remote.pill_x, Some(912));
         assert_eq!(parsed.remote.pill_y, Some(640));
         assert!(parsed.remote.pill_minimized);
+    }
+
+    #[test]
+    fn watching_indicator_defaults_true_and_persists_false() {
+        let def = RemoteAssistanceConfig::default();
+        assert!(def.show_watching_indicator);
+
+        let legacy: AppConfig = toml::from_str("[remote]\nenabled = true\n").expect("legacy");
+        assert!(legacy.remote.show_watching_indicator);
+
+        let mut cfg = AppConfig::default();
+        cfg.remote.show_watching_indicator = false;
+        let raw = toml::to_string(&cfg).expect("serializar config indicator");
+        let parsed: AppConfig = toml::from_str(&raw).expect("deserializar config indicator");
+        assert!(!parsed.remote.show_watching_indicator);
     }
 }

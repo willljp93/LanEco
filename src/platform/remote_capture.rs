@@ -921,8 +921,11 @@ mod impl_os {
                 probe_mft_kind(codec, MFT_CATEGORY_VIDEO_ENCODER, g, true, true);
             let (hw_dec, hw_dec_msg) =
                 probe_mft_kind(codec, MFT_CATEGORY_VIDEO_DECODER, g, false, true);
-            let (sw_enc, sw_enc_msg) =
-                probe_mft_kind(codec, MFT_CATEGORY_VIDEO_ENCODER, g, true, false);
+            let (sw_enc, sw_enc_msg) = if codec == VideoCodec::Av1 {
+                (false, "AV1 solo hardware".to_string())
+            } else {
+                probe_mft_kind(codec, MFT_CATEGORY_VIDEO_ENCODER, g, true, false)
+            };
             let (sw_dec, sw_dec_msg) =
                 probe_mft_kind(codec, MFT_CATEGORY_VIDEO_DECODER, g, false, false);
             if should_log {

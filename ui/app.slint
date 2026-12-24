@@ -201,6 +201,8 @@ export component MainWindow inherits Window {
     in property <[RemoteSourceItem]> remote-sources: [];
     in-out property <int> remote-selected-source-idx: 0;
     in property <string> remote-blocked-summary: "Ninguno";
+    in property <[string]> remote-codec-options: ["Automático (AV1 > HEVC > H.264)", "H.264", "HEVC / H.265"];
+    in property <string> remote-codec-note: "";
 
     callback send-input(string);
     callback typing-edited(string);
@@ -4976,10 +4978,17 @@ export component MainWindow inherits Window {
                                             min-width: 0px;
                                             horizontal-stretch: 1;
                                             dropdown-key: "cfg-remote-codec";
-                                            model: ["Automático (AV1 > HEVC > H.264)", "H.264", "HEVC / H.265", "AV1"];
+                                            model: root.remote-codec-options;
                                             current-index <=> root.settings.remote-codec-index;
                                             selected => { root.settings-dirty = true; }
                                         }
+                                    }
+
+                                    if root.remote-codec-note != "": Text {
+                                        text: root.remote-codec-note;
+                                        color: Theme.text-muted;
+                                        font-size: Theme.type-caption;
+                                        wrap: word-wrap;
                                     }
 
                                     HorizontalLayout {
@@ -5025,6 +5034,12 @@ export component MainWindow inherits Window {
                                     SettingCheckBox {
                                         text: "Mostrar estadísticas técnicas al abrir el visor";
                                         checked <=> root.settings.remote-show-stats;
+                                        toggled => { root.settings-dirty = true; }
+                                    }
+
+                                    SettingCheckBox {
+                                        text: "Mostrar indicador flotante «te están viendo» al compartir pantalla";
+                                        checked <=> root.settings.remote-show-indicator;
                                         toggled => { root.settings-dirty = true; }
                                     }
 
@@ -6357,6 +6372,31 @@ export component RemoteViewerWindow inherits Window {
     private property <string> tip-text: "";
     private property <length> tip-x: 0px;
     private property <length> tip-y: 0px;
+    private property <bool> notch-open: false;
+    private property <bool> notch-edge-hovered: false;
+    private property <bool> notch-bar-hovered: false;
+    private property <bool> notch-btn-hovered: false;
+
+    changed is-fullscreen => {
+        if (!self.is-fullscreen) {
+            self.notch-open = false;
+            self.notch-edge-hovered = false;
+            self.notch-bar-hovered = false;
+            self.notch-btn-hovered = false;
+            notch-hide-timer.running = false;
+        }
+    }
+
+    notch-hide-timer := Timer {
+        interval: 700ms;
+        running: false;
+        triggered => {
+            if (!root.notch-bar-hovered && !root.notch-btn-hovered && !root.notch-edge-hovered) {
+                root.notch-open = false;
+            }
+            self.running = false;
+        }
+    }
 
     callback attach-requested();
     callback stop-requested();
@@ -6390,6 +6430,7 @@ export component RemoteViewerWindow inherits Window {
         }
 
         Rectangle {
+            visible: !root.is-fullscreen;
             x: 0px;
             y: 0px;
             width: parent.width;
@@ -6520,6 +6561,7 @@ export component RemoteViewerWindow inherits Window {
         }
 
         Rectangle {
+            visible: !root.is-fullscreen;
             x: 0px;
             y: 44px;
             width: parent.width;
@@ -6529,9 +6571,9 @@ export component RemoteViewerWindow inherits Window {
 
         Rectangle {
             x: 0px;
-            y: 45px;
+            y: root.is-fullscreen ? 0px : 45px;
             width: parent.width;
-            height: Math.max(0px, parent.height - 90px);
+            height: root.is-fullscreen ? parent.height : Math.max(0px, parent.height - 90px);
             background: Theme.is-dark ? #0B0D12 : #111827;
             clip: true;
 
@@ -6582,6 +6624,7 @@ export component RemoteViewerWindow inherits Window {
         }
 
         Rectangle {
+            visible: !root.is-fullscreen;
             x: 0px;
             y: parent.height - 45px;
             width: parent.width;
@@ -6590,6 +6633,7 @@ export component RemoteViewerWindow inherits Window {
         }
 
         Rectangle {
+            visible: !root.is-fullscreen;
             x: 0px;
             y: parent.height - 44px;
             width: parent.width;
@@ -6688,6 +6732,224 @@ export component RemoteViewerWindow inherits Window {
                                     selected: root.quality-index == 3;
                                     clicked => { root.quality-index = 3; root.quality-changed(3); }
                                     hover-changed(s, t, x, y) => { root.update-tip(s, t, x, y - 34px); }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if root.is-fullscreen: Rectangle {
+            x: (parent.width - 360px) / 2;
+            y: 0px;
+            width: 360px;
+            height: 14px;
+            background: transparent;
+
+            TouchArea {
+                changed has-hover => {
+                    root.notch-edge-hovered = self.has-hover;
+                    if (self.has-hover) {
+                        notch-hide-timer.running = false;
+                        root.notch-open = true;
+                    } else {
+                        notch-hide-timer.running = true;
+                    }
+                }
+            }
+        }
+
+        if root.is-fullscreen && !root.notch-open: Rectangle {
+            x: (parent.width - 108px) / 2;
+            y: 0px;
+            width: 108px;
+            height: 7px;
+            border-bottom-left-radius: 7px;
+            border-bottom-right-radius: 7px;
+            background: #0F172ACC;
+            border-width: 1px;
+            border-color: #FFFFFF2A;
+            Rectangle {
+                x: (parent.width - 36px) / 2;
+                y: 2px;
+                width: 36px;
+                height: 2px;
+                border-radius: 1px;
+                background: #FFFFFFAA;
+            }
+        }
+
+        if root.is-fullscreen: Rectangle {
+            x: (parent.width - self.width) / 2;
+            y: root.notch-open ? 0px : -48px;
+            width: Math.min(parent.width - 24px, notch-row.preferred-width + 20px);
+            height: 42px;
+            border-bottom-left-radius: Theme.radius-lg;
+            border-bottom-right-radius: Theme.radius-lg;
+            background: #0F172AE8;
+            border-width: 1px;
+            border-color: #FFFFFF2B;
+            opacity: root.notch-open ? 1.0 : 0.0;
+            animate y { duration: 160ms; easing: ease-out; }
+            animate opacity { duration: 140ms; easing: ease-out; }
+
+            notch-bar-ta := TouchArea {
+                changed has-hover => {
+                    root.notch-bar-hovered = self.has-hover;
+                    if (self.has-hover) {
+                        notch-hide-timer.running = false;
+                    } else {
+                        notch-hide-timer.running = true;
+                    }
+                }
+            }
+
+            notch-row := HorizontalLayout {
+                x: 0px;
+                y: 0px;
+                width: 100%;
+                height: 100%;
+                padding-left: 10px;
+                padding-right: 10px;
+                spacing: 8px;
+                alignment: center;
+
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        height: 30px;
+                        preferred-width: notch-att-row.preferred-width;
+                        border-radius: Theme.radius-md;
+                        background: notch-att-ta.pressed ? #FFFFFF33 : notch-att-ta.has-hover ? #FFFFFF22 : #FFFFFF12;
+                        animate background { duration: Theme.dur-fast; easing: ease-out; }
+                        notch-att-row := HorizontalLayout {
+                            width: 100%;
+                            height: 100%;
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            spacing: 5px;
+                            alignment: center;
+                            VerticalLayout {
+                                alignment: center;
+                                FluentIcon {
+                                    width: 13px;
+                                    height: 13px;
+                                    icon-name: "arrow-left";
+                                    icon-color: #F8FAFC;
+                                }
+                            }
+                            Text {
+                                text: "Volver a integrar";
+                                color: #F8FAFC;
+                                font-size: 12px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                            }
+                        }
+                        notch-att-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.attach-requested(); }
+                            changed has-hover => {
+                                root.notch-btn-hovered = self.has-hover;
+                                if (self.has-hover) {
+                                    notch-hide-timer.running = false;
+                                } else {
+                                    notch-hide-timer.running = true;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        height: 30px;
+                        preferred-width: notch-exit-row.preferred-width;
+                        border-radius: Theme.radius-md;
+                        background: notch-exit-ta.pressed ? #FFFFFF33 : notch-exit-ta.has-hover ? #FFFFFF22 : #FFFFFF12;
+                        animate background { duration: Theme.dur-fast; easing: ease-out; }
+                        notch-exit-row := HorizontalLayout {
+                            width: 100%;
+                            height: 100%;
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            spacing: 5px;
+                            alignment: center;
+                            VerticalLayout {
+                                alignment: center;
+                                FluentIcon {
+                                    width: 13px;
+                                    height: 13px;
+                                    icon-name: "minimize";
+                                    icon-color: #F8FAFC;
+                                }
+                            }
+                            Text {
+                                text: "Salir de pantalla completa";
+                                color: #F8FAFC;
+                                font-size: 12px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                            }
+                        }
+                        notch-exit-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.toggle-fullscreen-requested(); }
+                            changed has-hover => {
+                                root.notch-btn-hovered = self.has-hover;
+                                if (self.has-hover) {
+                                    notch-hide-timer.running = false;
+                                } else {
+                                    notch-hide-timer.running = true;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        height: 30px;
+                        preferred-width: notch-stop-row.preferred-width;
+                        border-radius: Theme.radius-md;
+                        background: notch-stop-ta.pressed ? #B91C1C : notch-stop-ta.has-hover ? #DC2626 : #EF4444;
+                        animate background { duration: Theme.dur-fast; easing: ease-out; }
+                        notch-stop-row := HorizontalLayout {
+                            width: 100%;
+                            height: 100%;
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            spacing: 5px;
+                            alignment: center;
+                            VerticalLayout {
+                                alignment: center;
+                                FluentIcon {
+                                    width: 13px;
+                                    height: 13px;
+                                    icon-name: "stop";
+                                    icon-color: #FFFFFF;
+                                }
+                            }
+                            Text {
+                                text: "Desconectar";
+                                color: #FFFFFF;
+                                font-size: 12px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                            }
+                        }
+                        notch-stop-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.stop-requested(); }
+                            changed has-hover => {
+                                root.notch-btn-hovered = self.has-hover;
+                                if (self.has-hover) {
+                                    notch-hide-timer.running = false;
+                                } else {
+                                    notch-hide-timer.running = true;
                                 }
                             }
                         }
