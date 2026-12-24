@@ -211,11 +211,14 @@ export component TransferPanel inherits Rectangle {
                 }
             }
 
-            IconButton {
-                icon-name: "close";
-                icon-size: 16px;
-                tooltip: "Ocultar panel lateral derecho";
-                clicked => { root.close-requested(); }
+            VerticalLayout {
+                alignment: center;
+                IconButton {
+                    icon-name: "close";
+                    icon-size: 16px;
+                    tooltip: "Ocultar panel lateral derecho";
+                    clicked => { root.close-requested(); }
+                }
             }
         }
 
@@ -464,13 +467,16 @@ export component TransferPanel inherits Rectangle {
                                 overflow: elide;
                                 vertical-alignment: center;
                             }
-                            IconButton {
-                                width: 26px;
-                                height: 26px;
-                                icon-size: 14px;
-                                icon-name: "copy";
-                                tooltip: "Copiar tu identificador";
-                                clicked => { root.copy-peer-id-clicked(); }
+                            VerticalLayout {
+                                alignment: center;
+                                IconButton {
+                                    width: 26px;
+                                    height: 26px;
+                                    icon-size: 14px;
+                                    icon-name: "copy";
+                                    tooltip: "Copiar tu identificador";
+                                    clicked => { root.copy-peer-id-clicked(); }
+                                }
                             }
                         }
 

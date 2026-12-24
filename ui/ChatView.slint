@@ -1815,6 +1815,8 @@ export component ChatView inherits Rectangle {
                                         border-color: Theme.border-strong;
                                         animate background { duration: Theme.dur-fast; easing: ease-out; }
                                         rv-reattach-row := HorizontalLayout {
+                                            width: 100%;
+                                            height: 100%;
                                             padding-left: 10px;
                                             padding-right: 10px;
                                             spacing: 6px;
@@ -1921,36 +1923,39 @@ export component ChatView inherits Rectangle {
                                             }
                                         }
 
-                                        HorizontalLayout {
-                                            spacing: 5px;
+                                        VerticalLayout {
                                             alignment: center;
-                                            ViewerToolButton {
-                                                icon-name: "poll";
-                                                tooltip: root.remote-viewer-show-stats ? "Ocultar estadísticas" : "Mostrar estadísticas";
-                                                active: root.remote-viewer-show-stats;
-                                                clicked => { root.remote-toggle-stats-clicked(); }
-                                                hover-changed(s, t, x, y) => { root.viewer-hover-tip(s, t, x, y); }
-                                            }
-                                            ViewerToolButton {
-                                                icon-name: root.remote-viewer-maximized ? "minimize" : "maximize";
-                                                tooltip: root.remote-viewer-maximized ? "Restaurar vista previa" : "Maximizar en el chat";
-                                                active: root.remote-viewer-maximized;
-                                                clicked => { root.remote-viewer-maximized = !root.remote-viewer-maximized; }
-                                                hover-changed(s, t, x, y) => { root.viewer-hover-tip(s, t, x, y); }
-                                            }
-                                            ViewerToolButton {
-                                                icon-name: "external";
-                                                tooltip: "Separar a ventana propia";
-                                                clicked => { root.remote-detach-viewer-clicked(); }
-                                                hover-changed(s, t, x, y) => { root.viewer-hover-tip(s, t, x, y); }
-                                            }
-                                            ViewerToolButton {
-                                                icon-name: "stop";
-                                                label: "Desconectar";
-                                                tooltip: "Terminar la sesión remota";
-                                                danger: true;
-                                                clicked => { root.remote-stop-clicked(); }
-                                                hover-changed(s, t, x, y) => { root.viewer-hover-tip(s, t, x, y); }
+                                            HorizontalLayout {
+                                                spacing: 5px;
+                                                alignment: center;
+                                                ViewerToolButton {
+                                                    icon-name: "poll";
+                                                    tooltip: root.remote-viewer-show-stats ? "Ocultar estadísticas" : "Mostrar estadísticas";
+                                                    active: root.remote-viewer-show-stats;
+                                                    clicked => { root.remote-toggle-stats-clicked(); }
+                                                    hover-changed(s, t, x, y) => { root.viewer-hover-tip(s, t, x, y); }
+                                                }
+                                                ViewerToolButton {
+                                                    icon-name: root.remote-viewer-maximized ? "minimize" : "maximize";
+                                                    tooltip: root.remote-viewer-maximized ? "Restaurar vista previa" : "Maximizar en el chat";
+                                                    active: root.remote-viewer-maximized;
+                                                    clicked => { root.remote-viewer-maximized = !root.remote-viewer-maximized; }
+                                                    hover-changed(s, t, x, y) => { root.viewer-hover-tip(s, t, x, y); }
+                                                }
+                                                ViewerToolButton {
+                                                    icon-name: "external";
+                                                    tooltip: "Separar a ventana propia";
+                                                    clicked => { root.remote-detach-viewer-clicked(); }
+                                                    hover-changed(s, t, x, y) => { root.viewer-hover-tip(s, t, x, y); }
+                                                }
+                                                ViewerToolButton {
+                                                    icon-name: "stop";
+                                                    label: "Desconectar";
+                                                    tooltip: "Terminar la sesión remota";
+                                                    danger: true;
+                                                    clicked => { root.remote-stop-clicked(); }
+                                                    hover-changed(s, t, x, y) => { root.viewer-hover-tip(s, t, x, y); }
+                                                }
                                             }
                                         }
                                     }
@@ -2029,44 +2034,47 @@ export component ChatView inherits Rectangle {
                                         spacing: 8px;
                                         alignment: space-between;
 
-                                        HorizontalLayout {
-                                            spacing: 4px;
+                                        VerticalLayout {
                                             alignment: center;
-                                            ViewerToolButton {
-                                                icon-name: root.remote-viewer-fit ? "maximize" : "monitor";
-                                                label: root.remote-viewer-fit ? "1:1" : "Ajustar";
-                                                tooltip: root.remote-viewer-fit
-                                                    ? "Cambiar a escala 1:1 para activar el zoom"
-                                                    : "Ajustar la imagen al ancho del visor";
-                                                clicked => {
-                                                    root.remote-viewer-fit = !root.remote-viewer-fit;
-                                                    if (root.remote-viewer-fit) {
-                                                        root.remote-viewer-zoom = 1.0;
+                                            HorizontalLayout {
+                                                spacing: 4px;
+                                                alignment: center;
+                                                ViewerToolButton {
+                                                    icon-name: root.remote-viewer-fit ? "maximize" : "monitor";
+                                                    label: root.remote-viewer-fit ? "1:1" : "Ajustar";
+                                                    tooltip: root.remote-viewer-fit
+                                                        ? "Cambiar a escala 1:1 para activar el zoom"
+                                                        : "Ajustar la imagen al ancho del visor";
+                                                    clicked => {
+                                                        root.remote-viewer-fit = !root.remote-viewer-fit;
+                                                        if (root.remote-viewer-fit) {
+                                                            root.remote-viewer-zoom = 1.0;
+                                                        }
                                                     }
+                                                    hover-changed(s, t, x, y) => { root.viewer-hover-tip(s, t, x, y); }
                                                 }
-                                                hover-changed(s, t, x, y) => { root.viewer-hover-tip(s, t, x, y); }
-                                            }
-                                            ViewerToolButton {
-                                                label: "−";
-                                                tooltip: root.remote-viewer-fit
-                                                    ? "Zoom disponible al pulsar 1:1"
-                                                    : "Reducir zoom";
-                                                enabled: !root.remote-viewer-fit;
-                                                clicked => {
-                                                    root.remote-viewer-zoom = Math.max(0.5, root.remote-viewer-zoom - 0.25);
+                                                ViewerToolButton {
+                                                    label: "−";
+                                                    tooltip: root.remote-viewer-fit
+                                                        ? "Zoom disponible al pulsar 1:1"
+                                                        : "Reducir zoom";
+                                                    enabled: !root.remote-viewer-fit;
+                                                    clicked => {
+                                                        root.remote-viewer-zoom = Math.max(0.5, root.remote-viewer-zoom - 0.25);
+                                                    }
+                                                    hover-changed(s, t, x, y) => { root.viewer-hover-tip(s, t, x, y); }
                                                 }
-                                                hover-changed(s, t, x, y) => { root.viewer-hover-tip(s, t, x, y); }
-                                            }
-                                            ViewerToolButton {
-                                                label: "+";
-                                                tooltip: root.remote-viewer-fit
-                                                    ? "Zoom disponible al pulsar 1:1"
-                                                    : "Aumentar zoom";
-                                                enabled: !root.remote-viewer-fit;
-                                                clicked => {
-                                                    root.remote-viewer-zoom = Math.min(3.0, root.remote-viewer-zoom + 0.25);
+                                                ViewerToolButton {
+                                                    label: "+";
+                                                    tooltip: root.remote-viewer-fit
+                                                        ? "Zoom disponible al pulsar 1:1"
+                                                        : "Aumentar zoom";
+                                                    enabled: !root.remote-viewer-fit;
+                                                    clicked => {
+                                                        root.remote-viewer-zoom = Math.min(3.0, root.remote-viewer-zoom + 0.25);
+                                                    }
+                                                    hover-changed(s, t, x, y) => { root.viewer-hover-tip(s, t, x, y); }
                                                 }
-                                                hover-changed(s, t, x, y) => { root.viewer-hover-tip(s, t, x, y); }
                                             }
                                         }
 
@@ -2234,27 +2242,36 @@ export component ChatView inherits Rectangle {
                             horizontal-stretch: 1;
                             vertical-alignment: center;
                         }
-                        IconButton {
-                            width: 26px;
-                            height: 26px;
-                            icon-size: 14px;
-                            icon-name: "chevron-up";
-                            enabled: root.in-chat-match-count > 0;
-                            tooltip: "Coincidencia anterior";
-                            clicked => { root.in-chat-search-prev(); }
+                        VerticalLayout {
+                            alignment: center;
+                            IconButton {
+                                width: 26px;
+                                height: 26px;
+                                icon-size: 14px;
+                                icon-name: "chevron-up";
+                                enabled: root.in-chat-match-count > 0;
+                                tooltip: "Coincidencia anterior";
+                                clicked => { root.in-chat-search-prev(); }
+                            }
                         }
-                        IconButton {
-                            width: 26px;
-                            height: 26px;
-                            icon-size: 14px;
-                            icon-name: "chevron-down";
-                            enabled: root.in-chat-match-count > 0;
-                            tooltip: "Siguiente coincidencia";
-                            clicked => { root.in-chat-search-next(); }
+                        VerticalLayout {
+                            alignment: center;
+                            IconButton {
+                                width: 26px;
+                                height: 26px;
+                                icon-size: 14px;
+                                icon-name: "chevron-down";
+                                enabled: root.in-chat-match-count > 0;
+                                tooltip: "Siguiente coincidencia";
+                                clicked => { root.in-chat-search-next(); }
+                            }
                         }
-                        Button {
-                            text: "Global";
-                            clicked => { root.open-global-search-clicked(); }
+                        VerticalLayout {
+                            alignment: center;
+                            Button {
+                                text: "Global";
+                                clicked => { root.open-global-search-clicked(); }
+                            }
                         }
                     }
                 }
@@ -2575,15 +2592,18 @@ export component ChatView inherits Rectangle {
                         horizontal-stretch: 1;
                         vertical-alignment: center;
                     }
-                    IconButton {
-                        width: 24px;
-                        height: 24px;
-                        icon-size: 13px;
-                        icon-name: "close";
-                        tooltip: "Cancelar respuesta";
-                        clicked => {
-                            root.reply-to-id = 0;
-                            root.reply-to-preview = "";
+                    VerticalLayout {
+                        alignment: center;
+                        IconButton {
+                            width: 24px;
+                            height: 24px;
+                            icon-size: 13px;
+                            icon-name: "close";
+                            tooltip: "Cancelar respuesta";
+                            clicked => {
+                                root.reply-to-id = 0;
+                                root.reply-to-preview = "";
+                            }
                         }
                     }
                 }
@@ -2758,77 +2778,93 @@ export component ChatView inherits Rectangle {
                         }
                     }
 
-                    if root.voice-call-state == 3: IconButton {
-                        width: 30px;
-                        height: 30px;
-                        icon-size: 15px;
-                        icon-name: root.voice-call-muted ? "mic-off" : "mic";
-                        active: root.voice-call-muted;
-                        danger: root.voice-call-muted;
-                        tooltip: root.voice-call-muted ? "Activar micrófono" : "Silenciar micrófono";
-                        clicked => { root.toggle-voice-mute-clicked(); }
-                    }
-
-                    if root.voice-call-state == 3: Rectangle {
-                        height: 28px;
-                        border-radius: Theme.radius-sm;
-                        background: root.voice-call-ptt-mode ? Theme.bg-selected : Theme.surface-med;
-                        border-width: 1px;
-                        border-color: root.voice-call-ptt-mode ? Theme.accent-ink : Theme.border-subtle;
-                        HorizontalLayout {
-                            padding-left: 8px;
-                            padding-right: 8px;
-                            Text {
-                                text: root.voice-call-ptt-mode ? ("Pulsar para hablar (" + root.ptt-hotkey-label + ")") : "Micrófono libre";
-                                color: root.voice-call-ptt-mode ? Theme.accent-ink : Theme.text-primary;
-                                font-size: Theme.type-caption;
-                                font-weight: 700;
-                                vertical-alignment: center;
-                            }
-                        }
-                        TouchArea {
-                            mouse-cursor: pointer;
-                            clicked => { root.toggle-voice-ptt-mode-clicked(); }
+                    if root.voice-call-state == 3: VerticalLayout {
+                        alignment: center;
+                        IconButton {
+                            width: 30px;
+                            height: 30px;
+                            icon-size: 15px;
+                            icon-name: root.voice-call-muted ? "mic-off" : "mic";
+                            active: root.voice-call-muted;
+                            danger: root.voice-call-muted;
+                            tooltip: root.voice-call-muted ? "Activar micrófono" : "Silenciar micrófono";
+                            clicked => { root.toggle-voice-mute-clicked(); }
                         }
                     }
 
-                    if root.voice-call-state == 3 && root.voice-call-ptt-mode: Rectangle {
-                        height: 28px;
-                        border-radius: Theme.radius-sm;
-                        background: root.voice-call-ptt-held ? Theme.accent : Theme.surface-high;
-                        border-width: 1px;
-                        border-color: Theme.accent-ink;
-                        HorizontalLayout {
-                            padding-left: 10px;
-                            padding-right: 10px;
-                            Text {
-                                text: root.voice-call-ptt-held ? "Hablando..." : (root.width < 460px ? "Hablar" : "Mantener para hablar");
-                                color: root.voice-call-ptt-held ? Theme.accent-fg : Theme.accent-ink;
-                                font-size: Theme.type-caption;
-                                font-weight: 700;
-                                vertical-alignment: center;
+                    if root.voice-call-state == 3: VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            height: 28px;
+                            border-radius: Theme.radius-sm;
+                            background: root.voice-call-ptt-mode ? Theme.bg-selected : Theme.surface-med;
+                            border-width: 1px;
+                            border-color: root.voice-call-ptt-mode ? Theme.accent-ink : Theme.border-subtle;
+                            HorizontalLayout {
+                                width: 100%;
+                                height: 100%;
+                                padding-left: 8px;
+                                padding-right: 8px;
+                                Text {
+                                    text: root.voice-call-ptt-mode ? ("Pulsar para hablar (" + root.ptt-hotkey-label + ")") : "Micrófono libre";
+                                    color: root.voice-call-ptt-mode ? Theme.accent-ink : Theme.text-primary;
+                                    font-size: Theme.type-caption;
+                                    font-weight: 700;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.toggle-voice-ptt-mode-clicked(); }
                             }
                         }
-                        TouchArea {
-                            mouse-cursor: pointer;
-                            pointer-event(ev) => {
-                                if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
-                                    root.set-voice-ptt-held(true);
-                                } else if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
-                                    root.set-voice-ptt-held(false);
+                    }
+
+                    if root.voice-call-state == 3 && root.voice-call-ptt-mode: VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            height: 28px;
+                            border-radius: Theme.radius-sm;
+                            background: root.voice-call-ptt-held ? Theme.accent : Theme.surface-high;
+                            border-width: 1px;
+                            border-color: Theme.accent-ink;
+                            HorizontalLayout {
+                                width: 100%;
+                                height: 100%;
+                                padding-left: 10px;
+                                padding-right: 10px;
+                                Text {
+                                    text: root.voice-call-ptt-held ? "Hablando..." : (root.width < 460px ? "Hablar" : "Mantener para hablar");
+                                    color: root.voice-call-ptt-held ? Theme.accent-fg : Theme.accent-ink;
+                                    font-size: Theme.type-caption;
+                                    font-weight: 700;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            TouchArea {
+                                mouse-cursor: pointer;
+                                pointer-event(ev) => {
+                                    if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
+                                        root.set-voice-ptt-held(true);
+                                    } else if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
+                                        root.set-voice-ptt-held(false);
+                                    }
                                 }
                             }
                         }
                     }
 
-                    if root.voice-call-state == 1 || root.voice-call-state == 3: IconButton {
-                        width: 30px;
-                        height: 30px;
-                        icon-size: 15px;
-                        icon-name: "phone-off";
-                        danger: true;
-                        tooltip: "Colgar llamada";
-                        clicked => { root.hangup-voice-call-clicked(); }
+                    if root.voice-call-state == 1 || root.voice-call-state == 3: VerticalLayout {
+                        alignment: center;
+                        IconButton {
+                            width: 30px;
+                            height: 30px;
+                            icon-size: 15px;
+                            icon-name: "phone-off";
+                            danger: true;
+                            tooltip: "Colgar llamada";
+                            clicked => { root.hangup-voice-call-clicked(); }
+                        }
                     }
                 }
             }
@@ -3829,42 +3865,50 @@ export component ChatView inherits Rectangle {
                     horizontal-stretch: 1;
                     vertical-alignment: center;
                 }
-                if !root.emoji-reaction-mode: Rectangle {
-                    height: 26px;
-                    border-radius: Theme.radius-sm;
-                    background: win-em-touch.has-hover ? Theme.bg-hover : Theme.surface-med;
-                    border-width: 1px;
-                    border-color: Theme.border-subtle;
-                    HorizontalLayout {
-                        padding-left: Theme.space-2;
-                        padding-right: Theme.space-2;
-                        Text {
-                            text: "Windows (Win+.)";
-                            color: Theme.accent-ink;
-                            font-size: Theme.type-caption;
-                            font-weight: 600;
-                            vertical-alignment: center;
+                if !root.emoji-reaction-mode: VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        height: 26px;
+                        border-radius: Theme.radius-sm;
+                        background: win-em-touch.has-hover ? Theme.bg-hover : Theme.surface-med;
+                        border-width: 1px;
+                        border-color: Theme.border-subtle;
+                        HorizontalLayout {
+                            width: 100%;
+                            height: 100%;
+                            padding-left: Theme.space-2;
+                            padding-right: Theme.space-2;
+                            Text {
+                                text: "Windows (Win+.)";
+                                color: Theme.accent-ink;
+                                font-size: Theme.type-caption;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                            }
                         }
-                    }
-                    win-em-touch := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => {
-                            root.show-emoji-picker = false;
-                            root.emoji-reaction-mode = false;
-                            msg-input.focus();
-                            root.native-emoji-clicked();
+                        win-em-touch := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.show-emoji-picker = false;
+                                root.emoji-reaction-mode = false;
+                                msg-input.focus();
+                                root.native-emoji-clicked();
+                            }
                         }
                     }
                 }
-                IconButton {
-                    width: 26px;
-                    height: 26px;
-                    icon-size: 13px;
-                    icon-name: "close";
-                    tooltip: "Cerrar panel de emojis";
-                    clicked => {
-                        root.show-emoji-picker = false;
-                        root.emoji-reaction-mode = false;
+                VerticalLayout {
+                    alignment: center;
+                    IconButton {
+                        width: 26px;
+                        height: 26px;
+                        icon-size: 13px;
+                        icon-name: "close";
+                        tooltip: "Cerrar panel de emojis";
+                        clicked => {
+                            root.show-emoji-picker = false;
+                            root.emoji-reaction-mode = false;
+                        }
                     }
                 }
             }

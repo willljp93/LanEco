@@ -120,29 +120,38 @@ export component Sidebar inherits Rectangle {
                     }
                 }
 
-                IconButton {
-                    width: 30px;
-                    height: 30px;
-                    icon-size: 15px;
-                    icon-name: "search";
-                    tooltip: "Buscar en todas las conversaciones (Ctrl+K)";
-                    clicked => { root.open-global-search-clicked(); }
+                VerticalLayout {
+                    alignment: center;
+                    IconButton {
+                        width: 30px;
+                        height: 30px;
+                        icon-size: 15px;
+                        icon-name: "search";
+                        tooltip: "Buscar en todas las conversaciones (Ctrl+K)";
+                        clicked => { root.open-global-search-clicked(); }
+                    }
                 }
-                IconButton {
-                    width: 30px;
-                    height: 30px;
-                    icon-size: 16px;
-                    icon-name: "settings";
-                    tooltip: "Abrir Ajustes de LanEco";
-                    clicked => { root.open-settings-clicked(); }
+                VerticalLayout {
+                    alignment: center;
+                    IconButton {
+                        width: 30px;
+                        height: 30px;
+                        icon-size: 16px;
+                        icon-name: "settings";
+                        tooltip: "Abrir Ajustes de LanEco";
+                        clicked => { root.open-settings-clicked(); }
+                    }
                 }
-                if root.overlay-mode: IconButton {
-                    width: 30px;
-                    height: 30px;
-                    icon-size: 14px;
-                    icon-name: "close";
-                    tooltip: "Ocultar barra lateral";
-                    clicked => { root.close-requested(); }
+                if root.overlay-mode: VerticalLayout {
+                    alignment: center;
+                    IconButton {
+                        width: 30px;
+                        height: 30px;
+                        icon-size: 14px;
+                        icon-name: "close";
+                        tooltip: "Ocultar barra lateral";
+                        clicked => { root.close-requested(); }
+                    }
                 }
             }
 
@@ -303,17 +312,20 @@ export component Sidebar inherits Rectangle {
                                 }
                             }
                         }
-                        IconButton {
-                            width: Theme.ctrl-sm;
-                            height: Theme.ctrl-sm;
-                            icon-size: 14px;
-                            icon-name: "check";
-                            active: root.status-message != root.last-committed-status;
-                            tooltip: "Guardar estado rápido";
-                            clicked => {
-                                root.last-committed-status = root.status-message;
-                                quick-status-blur.focus();
-                                root.status-saved(root.status-index, root.status-message);
+                        VerticalLayout {
+                            alignment: center;
+                            IconButton {
+                                width: Theme.ctrl-sm;
+                                height: Theme.ctrl-sm;
+                                icon-size: 14px;
+                                icon-name: "check";
+                                active: root.status-message != root.last-committed-status;
+                                tooltip: "Guardar estado rápido";
+                                clicked => {
+                                    root.last-committed-status = root.status-message;
+                                    quick-status-blur.focus();
+                                    root.status-saved(root.status-index, root.status-message);
+                                }
                             }
                         }
                     }
@@ -333,13 +345,16 @@ export component Sidebar inherits Rectangle {
                         horizontal-stretch: 1;
                         title: "CANALES";
                     }
-                    IconButton {
-                        width: 26px;
-                        height: 26px;
-                        icon-size: 15px;
-                        icon-name: "plus";
-                        tooltip: "Unirse o crear un canal/grupo";
-                        clicked => { root.open-join-channel(); }
+                    VerticalLayout {
+                        alignment: center;
+                        IconButton {
+                            width: 26px;
+                            height: 26px;
+                            icon-size: 15px;
+                            icon-name: "plus";
+                            tooltip: "Unirse o crear un canal/grupo";
+                            clicked => { root.open-join-channel(); }
+                        }
                     }
                 }
 
@@ -517,13 +532,16 @@ export component Sidebar inherits Rectangle {
                         horizontal-stretch: 1;
                         title: "CONTACTOS EN LÍNEA (" + root.peers.length + ")";
                     }
-                    IconButton {
-                        width: 26px;
-                        height: 26px;
-                        icon-size: 14px;
-                        icon-name: "refresh";
-                        tooltip: "Actualizar contactos en la red";
-                        clicked => { root.rediscover-clicked(); }
+                    VerticalLayout {
+                        alignment: center;
+                        IconButton {
+                            width: 26px;
+                            height: 26px;
+                            icon-size: 14px;
+                            icon-name: "refresh";
+                            tooltip: "Actualizar contactos en la red";
+                            clicked => { root.rediscover-clicked(); }
+                        }
                     }
                 }
 

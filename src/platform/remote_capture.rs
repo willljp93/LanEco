@@ -2919,7 +2919,8 @@ mod impl_os {
             self.pending_codec_switch = Some((sw_neg, notice));
         }
 
-        pub fn reconfigure_quality(&mut self, max_w: u32, max_h: u32, fps: u32, kbps: u32) {
+        /// Devuelve `true` si el codificador tuvo que recrearse por cambio de resolución.
+        pub fn reconfigure_quality(&mut self, max_w: u32, max_h: u32, fps: u32, kbps: u32) -> bool {
             if self.cur_kbps != kbps {
                 self.cur_kbps = kbps;
                 if let Some(ref enc) = self.encoder {
@@ -2935,8 +2936,9 @@ mod impl_os {
             if self.cur_w != max_w || self.cur_h != max_h {
                 self.cur_w = max_w;
                 self.cur_h = max_h;
-                self.encoder = None;
+                return self.encoder.take().is_some();
             }
+            false
         }
 
         pub fn capture_and_encode(
@@ -3505,9 +3507,17 @@ mod impl_os {
             self.last_error = reason.to_string();
         }
 
-        pub fn reconfigure_quality(&mut self, max_w: u32, max_h: u32, _fps: u32, _kbps: u32) {
+        pub fn reconfigure_quality(
+            &mut self,
+            max_w: u32,
+            max_h: u32,
+            _fps: u32,
+            _kbps: u32,
+        ) -> bool {
+            let changed = self.cur_w != max_w || self.cur_h != max_h;
             self.cur_w = max_w;
             self.cur_h = max_h;
+            changed
         }
 
         pub fn capture_and_encode(

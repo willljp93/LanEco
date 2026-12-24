@@ -388,11 +388,22 @@ pub fn format_remote_stats_detailed(input: RemoteStatsDetailInput<'_>) -> String
     )
 }
 
-/// Controlador adaptativo en lazo cerrado: prioriza fluidez y baja latencia en SW.
+const ADAPTIVE_STARTUP_GRACE: Duration = Duration::from_secs(4);
+const ADAPTIVE_STEP_COOLDOWN: Duration = Duration::from_secs(2);
+const ADAPTIVE_DEGRADE_STREAK: u8 = 3;
+const ADAPTIVE_RECOVER_STREAK: u8 = 4;
+// `decode_ms_avg` viaja en décimas de milisegundo para mantener compatibilidad en red.
+const ADAPTIVE_SW_DECODE_CONGESTED_TENTHS: u32 = 280; // 28.0 ms
+const ADAPTIVE_HW_DECODE_CONGESTED_TENTHS: u32 = 220; // 22.0 ms
+const ADAPTIVE_DECODE_HEALTHY_TENTHS: u32 = 120; // 12.0 ms
+
+/// Controlador adaptativo en lazo cerrado: prioriza fluidez y baja latencia en SW y ≥60 fps en HW.
 #[derive(Debug, Clone)]
 pub struct AdaptiveVideoController {
     level: u8,
+    started_at: Instant,
     last_adjust: Instant,
+    bad_streak: u8,
     good_streak: u8,
 }
 
@@ -406,7 +417,9 @@ impl AdaptiveVideoController {
     pub fn new(now: Instant) -> Self {
         Self {
             level: 0,
+            started_at: now,
             last_adjust: now,
+            bad_streak: 0,
             good_streak: 0,
         }
     }
@@ -416,42 +429,54 @@ impl AdaptiveVideoController {
     }
 
     /// Ajusta el escalón de degradación (0 = óptimo, 3 = mínima carga) según feedback real.
+    /// `decode_ms_avg_tenths` se expresa en décimas de ms (p. ej. `284` = `28.4 ms`).
     pub fn apply_feedback(
         &mut self,
         is_hw_pair: bool,
-        decode_ms_avg: u32,
+        decode_ms_avg_tenths: u32,
         queue_len: u32,
         rtt_ms: u32,
         now: Instant,
     ) {
-        if now.duration_since(self.last_adjust) < Duration::from_millis(800) {
+        if now.duration_since(self.started_at) < ADAPTIVE_STARTUP_GRACE {
+            self.bad_streak = 0;
+            self.good_streak = 0;
+            return;
+        }
+        if now.duration_since(self.last_adjust) < ADAPTIVE_STEP_COOLDOWN {
             return;
         }
         let congested = queue_len >= 3
             || rtt_ms >= 90
-            || (!is_hw_pair && decode_ms_avg >= 28)
-            || (is_hw_pair && decode_ms_avg >= 22);
-        let healthy = queue_len <= 1 && rtt_ms <= 35 && decode_ms_avg <= 12;
+            || (!is_hw_pair && decode_ms_avg_tenths >= ADAPTIVE_SW_DECODE_CONGESTED_TENTHS)
+            || (is_hw_pair && decode_ms_avg_tenths >= ADAPTIVE_HW_DECODE_CONGESTED_TENTHS);
+        let healthy = queue_len <= 1
+            && rtt_ms <= 35
+            && decode_ms_avg_tenths <= ADAPTIVE_DECODE_HEALTHY_TENTHS;
 
         if congested {
             self.good_streak = 0;
-            if self.level < 3 {
+            self.bad_streak = self.bad_streak.saturating_add(1);
+            if self.bad_streak >= ADAPTIVE_DEGRADE_STREAK && self.level < 3 {
                 self.level += 1;
+                self.bad_streak = 0;
                 self.last_adjust = now;
             }
         } else if healthy {
+            self.bad_streak = 0;
             self.good_streak = self.good_streak.saturating_add(1);
-            if self.good_streak >= 3 && self.level > 0 {
+            if self.good_streak >= ADAPTIVE_RECOVER_STREAK && self.level > 0 {
                 self.level -= 1;
                 self.good_streak = 0;
                 self.last_adjust = now;
             }
         } else {
+            self.bad_streak = 0;
             self.good_streak = 0;
         }
     }
 
-    /// Aplica el escalón actual a `(w, h, fps, kbps)` priorizando fluidez sobre resolución en SW.
+    /// Aplica el escalón actual a `(w, h, fps, kbps)` bajando resolución y bitrate antes que FPS.
     pub fn scale_limits(
         &self,
         base_w: u32,
@@ -462,9 +487,9 @@ impl AdaptiveVideoController {
     ) -> (u32, u32, u32, u32) {
         let (res_mul, fps_cap, br_mul) = match (self.level, is_hw_pair) {
             (0, true) => (1.00f32, base_fps.clamp(15, 60), 1.00f32),
-            (1, true) => (0.85, base_fps.min(60), 0.72),
-            (2, true) => (0.72, base_fps.min(45), 0.50),
-            (_, true) => (0.60, base_fps.min(30), 0.35),
+            (1, true) => (0.85, base_fps.min(60), 0.75),
+            (2, true) => (0.72, base_fps.min(60), 0.55),
+            (_, true) => (0.60, base_fps.min(45), 0.40),
             (0, false) => (1.00, base_fps.min(30), 1.00),
             (1, false) => (0.75, base_fps.min(30), 0.70),
             (2, false) => (0.62, base_fps.min(24), 0.50),
@@ -728,6 +753,7 @@ pub enum RemoteControlPayload {
     Feedback {
         session_id: u64,
         decoded_fps: u32,
+        /// Media de decodificación en décimas de ms (p. ej. `284` = `28.4 ms`).
         decode_ms_avg: u32,
         queue_len: u32,
         dropped_total: u64,
@@ -1464,27 +1490,43 @@ impl RemoteSessionController {
     }
 }
 
+/// Resultado explícito de insertar un frame en la ranura de último frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FramePushOutcome {
+    Stored,
+    Replaced,
+    DroppedOutOfOrder,
+}
+
 /// Ranura de un único frame más reciente (descarte inmediato de frames obsoletos).
 #[derive(Debug, Default)]
 pub struct StaleFrameSlot<T> {
     latest: Option<(u32, T)>,
+    last_seq: Option<u32>,
     pub dropped_count: u64,
 }
 
 impl<T> StaleFrameSlot<T> {
-    /// Inserta `frame` y devuelve `(descartado_por_orden, reemplazo_frame_pendiente)`.
-    pub fn push_with_status(&mut self, seq: u32, frame: T) -> (bool, bool) {
-        if let Some((prev_seq, _)) = &self.latest {
-            if seq < *prev_seq {
-                self.dropped_count = self.dropped_count.saturating_add(1);
-                return (true, false);
-            }
+    /// Inserta `frame` sin descartar nunca un keyframe ni el primer frame tras un reinicio.
+    pub fn push_frame(&mut self, seq: u32, is_keyframe: bool, frame: T) -> FramePushOutcome {
+        if !is_keyframe
+            && let Some(prev_seq) = self.last_seq
+            && seq < prev_seq
+        {
             self.dropped_count = self.dropped_count.saturating_add(1);
-            self.latest = Some((seq, frame));
-            return (false, true);
+            return FramePushOutcome::DroppedOutOfOrder;
         }
+        let replaced = self.latest.is_some();
+        if replaced {
+            self.dropped_count = self.dropped_count.saturating_add(1);
+        }
+        self.last_seq = Some(seq);
         self.latest = Some((seq, frame));
-        (false, false)
+        if replaced {
+            FramePushOutcome::Replaced
+        } else {
+            FramePushOutcome::Stored
+        }
     }
 
     pub fn take(&mut self) -> Option<(u32, T)> {
@@ -1710,11 +1752,16 @@ mod tests {
     #[test]
     fn stale_frame_coalescing_drops_old_frames_and_roundtrips_header() {
         let mut slot = StaleFrameSlot::default();
-        assert_eq!(slot.push_with_status(1, vec![1u8]), (false, false));
-        assert_eq!(slot.push_with_status(2, vec![2u8]), (false, true));
-        assert_eq!(slot.push_with_status(1, vec![9u8]), (true, false));
+        assert_eq!(slot.push_frame(1, true, vec![1u8]), FramePushOutcome::Stored);
+        assert_eq!(slot.push_frame(2, false, vec![2u8]), FramePushOutcome::Replaced);
+        assert_eq!(slot.push_frame(1, false, vec![9u8]), FramePushOutcome::DroppedOutOfOrder);
         assert_eq!(slot.dropped_count, 2);
         assert_eq!(slot.take(), Some((2, vec![2u8])));
+        // Un P-frame antiguo tras renderizar el seq=2 sigue descartándose.
+        assert_eq!(slot.push_frame(1, false, vec![8u8]), FramePushOutcome::DroppedOutOfOrder);
+        // Un keyframe tras reinicio de secuencia nunca se descarta por orden.
+        assert_eq!(slot.push_frame(0, true, vec![7u8]), FramePushOutcome::Stored);
+        assert_eq!(slot.take(), Some((0, vec![7u8])));
         assert_eq!(slot.take(), None);
 
         let hdr = RemoteFrameHeader {
@@ -1976,11 +2023,43 @@ mod tests {
 
         let t0 = Instant::now();
         let mut ctrl = AdaptiveVideoController::new(t0);
-        ctrl.apply_feedback(false, 35, 3, 25, t0 + Duration::from_secs(1));
+        // Durante la gracia inicial (4 s) no degrada aunque llegue un pico frío.
+        ctrl.apply_feedback(true, 284, 0, 10, t0 + Duration::from_secs(2));
+        assert_eq!(ctrl.level(), 0);
+        // 180 décimas (18.0 ms) en HW NO es congestión (antes se comparaba contra 22 como ms).
+        ctrl.apply_feedback(true, 180, 0, 10, t0 + Duration::from_secs(6));
+        ctrl.apply_feedback(true, 180, 0, 10, t0 + Duration::from_secs(9));
+        ctrl.apply_feedback(true, 180, 0, 10, t0 + Duration::from_secs(12));
+        assert_eq!(ctrl.level(), 0);
+        // Congestión real requiere 3 muestras seguidas tras el periodo de gracia.
+        ctrl.apply_feedback(false, 350, 3, 25, t0 + Duration::from_secs(15));
+        ctrl.apply_feedback(false, 350, 3, 25, t0 + Duration::from_secs(17));
+        assert_eq!(ctrl.level(), 0);
+        ctrl.apply_feedback(false, 350, 3, 25, t0 + Duration::from_secs(19));
         assert_eq!(ctrl.level(), 1);
         let (w, h, fps, kbps) = ctrl.scale_limits(1280, 720, 30, 1_800, false);
         assert!(w < 1280 && h < 720);
         assert_eq!(fps, 30);
         assert!(kbps < 1_800);
+        // En HW/HW se conservan 60 fps en niveles 0, 1 y 2 bajando resolución y bitrate primero.
+        let mut hw = AdaptiveVideoController::new(t0);
+        let mut t = t0 + Duration::from_secs(5);
+        for _ in 0..6 {
+            hw.apply_feedback(true, 260, 0, 10, t);
+            t += Duration::from_secs(3);
+        }
+        assert_eq!(hw.level(), 2);
+        let (hw_w, hw_h, hw_fps, hw_kbps) = hw.scale_limits(1366, 768, 60, 6_000, true);
+        assert!(hw_w < 1366 && hw_h < 768);
+        assert_eq!(hw_fps, 60);
+        assert!(hw_kbps < 6_000);
+        // Recuperación tras 4 muestras sanas seguidas (con enfriamiento ≥2 s).
+        for _ in 0..3 {
+            hw.apply_feedback(true, 80, 0, 10, t);
+            t += Duration::from_secs(3);
+        }
+        assert_eq!(hw.level(), 2);
+        hw.apply_feedback(true, 80, 0, 10, t);
+        assert_eq!(hw.level(), 1);
     }
 }

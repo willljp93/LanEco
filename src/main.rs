@@ -31,12 +31,13 @@ use core::net::{
 use core::protocol::{CAP_REMOTE_DESKTOP, ChatScope, PeerId, PresenceStatus, VoiceSignalKind};
 use core::remote::{
     AccelPreference, AdaptiveVideoController, CodecCaps, CodecPreference, FirstFrameWatchdog,
-    NegotiatedCodec, REMOTE_FLAG_KEYFRAME, REMOTE_FLAG_RAW_FALLBACK, REMOTE_FLAG_SW_FALLBACK,
-    RemoteControlPayload, RemoteDiagInput, RemoteDropStats, RemoteFrameHeader, RemoteQuality,
-    RemoteRequestKind, RemoteSessionController, RemoteSessionState, RemoteSourceInfo,
-    RemoteSourceKind, RemoteStatsDetailInput, RemoteStopReason, StaleFrameSlot, VideoCodec,
-    WatchdogAction, explain_codec_negotiation, format_codec_probe_summary, format_duration_mmss,
-    format_remote_diagnostics, format_remote_stats, format_remote_stats_detailed, negotiate_codec,
+    FramePushOutcome, NegotiatedCodec, REMOTE_FLAG_KEYFRAME, REMOTE_FLAG_RAW_FALLBACK,
+    REMOTE_FLAG_SW_FALLBACK, RemoteControlPayload, RemoteDiagInput, RemoteDropStats,
+    RemoteFrameHeader, RemoteQuality, RemoteRequestKind, RemoteSessionController,
+    RemoteSessionState, RemoteSourceInfo, RemoteSourceKind, RemoteStatsDetailInput,
+    RemoteStopReason, StaleFrameSlot, VideoCodec, WatchdogAction, explain_codec_negotiation,
+    format_codec_probe_summary, format_duration_mmss, format_remote_diagnostics,
+    format_remote_stats, format_remote_stats_detailed, negotiate_codec,
 };
 use core::storage::{
     DELIVERY_ACKED, DELIVERY_QUEUED, DELIVERY_SENT, HistoryStore, PollRecord, ReactionSummary,
@@ -198,6 +199,7 @@ struct RemoteShared {
     adaptive: AdaptiveVideoController,
     drops: RemoteDropStats,
     decode_ms_ema: f32,
+    decode_warmup_frames: u8,
     last_feedback_sent: Option<Instant>,
     expected_seq: u32,
     rx_frames: u64,
@@ -245,6 +247,7 @@ impl Default for RemoteShared {
             adaptive: AdaptiveVideoController::new(Instant::now()),
             drops: RemoteDropStats::default(),
             decode_ms_ema: 0.0,
+            decode_warmup_frames: 0,
             last_feedback_sent: None,
             expected_seq: 0,
             rx_frames: 0,
@@ -311,6 +314,7 @@ fn clear_remote_ui_and_hide(ui: &MainWindow, remote: &Arc<Mutex<RemoteShared>>) 
         rs.adaptive = AdaptiveVideoController::new(Instant::now());
         rs.drops = RemoteDropStats::default();
         rs.decode_ms_ema = 0.0;
+        rs.decode_warmup_frames = 0;
         rs.last_feedback_sent = None;
         rs.expected_seq = 0;
         rs.last_kf_req = None;
@@ -974,10 +978,11 @@ fn spawn_remote_capture_thread(cfg: RemoteCaptureLaunch) {
                     (base_w, base_h, base_fps, base_kbps)
                 };
                 let frame_budget = Duration::from_millis((1000 / fps.clamp(1, 60)) as u64);
-                pipeline.reconfigure_quality(max_w, max_h, fps, kbps);
+                let enc_recreated = pipeline.reconfigure_quality(max_w, max_h, fps, kbps);
 
                 let periodic_kf = seq.is_multiple_of(fps.max(10) * 5);
-                let force_kf = force_keyframe.swap(false, Ordering::AcqRel) || periodic_kf;
+                let force_kf =
+                    force_keyframe.swap(false, Ordering::AcqRel) || periodic_kf || enc_recreated;
                 let inflight_limit = if force_kf { 4 } else { 3 };
                 if p2p.remote_in_flight() >= inflight_limit {
                     std::thread::sleep(Duration::from_millis(2));
@@ -11060,6 +11065,7 @@ fn run() -> Result<()> {
                     rs.capture_quality = q_atom.clone();
                     rs.force_keyframe = kf_atom.clone();
                     rs.force_h264_sw = force_sw_atom.clone();
+                    rs.adaptive = AdaptiveVideoController::new(Instant::now());
                     rs.last_codec = neg.codec;
                     rs.last_enc_hw = neg.encode_hw;
                     rs.last_dec_hw = neg.decode_hw;
@@ -11517,6 +11523,8 @@ fn run() -> Result<()> {
                                 rs.decode_errors = 0;
                                 rs.drops = RemoteDropStats::default();
                                 rs.decode_ms_ema = 0.0;
+                                rs.decode_warmup_frames = 0;
+                                rs.decoded_slot = StaleFrameSlot::default();
                                 rs.decode_queue.clear();
                                 rs.last_diag_error =
                                     "Sin imagen tras 6 s; renegociando a H.264 SW".to_string();
@@ -11723,23 +11731,39 @@ fn run() -> Result<()> {
                                     wd.mark_frame_received();
                                 }
                                 rs.decoded_frames = rs.decoded_frames.saturating_add(1);
-                                rs.decode_ms_ema = if rs.decode_ms_ema <= 0.01 {
-                                    dec_ms
+                                // Ignora los 3 primeros frames fríos al calcular la media inicial.
+                                if rs.decode_warmup_frames < 3 {
+                                    rs.decode_warmup_frames += 1;
                                 } else {
-                                    rs.decode_ms_ema * 0.8 + dec_ms * 0.2
-                                };
+                                    rs.decode_ms_ema = if rs.decode_ms_ema <= 0.01 {
+                                        dec_ms
+                                    } else {
+                                        rs.decode_ms_ema * 0.8 + dec_ms * 0.2
+                                    };
+                                }
                                 rs.last_codec = header.codec;
                                 rs.last_enc_hw = enc_hw;
                                 rs.last_dec_hw = dec_hw;
                                 rs.last_diag_error.clear();
-                                let (stored, replaced) = rs
-                                    .decoded_slot
-                                    .push_with_status(header.seq, (rgba, w, h, header.seq, raw_fb));
-                                if !stored {
-                                    rs.drops.out_of_order = rs.drops.out_of_order.saturating_add(1);
-                                } else if replaced {
-                                    rs.drops.ui_coalesced = rs.drops.ui_coalesced.saturating_add(1);
-                                }
+                                let is_kf = (header.flags & REMOTE_FLAG_KEYFRAME) != 0;
+                                let outcome = rs.decoded_slot.push_frame(
+                                    header.seq,
+                                    is_kf,
+                                    (rgba, w, h, header.seq, raw_fb),
+                                );
+                                let stored = match outcome {
+                                    FramePushOutcome::Stored => true,
+                                    FramePushOutcome::Replaced => {
+                                        rs.drops.ui_coalesced =
+                                            rs.drops.ui_coalesced.saturating_add(1);
+                                        true
+                                    }
+                                    FramePushOutcome::DroppedOutOfOrder => {
+                                        rs.drops.out_of_order =
+                                            rs.drops.out_of_order.saturating_add(1);
+                                        false
+                                    }
+                                };
                                 let now_fb = Instant::now();
                                 let due = rs
                                     .last_feedback_sent
@@ -11757,7 +11781,7 @@ fn run() -> Result<()> {
                                             queue_len: u32::try_from(rs.decode_queue.len())
                                                 .unwrap_or(u32::MAX),
                                             dropped_total: rs.drops.total(),
-                                            rtt_ms: 0,
+                                            rtt_ms: p2p_dec.peer_rtt_ms(&from_peer),
                                         },
                                     ))
                                 } else {
@@ -12627,7 +12651,7 @@ fn run() -> Result<()> {
                         if rs.expected_seq > 0 && header.seq != rs.expected_seq && !is_kf {
                             need_kf = true;
                         }
-                        if header.seq >= rs.expected_seq {
+                        if is_kf || header.seq >= rs.expected_seq {
                             rs.expected_seq = header.seq.wrapping_add(1);
                         }
                         Some(rs.decode_queue.clone())
@@ -14161,6 +14185,8 @@ fn run() -> Result<()> {
                                             rs.decoded_frames = 0;
                                             rs.decode_none = 0;
                                             rs.decode_errors = 0;
+                                            rs.decode_ms_ema = 0.0;
+                                            rs.decode_warmup_frames = 0;
                                             rs.decode_queue.clear();
                                             rs.last_diag_error.clear();
                                             rs.first_frame_watchdog =
@@ -14270,6 +14296,8 @@ fn run() -> Result<()> {
                                                 rs.decode_errors = 0;
                                                 rs.drops = RemoteDropStats::default();
                                                 rs.decode_ms_ema = 0.0;
+                                                rs.decode_warmup_frames = 0;
+                                                rs.decoded_slot = StaleFrameSlot::default();
                                                 rs.decode_queue.clear();
                                                 if let Ok(mut dec) = rs.decoder.lock() {
                                                     *dec = Some(RemoteDecoderPipeline::new(
@@ -15063,6 +15091,22 @@ mod ui_regression_tests {
         assert!(app_slint.contains("public function focus-chat-composer()"));
         assert!(app_slint.contains("focus-composer-seq: root.focus-composer-seq;"));
         assert!(chat_slint.contains("changed focus-composer-seq =>"));
+        assert!(theme_slint.contains("vtb-row := HorizontalLayout {"));
+        assert!(theme_slint.contains("width: 100%;"));
+        assert!(theme_slint.contains("height: 100%;"));
+        assert!(
+            viewer_src.contains("VerticalLayout {")
+                && viewer_src.contains("alignment: center;")
+                && viewer_src.contains("ViewerToolButton {")
+        );
+        assert!(
+            rvc_src.contains("VerticalLayout {")
+                && rvc_src.contains("alignment: center;")
+                && rvc_src.contains("ViewerToolButton {")
+        );
+        let main_rs = include_str!("main.rs");
+        assert!(main_rs.contains("FramePushOutcome::DroppedOutOfOrder"));
+        assert!(main_rs.contains("p2p_dec.peer_rtt_ms(&from_peer)"));
     }
 
     #[test]

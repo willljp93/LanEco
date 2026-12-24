@@ -818,15 +818,18 @@ export component MainWindow inherits Window {
                         horizontal-stretch: 1;
                         vertical-alignment: center;
                     }
-                    IconButton {
-                        width: 24px;
-                        height: 24px;
-                        icon-size: 12px;
-                        icon-name: "close";
-                        tooltip: "Cerrar aviso";
-                        clicked => {
-                            root.config-warning-banner = "";
-                            root.dismiss-config-warning();
+                    VerticalLayout {
+                        alignment: center;
+                        IconButton {
+                            width: 24px;
+                            height: 24px;
+                            icon-size: 12px;
+                            icon-name: "close";
+                            tooltip: "Cerrar aviso";
+                            clicked => {
+                                root.config-warning-banner = "";
+                                root.dismiss-config-warning();
+                            }
                         }
                     }
                 }
@@ -2178,13 +2181,16 @@ export component MainWindow inherits Window {
                         horizontal-stretch: 1;
                         vertical-alignment: center;
                     }
-                    IconButton {
-                        width: 28px;
-                        height: 28px;
-                        icon-size: 14px;
-                        icon-name: "close";
-                        tooltip: "Cerrar información del mensaje";
-                        clicked => { root.show-msg-info = false; }
+                    VerticalLayout {
+                        alignment: center;
+                        IconButton {
+                            width: 28px;
+                            height: 28px;
+                            icon-size: 14px;
+                            icon-name: "close";
+                            tooltip: "Cerrar información del mensaje";
+                            clicked => { root.show-msg-info = false; }
+                        }
                     }
                 }
 
@@ -2348,13 +2354,16 @@ export component MainWindow inherits Window {
                         horizontal-stretch: 1;
                         vertical-alignment: center;
                     }
-                    IconButton {
-                        width: 28px;
-                        height: 28px;
-                        icon-size: 14px;
-                        icon-name: "close";
-                        tooltip: "Cerrar búsqueda global";
-                        clicked => { root.show-global-search = false; }
+                    VerticalLayout {
+                        alignment: center;
+                        IconButton {
+                            width: 28px;
+                            height: 28px;
+                            icon-size: 14px;
+                            icon-name: "close";
+                            tooltip: "Cerrar búsqueda global";
+                            clicked => { root.show-global-search = false; }
+                        }
                     }
                 }
 
@@ -2482,15 +2491,18 @@ export component MainWindow inherits Window {
                         horizontal-stretch: 1;
                         vertical-alignment: center;
                     }
-                    IconButton {
-                        width: 28px;
-                        height: 28px;
-                        icon-size: 14px;
-                        icon-name: "close";
-                        tooltip: "Cerrar ventana de reenvío";
-                        clicked => {
-                            root.show-forward-modal = false;
-                            root.forward-is-batch = false;
+                    VerticalLayout {
+                        alignment: center;
+                        IconButton {
+                            width: 28px;
+                            height: 28px;
+                            icon-size: 14px;
+                            icon-name: "close";
+                            tooltip: "Cerrar ventana de reenvío";
+                            clicked => {
+                                root.show-forward-modal = false;
+                                root.forward-is-batch = false;
+                            }
                         }
                     }
                 }
@@ -5682,6 +5694,8 @@ export component MainWindow inherits Window {
                         border-color: Theme.border-strong;
                         animate background { duration: Theme.dur-fast; easing: ease-out; }
                         exp-cancel-row := HorizontalLayout {
+                            width: 100%;
+                            height: 100%;
                             padding-left: 12px;
                             padding-right: 12px;
                             alignment: center;
@@ -5712,6 +5726,8 @@ export component MainWindow inherits Window {
                         opacity: root.explorer-has-selection ? 1.0 : 0.6;
                         animate background { duration: Theme.dur-fast; easing: ease-out; }
                         exp-send-row := HorizontalLayout {
+                            width: 100%;
+                            height: 100%;
                             padding-left: 14px;
                             padding-right: 14px;
                             spacing: 6px;
@@ -6424,73 +6440,78 @@ export component RemoteViewerWindow inherits Window {
                         min-width: 0px;
                     }
                 }
-                HorizontalLayout {
-                    spacing: 6px;
+                VerticalLayout {
                     alignment: center;
-                    ViewerToolButton {
-                        icon-name: "poll";
-                        label: "Estadísticas";
-                        tooltip: root.show-stats ? "Ocultar estadísticas" : "Mostrar estadísticas";
-                        active: root.show-stats;
-                        clicked => { root.toggle-stats-requested(); }
-                        hover-changed(s, t, x, y) => { root.update-tip(s, t, x, y + 36px); }
-                    }
-                    ViewerToolButton {
-                        icon-name: "arrow-left";
-                        label: "Volver a LanEco";
-                        tooltip: "Volver a integrar el visor en LanEco";
-                        clicked => { root.attach-requested(); }
-                        hover-changed(s, t, x, y) => { root.update-tip(s, t, x, y + 36px); }
-                    }
-                    ViewerToolButton {
-                        icon-name: root.is-fullscreen ? "minimize" : "maximize";
-                        tooltip: root.is-fullscreen ? "Salir de pantalla completa" : "Pantalla completa";
-                        active: root.is-fullscreen;
-                        clicked => { root.toggle-fullscreen-requested(); }
-                        hover-changed(s, t, x, y) => { root.update-tip(s, t, x, y + 36px); }
-                    }
-                    Rectangle {
-                        height: 30px;
-                        preferred-width: rvw-stop-row.preferred-width;
-                        border-radius: Theme.radius-md;
-                        background: rvw-stop-ta.pressed ? #B91C1C : rvw-stop-ta.has-hover ? #DC2626 : #EF4444;
-                        accessible-role: button;
-                        accessible-label: "Terminar la sesión remota";
-                        animate background { duration: Theme.dur-fast; easing: ease-out; }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        alignment: center;
+                        ViewerToolButton {
+                            icon-name: "poll";
+                            label: "Estadísticas";
+                            tooltip: root.show-stats ? "Ocultar estadísticas" : "Mostrar estadísticas";
+                            active: root.show-stats;
+                            clicked => { root.toggle-stats-requested(); }
+                            hover-changed(s, t, x, y) => { root.update-tip(s, t, x, y + 36px); }
+                        }
+                        ViewerToolButton {
+                            icon-name: "arrow-left";
+                            label: "Volver a LanEco";
+                            tooltip: "Volver a integrar el visor en LanEco";
+                            clicked => { root.attach-requested(); }
+                            hover-changed(s, t, x, y) => { root.update-tip(s, t, x, y + 36px); }
+                        }
+                        ViewerToolButton {
+                            icon-name: root.is-fullscreen ? "minimize" : "maximize";
+                            tooltip: root.is-fullscreen ? "Salir de pantalla completa" : "Pantalla completa";
+                            active: root.is-fullscreen;
+                            clicked => { root.toggle-fullscreen-requested(); }
+                            hover-changed(s, t, x, y) => { root.update-tip(s, t, x, y + 36px); }
+                        }
+                        Rectangle {
+                            height: 30px;
+                            preferred-width: rvw-stop-row.preferred-width;
+                            border-radius: Theme.radius-md;
+                            background: rvw-stop-ta.pressed ? #B91C1C : rvw-stop-ta.has-hover ? #DC2626 : #EF4444;
+                            accessible-role: button;
+                            accessible-label: "Terminar la sesión remota";
+                            animate background { duration: Theme.dur-fast; easing: ease-out; }
 
-                        rvw-stop-row := HorizontalLayout {
-                            padding-left: 10px;
-                            padding-right: 10px;
-                            spacing: 5px;
-                            alignment: center;
-                            VerticalLayout {
+                            rvw-stop-row := HorizontalLayout {
+                                width: 100%;
+                                height: 100%;
+                                padding-left: 10px;
+                                padding-right: 10px;
+                                spacing: 5px;
                                 alignment: center;
-                                FluentIcon {
-                                    width: 13px;
-                                    height: 13px;
-                                    icon-name: "stop";
-                                    icon-color: #FFFFFF;
+                                VerticalLayout {
+                                    alignment: center;
+                                    FluentIcon {
+                                        width: 13px;
+                                        height: 13px;
+                                        icon-name: "stop";
+                                        icon-color: #FFFFFF;
+                                    }
+                                }
+                                Text {
+                                    text: "Desconectar";
+                                    color: #FFFFFF;
+                                    font-size: 12px;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
                                 }
                             }
-                            Text {
-                                text: "Desconectar";
-                                color: #FFFFFF;
-                                font-size: 12px;
-                                font-weight: 600;
-                                vertical-alignment: center;
-                            }
-                        }
 
-                        rvw-stop-ta := TouchArea {
-                            mouse-cursor: pointer;
-                            clicked => { root.stop-requested(); }
-                            changed has-hover => {
-                                root.update-tip(
-                                    self.has-hover,
-                                    "Terminar la sesión remota",
-                                    self.absolute-position.x + self.width / 2,
-                                    self.absolute-position.y + 36px
-                                );
+                            rvw-stop-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.stop-requested(); }
+                                changed has-hover => {
+                                    root.update-tip(
+                                        self.has-hover,
+                                        "Terminar la sesión remota",
+                                        self.absolute-position.x + self.width / 2,
+                                        self.absolute-position.y + 36px
+                                    );
+                                }
                             }
                         }
                     }
@@ -6583,38 +6604,41 @@ export component RemoteViewerWindow inherits Window {
                 padding-right: 12px;
                 spacing: 8px;
                 alignment: space-between;
-                HorizontalLayout {
-                    spacing: 4px;
+                VerticalLayout {
                     alignment: center;
-                    ViewerToolButton {
-                        icon-name: root.fit-mode ? "maximize" : "monitor";
-                        label: root.fit-mode ? "1:1" : "Ajustar";
-                        tooltip: root.fit-mode
-                            ? "Cambiar a escala 1:1 para activar el zoom"
-                            : "Ajustar la imagen al tamaño de la ventana";
-                        clicked => {
-                            root.fit-mode = !root.fit-mode;
-                            if (root.fit-mode) { root.zoom-level = 1.0; }
+                    HorizontalLayout {
+                        spacing: 4px;
+                        alignment: center;
+                        ViewerToolButton {
+                            icon-name: root.fit-mode ? "maximize" : "monitor";
+                            label: root.fit-mode ? "1:1" : "Ajustar";
+                            tooltip: root.fit-mode
+                                ? "Cambiar a escala 1:1 para activar el zoom"
+                                : "Ajustar la imagen al tamaño de la ventana";
+                            clicked => {
+                                root.fit-mode = !root.fit-mode;
+                                if (root.fit-mode) { root.zoom-level = 1.0; }
+                            }
+                            hover-changed(s, t, x, y) => { root.update-tip(s, t, x, y - 34px); }
                         }
-                        hover-changed(s, t, x, y) => { root.update-tip(s, t, x, y - 34px); }
-                    }
-                    ViewerToolButton {
-                        label: "−";
-                        tooltip: root.fit-mode
-                            ? "Zoom disponible al pulsar 1:1"
-                            : "Reducir zoom";
-                        enabled: !root.fit-mode;
-                        clicked => { root.zoom-level = Math.max(0.5, root.zoom-level - 0.25); }
-                        hover-changed(s, t, x, y) => { root.update-tip(s, t, x, y - 34px); }
-                    }
-                    ViewerToolButton {
-                        label: "+";
-                        tooltip: root.fit-mode
-                            ? "Zoom disponible al pulsar 1:1"
-                            : "Aumentar zoom";
-                        enabled: !root.fit-mode;
-                        clicked => { root.zoom-level = Math.min(3.0, root.zoom-level + 0.25); }
-                        hover-changed(s, t, x, y) => { root.update-tip(s, t, x, y - 34px); }
+                        ViewerToolButton {
+                            label: "−";
+                            tooltip: root.fit-mode
+                                ? "Zoom disponible al pulsar 1:1"
+                                : "Reducir zoom";
+                            enabled: !root.fit-mode;
+                            clicked => { root.zoom-level = Math.max(0.5, root.zoom-level - 0.25); }
+                            hover-changed(s, t, x, y) => { root.update-tip(s, t, x, y - 34px); }
+                        }
+                        ViewerToolButton {
+                            label: "+";
+                            tooltip: root.fit-mode
+                                ? "Zoom disponible al pulsar 1:1"
+                                : "Aumentar zoom";
+                            enabled: !root.fit-mode;
+                            clicked => { root.zoom-level = Math.min(3.0, root.zoom-level + 0.25); }
+                            hover-changed(s, t, x, y) => { root.update-tip(s, t, x, y - 34px); }
+                        }
                     }
                 }
                 HorizontalLayout {

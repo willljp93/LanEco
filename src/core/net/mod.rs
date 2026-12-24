@@ -403,6 +403,7 @@ pub enum NetCommand {
 pub struct P2pHandle {
     cmd_tx: mpsc::Sender<NetCommand>,
     remote_in_flight: Arc<AtomicUsize>,
+    peers: Arc<RwLock<HashMap<PeerId, ActivePeerSession>>>,
 }
 
 impl P2pHandle {
@@ -422,6 +423,16 @@ impl P2pHandle {
 
     pub fn remote_in_flight(&self) -> usize {
         self.remote_in_flight.load(Ordering::Relaxed)
+    }
+
+    /// RTT estimado de QUIC en milisegundos (no bloqueante; `0` si no hay lectura inmediata).
+    pub fn peer_rtt_ms(&self, peer_id: &PeerId) -> u32 {
+        self.peers
+            .try_read()
+            .ok()
+            .and_then(|g| g.get(peer_id).map(|s| s.connection.rtt().as_millis()))
+            .map(|ms| u32::try_from(ms).unwrap_or(u32::MAX))
+            .unwrap_or(0)
     }
 }
 
@@ -642,7 +653,7 @@ pub(super) struct SharedState {
     avatar_bytes: RwLock<Option<Vec<u8>>>,
     channel_keys: RwLock<HashMap<String, Option<[u8; 32]>>>,
     peer_channels: RwLock<HashMap<PeerId, HashSet<String>>>,
-    peers: RwLock<HashMap<PeerId, ActivePeerSession>>,
+    peers: Arc<RwLock<HashMap<PeerId, ActivePeerSession>>>,
     known_peer_addrs: RwLock<HashMap<SocketAddr, PeerId>>,
     connecting_addrs: RwLock<HashSet<SocketAddr>>,
     outbound_transfers: RwLock<HashMap<u64, PendingOutboundTransfer>>,
@@ -760,7 +771,7 @@ impl P2pEngine {
             avatar_bytes: RwLock::new(None),
             channel_keys: RwLock::new(initial_channels),
             peer_channels: RwLock::new(HashMap::new()),
-            peers: RwLock::new(HashMap::new()),
+            peers: Arc::new(RwLock::new(HashMap::new())),
             known_peer_addrs: RwLock::new(HashMap::new()),
             connecting_addrs: RwLock::new(HashSet::new()),
             outbound_transfers: RwLock::new(HashMap::new()),
@@ -777,6 +788,7 @@ impl P2pEngine {
         let handle = P2pHandle {
             cmd_tx: cmd_tx.clone(),
             remote_in_flight: state.remote_in_flight.clone(),
+            peers: state.peers.clone(),
         };
 
         tokio::spawn(async move {
@@ -3428,7 +3440,7 @@ mod tests {
             avatar_bytes: RwLock::new(None),
             channel_keys: RwLock::new(HashMap::new()),
             peer_channels: RwLock::new(HashMap::new()),
-            peers: RwLock::new(HashMap::new()),
+            peers: Arc::new(RwLock::new(HashMap::new())),
             known_peer_addrs: RwLock::new(HashMap::new()),
             connecting_addrs: RwLock::new(HashSet::new()),
             outbound_transfers: RwLock::new(HashMap::new()),
