@@ -627,10 +627,8 @@ mod impl_os {
                     let _ = in_mt.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_NV12);
                     let _ = in_mt.SetUINT64(&MF_MT_FRAME_SIZE, frame_size);
                     let _ = in_mt.SetUINT64(&MF_MT_FRAME_RATE, frame_rate);
-                    let _ = in_mt.SetUINT32(
-                        &MF_MT_INTERLACE_MODE,
-                        MFVideoInterlace_Progressive.0 as u32,
-                    );
+                    let _ = in_mt
+                        .SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32);
                     in_ok = mft.SetInputType(in_id, &in_mt, 0).is_ok();
                 }
             }
@@ -665,10 +663,8 @@ mod impl_os {
                     let _ = in_mt.SetGUID(&MF_MT_SUBTYPE, &subtype);
                     let _ = in_mt.SetUINT64(&MF_MT_FRAME_SIZE, frame_size);
                     let _ = in_mt.SetUINT64(&MF_MT_FRAME_RATE, frame_rate);
-                    let _ = in_mt.SetUINT32(
-                        &MF_MT_INTERLACE_MODE,
-                        MFVideoInterlace_Progressive.0 as u32,
-                    );
+                    let _ = in_mt
+                        .SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32);
                     in_ok = mft.SetInputType(in_id, &in_mt, 0).is_ok();
                 }
             }
@@ -1106,12 +1102,23 @@ mod impl_os {
                 bottom: dst_h as i32,
             };
             unsafe {
-                self.video_context
-                    .VideoProcessorSetStreamSourceRect(&self.vp, 0, true, Some(&src_rect));
-                self.video_context
-                    .VideoProcessorSetStreamDestRect(&self.vp, 0, true, Some(&dst_rect));
-                self.video_context
-                    .VideoProcessorSetOutputTargetRect(&self.vp, true, Some(&dst_rect));
+                self.video_context.VideoProcessorSetStreamSourceRect(
+                    &self.vp,
+                    0,
+                    true,
+                    Some(&src_rect),
+                );
+                self.video_context.VideoProcessorSetStreamDestRect(
+                    &self.vp,
+                    0,
+                    true,
+                    Some(&dst_rect),
+                );
+                self.video_context.VideoProcessorSetOutputTargetRect(
+                    &self.vp,
+                    true,
+                    Some(&dst_rect),
+                );
             }
             let mut stream = D3D11_VIDEO_PROCESSOR_STREAM {
                 Enable: true.into(),
@@ -1134,7 +1141,10 @@ mod impl_os {
     }
 
     enum DxgiFrameResult {
-        GpuNv12 { width: u32, height: u32 },
+        GpuNv12 {
+            width: u32,
+            height: u32,
+        },
         CpuBgra {
             width: u32,
             height: u32,
@@ -1375,7 +1385,9 @@ mod impl_os {
                         right: (cx + cw) as i32,
                         bottom: (cy + ch) as i32,
                     };
-                    let conv_res = conv.convert(&desktop_tex, src_rect, dst_w, dst_h).map(|_| ());
+                    let conv_res = conv
+                        .convert(&desktop_tex, src_rect, dst_w, dst_h)
+                        .map(|_| ());
                     unsafe {
                         let _ = self.duplication.ReleaseFrame();
                     }
@@ -2134,8 +2146,8 @@ mod impl_os {
             {
                 let _ = unsafe { buf.SetCurrentLength(len) };
             }
-            let sample =
-                unsafe { MFCreateSample() }.map_err(|e| anyhow!("MFCreateSample GPU falló: {e}"))?;
+            let sample = unsafe { MFCreateSample() }
+                .map_err(|e| anyhow!("MFCreateSample GPU falló: {e}"))?;
             let dur = 10_000_000i64 / (self.fps.max(1) as i64);
             unsafe {
                 sample
@@ -2814,7 +2826,10 @@ mod impl_os {
                 "GDI"
             } else if !self.gpu_zero_copy_failed
                 && self.encoder.as_ref().is_some_and(|e| e.is_d3d11_aware())
-                && self.dxgi.as_ref().is_some_and(|s| s.dxgi_manager().is_some())
+                && self
+                    .dxgi
+                    .as_ref()
+                    .is_some_and(|s| s.dxgi_manager().is_some())
             {
                 "DXGI-GPU"
             } else {
