@@ -302,11 +302,7 @@ fn format_remote_blocked_summary(cfg: &AppConfig) -> String {
     }
 }
 
-fn remote_matches_peer_and_session(
-    rs: &RemoteShared,
-    from_peer: PeerId,
-    session_id: u64,
-) -> bool {
+fn remote_matches_peer_and_session(rs: &RemoteShared, from_peer: PeerId, session_id: u64) -> bool {
     rs.active_peer_id == Some(from_peer) && rs.ctrl.active_session_id() == Some(session_id)
 }
 

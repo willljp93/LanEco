@@ -2368,13 +2368,11 @@ async fn run_peer_session(
                         if len == 0 || len > MAX_REMOTE_FRAME_BYTES {
                             break;
                         }
-                        let authorized = st
-                            .authorized_remote_view
-                            .read()
-                            .await
-                            .is_some_and(|(auth_peer, auth_sid)| {
+                        let authorized = st.authorized_remote_view.read().await.is_some_and(
+                            |(auth_peer, auth_sid)| {
                                 auth_peer == peer_id && auth_sid == header.session_id
-                            });
+                            },
+                        );
                         if !authorized {
                             debug!(
                                 peer = %peer_id.short_hex(),
@@ -2567,8 +2565,7 @@ async fn run_peer_session(
                         status_message,
                     } => {
                         let safe_nick: String = nickname.trim().chars().take(48).collect();
-                        let safe_status: String =
-                            status_message.trim().chars().take(160).collect();
+                        let safe_status: String = status_message.trim().chars().take(160).collect();
                         if safe_nick.is_empty() {
                             warn!(
                                 peer = %peer_id.short_hex(),
@@ -2576,9 +2573,7 @@ async fn run_peer_session(
                             );
                             continue;
                         }
-                        if nickname.chars().count() > 48
-                            || status_message.chars().count() > 160
-                        {
+                        if nickname.chars().count() > 48 || status_message.chars().count() > 160 {
                             warn!(
                                 peer = %peer_id.short_hex(),
                                 "PresenceUpdate truncado por exceso de longitud"
@@ -2604,8 +2599,7 @@ async fn run_peer_session(
                         body,
                         reply_to_msg_id,
                     } => {
-                        let key_entry =
-                            state.channel_keys.read().await.get(&channel).cloned();
+                        let key_entry = state.channel_keys.read().await.get(&channel).cloned();
                         let Some(local_key) = key_entry else {
                             continue;
                         };
@@ -2648,11 +2642,7 @@ async fn run_peer_session(
                                     continue;
                                 }
                                 if let Ok(text) = decrypt_channel_message_with_key(
-                                    &key,
-                                    &channel,
-                                    &peer_id,
-                                    env.msg_id,
-                                    &enc,
+                                    &key, &channel, &peer_id, env.msg_id, &enc,
                                 ) {
                                     state
                                         .emit(NetEvent::ChannelMessage {
@@ -2740,8 +2730,7 @@ async fn run_peer_session(
                     WirePayload::Nudge { scope } => {
                         let allowed_scope = match &scope {
                             ChatScope::Channel(ch) | ChatScope::Group(ch) => {
-                                ch == "#Main"
-                                    || state.channel_keys.read().await.contains_key(ch)
+                                ch == "#Main" || state.channel_keys.read().await.contains_key(ch)
                             }
                             ChatScope::Private => true,
                         };
@@ -2783,8 +2772,7 @@ async fn run_peer_session(
                     WirePayload::TypingIndicator { scope, is_typing } => {
                         let allowed = match &scope {
                             ChatScope::Channel(ch) | ChatScope::Group(ch) => {
-                                ch == "#Main"
-                                    || state.channel_keys.read().await.contains_key(ch)
+                                ch == "#Main" || state.channel_keys.read().await.contains_key(ch)
                             }
                             ChatScope::Private => true,
                         };
@@ -2814,10 +2802,8 @@ async fn run_peer_session(
 
                         let quota_exceeded = {
                             let inbound = state.inbound_transfers.read().await;
-                            let per_peer = inbound
-                                .values()
-                                .filter(|p| p.peer_id == peer_id)
-                                .count();
+                            let per_peer =
+                                inbound.values().filter(|p| p.peer_id == peer_id).count();
                             inbound.contains_key(&transfer_id)
                                 || inbound.len() >= MAX_PENDING_OFFERS_GLOBAL
                                 || per_peer >= MAX_PENDING_OFFERS_PER_PEER
@@ -2933,7 +2919,10 @@ async fn run_peer_session(
                     } => {
                         let removed = {
                             let mut guard = state.outbound_transfers.write().await;
-                            if guard.get(&transfer_id).is_some_and(|t| t.peer_id == peer_id) {
+                            if guard
+                                .get(&transfer_id)
+                                .is_some_and(|t| t.peer_id == peer_id)
+                            {
                                 guard.remove(&transfer_id).is_some()
                             } else {
                                 false
@@ -2958,7 +2947,10 @@ async fn run_peer_session(
                     WirePayload::FileCancel { transfer_id } => {
                         let removed_inbound = {
                             let mut inbound = state.inbound_transfers.write().await;
-                            if inbound.get(&transfer_id).is_some_and(|t| t.peer_id == peer_id) {
+                            if inbound
+                                .get(&transfer_id)
+                                .is_some_and(|t| t.peer_id == peer_id)
+                            {
                                 inbound.remove(&transfer_id).is_some()
                             } else {
                                 false
@@ -3934,10 +3926,7 @@ mod tests {
     async fn replay_window_and_duplicate_frame_are_rejected() {
         let mut w = PeerReplayWindow::default();
         assert!(w.check_and_insert(101));
-        assert!(
-            !w.check_and_insert(101),
-            "msg_id duplicado rechazado"
-        );
+        assert!(!w.check_and_insert(101), "msg_id duplicado rechazado");
         assert!(!w.check_and_insert(0), "msg_id 0 rechazado");
         assert!(
             w.check_and_insert(102),
@@ -4195,7 +4184,10 @@ mod tests {
             }
         })
         .await;
-        assert!(warned, "Debe emitir ChannelSecurityWarning al bloquear acción en claro");
+        assert!(
+            warned,
+            "Debe emitir ChannelSecurityWarning al bloquear acción en claro"
+        );
 
         let _ = ha.send_command(NetCommand::Shutdown).await;
         let _ = std::fs::remove_dir_all(&tmp);
