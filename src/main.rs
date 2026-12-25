@@ -4571,10 +4571,7 @@ fn run() -> Result<()> {
                 WindowCloseDecision::MinimizeToTray {
                     show_first_time_notice,
                 } => {
-                    if let Some(ui) = ui_weak_close.upgrade() {
-                        let _ = ui.hide();
-                        vis_close.store(false, Ordering::SeqCst);
-                    }
+                    vis_close.store(false, Ordering::SeqCst);
                     if show_first_time_notice {
                         if let Ok(mut c) = cfg_close.lock() {
                             c.general.close_to_tray_notice_shown = true;
@@ -4586,7 +4583,7 @@ fn run() -> Result<()> {
                              icono para abrirlo o clic derecho para salir.",
                         );
                     }
-                    CloseRequestResponse::KeepWindowShown
+                    CloseRequestResponse::HideWindow
                 }
                 WindowCloseDecision::QuitApp => {
                     if let Some(ui) = ui_weak_close.upgrade() {
@@ -14494,7 +14491,14 @@ fn run() -> Result<()> {
         let _ = main_window.hide();
         slint::run_event_loop_until_quit()
     } else {
-        main_window.run()
+        match main_window.show() {
+            Ok(()) => {
+                let res = slint::run_event_loop_until_quit();
+                let _ = main_window.hide();
+                res
+            }
+            Err(err) => Err(err),
+        }
     };
     decode_queue_shutdown.shutdown();
     if let Err(err) = app_run_res {
@@ -15259,5 +15263,36 @@ mod ui_regression_tests {
             Some((51234, "abc123token".to_string()))
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn close_to_tray_keeps_event_loop_alive_until_explicit_quit() {
+        let main_rs = include_str!("main.rs");
+        let start = main_rs
+            .find("let app_run_res =")
+            .expect("bloque app_run_res presente");
+        let end = main_rs[start..]
+            .find("decode_queue_shutdown.shutdown();")
+            .map(|o| start + o)
+            .expect("fin de bloque app_run_res presente");
+        let block = &main_rs[start..end];
+        assert!(block.contains("main_window.show()"));
+        assert!(!block.contains("main_window.run()"));
+        assert_eq!(
+            block.matches("slint::run_event_loop_until_quit()").count(),
+            2
+        );
+
+        let close_start = main_rs
+            .find("WindowCloseDecision::MinimizeToTray")
+            .expect("rama MinimizeToTray presente");
+        let close_end = main_rs[close_start..]
+            .find("WindowCloseDecision::QuitApp")
+            .map(|o| close_start + o)
+            .expect("rama QuitApp presente");
+        let close_branch = &main_rs[close_start..close_end];
+        assert!(close_branch.contains("CloseRequestResponse::HideWindow"));
+        assert!(!close_branch.contains("CloseRequestResponse::KeepWindowShown"));
+        assert!(close_branch.contains("vis_close.store(false, Ordering::SeqCst)"));
     }
 }
