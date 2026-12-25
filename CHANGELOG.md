@@ -5,11 +5,13 @@ El formato está basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1
 
 ## [No publicado]
 
-## [0.2.0] - 2026-12-24
+## [0.2.1] - 2026-12-24
+
+> **Primera release oficial:** incluye todo lo preparado durante la fase 1 (la versión interna `0.2.0` solo se usó en ensayos y no llegó a publicarse) más la corrección de minimizado a la bandeja al cerrar.
 
 ### Cambios incompatibles (Breaking Changes)
-- **Protocolo de red v2 (`PROTOCOL_VERSION = 2`, ALPN `laneco/2`):** Incompatible con nodos `0.1.0` (`PROTOCOL_VERSION = 1`). Introduce autenticación mutua mTLS, vinculación del handshake al exporter TLS 1.3, cifrado de canales con AAD, sincronización de membresía e identidad compuesta por remitente para reacciones y fijados. Los anuncios y conexiones de nodos v1 se rechazan explícitamente.
-- **Migración automática de datos locales:** Al iniciar `0.2.0` por primera vez, la identidad heredada (`identity.key` en claro) se protege automáticamente con **Windows DPAPI** (`CurrentUser`), y el historial local (`history.sqlite`) actualiza su esquema conservando mensajes y reacciones previos.
+- **Protocolo de red v2 (`PROTOCOL_VERSION = 2`, ALPN `laneco/2`):** Incompatible con nodos `0.1.x` (`PROTOCOL_VERSION = 1`). Todos los equipos deben actualizar a `0.2.1`. Introduce autenticación mutua mTLS, vinculación del handshake al exporter TLS 1.3, cifrado de canales con AAD, sincronización de membresía e identidad compuesta por remitente para reacciones y fijados. Los anuncios y conexiones de nodos v1 se rechazan explícitamente.
+- **Migración automática de datos locales:** Al iniciar `0.2.1` por primera vez tras una versión `0.1.x`, la identidad heredada (`identity.key` en claro) se protege automáticamente con **Windows DPAPI** (`CurrentUser`), y el historial local (`history.sqlite`) actualiza su esquema conservando mensajes y reacciones previos.
 
 ### Seguridad
 - **Autenticación mutua mTLS y vinculación de sesión:** Servidor y cliente exigen certificado X.509 y firman con **Ed25519** la tupla ligada al certificado real observado y al exporter de la sesión TLS 1.3, bloqueando ataques de repetición, reflexión y MITM.
@@ -36,6 +38,7 @@ El formato está basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1
 - **Diseño nativo Fluent 2 + Expressive:** Tokens centralizados en modo **Sistema / Claro / Oscuro**, soporte automático de **Reduce Motion** en Windows y ocultación responsiva de los paneles laterales en ventanas estrechas.
 
 ### Corregido
+- **Bandeja del sistema («Al cerrar, minimizar a la bandeja»):** Corregido el cierre del proceso al pulsar **X** con la opción activada; la ventana principal ahora se oculta manteniendo el bucle de eventos activo y las sesiones en curso hasta restaurarla desde el icono de bandeja o elegir **Salir** en el menú contextual, manteniendo también el correcto funcionamiento de *«Iniciar minimizado en el área de notificaciones»*.
 - **Estabilidad y nitidez de la asistencia remota:** Alineación vertical uniforme de botones en las barras del visor (integrado y separado), descarte de cuadros antiguos sin bloquear la recepción, unificación de etiquetas a **Desconectar**, diagnóstico claro cuando un códec no está disponible en el equipo y corrección de bucles de reconexión redundantes cuando la sesión ya está establecida.
 - **Panel derecho en ventanas estrechas:** Al abrirse como superposición, comienza debajo de la cabecera del chat para no tapar los botones de llamada ni asistencia remota, manteniendo el cierre al pulsar fuera.
 - **Tema, popovers y proporciones estables:** Calibración separada de modos Claro/Oscuro/Sistema, popovers de adjuntos y emojis delimitados con tooltips bien anclados, ancho fijo del botón de detalles en la cabecera y proporciones estables en las pestañas `Detalles` / `Envíos` / `Buzón` al redimensionar.

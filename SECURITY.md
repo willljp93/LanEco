@@ -4,8 +4,8 @@
 
 | Versión | Soporte de seguridad |
 | --- | --- |
-| `0.2.x` (`PROTOCOL_VERSION = 2`) | Soportada |
-| `0.1.x` | Reemplazada por `0.2.x` (sin nuevos parches) |
+| `0.2.x` (`0.2.1+`, `PROTOCOL_VERSION = 2`) | Soportada |
+| `0.1.x` | Reemplazada por `0.2.1+` (sin parches ni compatibilidad de red v2) |
 | `< 0.1.0` / nodos `PROTOCOL_VERSION = 1` | No soportada |
 
 ## Modelo de seguridad de LanEco

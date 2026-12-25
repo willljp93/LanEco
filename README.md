@@ -33,7 +33,7 @@
 - **Diseño nativo Windows 11 (Fluent 2 + Expressive):**
   - Interfaz nativa en **Slint 1.19 (`fluent`)** con modo **Sistema / Claro / Oscuro**, 5 colores de acento, 6 estilos de chat (*Compacto, Burbujas, Tarjetas, IRC, WhatsApp, Telegram*), efecto cristal (*Acrylic/blur*) y soporte automático de **Reduce Motion** (`SPI_GETCLIENTAREAANIMATION`).
   - Paneles laterales izquierdo (contactos/canales) y derecho (*Detalles / Envíos / Buzón*) con ocultación automática en ventanas estrechas.
-- **Integración nativa con Windows:** Bandeja del sistema (*System Tray*) con submenú *«Enviar mensaje a…»* y minimizado opcional al cerrar, **No Molestar Inteligente** (horario programado, detección automática de pantalla completa y avisos urgentes TOFU), notificaciones **Windows Toast**, sonidos WAV por evento, comprobación de regla de **Windows Defender Firewall**, inicio con Windows (HKCU), modo portable y perfiles múltiples aislados.
+- **Integración nativa con Windows:** Bandeja del sistema (*System Tray*) con submenú *«Enviar mensaje a…»*, **«Al cerrar, minimizar a la bandeja del sistema»** (opcional, manteniendo el proceso y las sesiones activas hasta elegir *Salir* en la bandeja) e **«Iniciar minimizado en el área de notificaciones»**, **No Molestar Inteligente** (horario programado, detección automática de pantalla completa y avisos urgentes TOFU), notificaciones **Windows Toast**, sonidos WAV por evento, comprobación de regla de **Windows Defender Firewall**, inicio con Windows (HKCU), modo portable y perfiles múltiples aislados.
 
 ---
 
@@ -43,7 +43,7 @@
 - **Sistema operativo:** Windows 10 (1809 / compilación `17763` o superior) o Windows 11 (**x64**).
 - **Red:** conexión LAN o VLAN (ZeroTier / Tailscale) con tráfico UDP permitido para el puerto QUIC configurado (`45555` por omisión).
 - **Asistencia remota:** Windows 10/11 con soporte Media Foundation; **AV1** requiere codificador AV1 por hardware en el equipo que comparte pantalla (de lo contrario se usa HEVC o H.264 automáticamente).
-- **Compatibilidad de protocolo:** la versión `0.2.0` usa el **protocolo v2** (`laneco/2`) y **no es compatible** con nodos `0.1.0` (protocolo v1).
+- **Compatibilidad de protocolo:** desde la primera release oficial `0.2.1`, LanEco usa el **protocolo v2** (`laneco/2`) y **no es compatible** con nodos `0.1.x` (protocolo v1). Todos los equipos deben actualizar a `0.2.1`.
 
 ### Instalador frente a Portable
 Desde la sección [**Releases**](https://github.com/willljp93/LanEco/releases) puedes elegir el formato que prefieras (y desde [**Actions**](https://github.com/willljp93/LanEco/actions) los artefactos de prueba `laneco-win64-test-bundle`):
@@ -65,7 +65,7 @@ Los ejecutables e instaladores de LanEco se publican actualmente **sin firma dig
 Antes de instalar o ejecutar, descarga `SHA256SUMS.txt` junto al instalador o ZIP portable y compara su hash en PowerShell:
 
 ```powershell
-Get-FileHash .\LanEco-v0.2.0-win64-setup.exe -Algorithm SHA256
+Get-FileHash .\LanEco-v0.2.1-win64-setup.exe -Algorithm SHA256
 Get-Content .\SHA256SUMS.txt
 ```
 
@@ -143,6 +143,7 @@ cargo build --release --target x86_64-pc-windows-msvc
 LanEco/
 ├── .github/                  # Workflows de CI/Release y plantillas de Issues/PR
 ├── assets/                   # Iconos de app/bandeja y sonidos WAV embebidos
+├── docs/                     # Notas de release y documentación auxiliar
 ├── installer/                # Script de instalador Windows (Inno Setup)
 ├── scripts/                  # Scripts auxiliares de prueba multi-nodo
 ├── src/
