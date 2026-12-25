@@ -1979,7 +1979,9 @@ async fn connect_and_handshake(
             status: ack.status,
             status_message: ack.status_message,
             trust,
-            capabilities: CAP_BASE,
+            // HandshakeAck v2 no transporta bitmask de capacidades; confirmar
+            // PROTOCOL_VERSION == 2 garantiza soporte completo v2 (incluido remoto).
+            capabilities: CAP_ALL,
         };
         Ok((send, recv, info))
     })
@@ -3444,7 +3446,8 @@ pub(super) fn now_unix_ms() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::config::TransferAcceptPolicy;
+    use crate::core::config::{TransferAcceptPolicy, TrustedPeerEntry};
+    use crate::core::crypto::bytes_to_hex;
     use crate::core::protocol::HandshakeHello;
 
     fn test_net_cfg() -> NetworkConfig {
@@ -3503,6 +3506,15 @@ mod tests {
         let id1 = NodeIdentity::generate_ephemeral();
         let id2 = NodeIdentity::generate_ephemeral();
         let peer_id_1 = id1.peer_id();
+        let receptor_privacy = PrivacyConfig {
+            trusted_peers: vec![TrustedPeerEntry {
+                peer_id: id2.peer_id().to_string(),
+                public_key_hex: bytes_to_hex(&id2.public_key_bytes()),
+                alias: Some("Emisor".to_string()),
+                verified_at_unix: 1,
+            }],
+            ..PrivacyConfig::default()
+        };
 
         let t_cfg = TransfersConfig {
             accept_policy: TransferAcceptPolicy::AutoAcceptBelowLimit,
@@ -3515,7 +3527,7 @@ mod tests {
             id1,
             "Receptor".to_string(),
             test_net_cfg(),
-            PrivacyConfig::default(),
+            receptor_privacy,
             t_cfg.clone(),
             dl_dir.clone(),
             vec![],
@@ -3560,6 +3572,133 @@ mod tests {
         assert!(completed, "El receptor debe completar la descarga");
         let downloaded = std::fs::read(dl_dir.join("documento.txt")).expect("leer descargado");
         assert_eq!(downloaded, content);
+
+        let _ = h1.send_command(NetCommand::Shutdown).await;
+        let _ = h2.send_command(NetCommand::Shutdown).await;
+        let _ = std::fs::remove_dir_all(&temp_base);
+    }
+
+    #[tokio::test]
+    async fn unpinned_peer_requires_manual_consent_and_v2_handshake_sets_cap_all() {
+        let temp_base =
+            std::env::temp_dir().join(format!("laneco_p2p_consent_{}", std::process::id()));
+        let src_dir = temp_base.join("src");
+        let dl_dir = temp_base.join("dl");
+        let _ = std::fs::remove_dir_all(&temp_base);
+        std::fs::create_dir_all(&src_dir).expect("src_dir");
+        std::fs::create_dir_all(&dl_dir).expect("dl_dir");
+
+        let src_file = src_dir.join("nota.txt");
+        let content = b"consentimiento explicito para par no fijado".to_vec();
+        std::fs::write(&src_file, &content).expect("escribir archivo origen");
+
+        let id1 = NodeIdentity::generate_ephemeral();
+        let id2 = NodeIdentity::generate_ephemeral();
+        let peer_id_1 = id1.peer_id();
+
+        let t_cfg = TransfersConfig {
+            accept_policy: TransferAcceptPolicy::AutoAcceptBelowLimit,
+            auto_accept_max_mb: 5,
+            download_dir: Some(dl_dir.clone()),
+            ..TransfersConfig::default()
+        };
+
+        let (h1, mut rx1) = P2pEngine::start(
+            id1,
+            "Receptor".to_string(),
+            test_net_cfg(),
+            PrivacyConfig::default(),
+            t_cfg.clone(),
+            dl_dir.clone(),
+            vec![],
+        )
+        .expect("Nodo 1");
+        let addr1 = wait_listening(&mut rx1).await;
+
+        let (h2, mut rx2) = P2pEngine::start(
+            id2,
+            "Emisor".to_string(),
+            test_net_cfg(),
+            PrivacyConfig::default(),
+            t_cfg,
+            src_dir,
+            vec![addr1],
+        )
+        .expect("Nodo 2");
+
+        let mut peer1_caps = None;
+        for _ in 0..16 {
+            if let Ok(Some(ev)) = tokio::time::timeout(Duration::from_secs(3), rx2.recv()).await
+                && let NetEvent::PeerConnected(info) = ev
+                && info.peer_id == peer_id_1
+            {
+                peer1_caps = Some(info.capabilities);
+                break;
+            }
+        }
+        assert_eq!(
+            peer1_caps,
+            Some(CAP_ALL),
+            "El handshake saliente compatible v2 debe conservar CAP_ALL"
+        );
+
+        h2.send_command(NetCommand::OfferFiles {
+            target_peer: peer_id_1,
+            scope: ChatScope::Private,
+            paths: vec![src_file],
+        })
+        .await
+        .expect("ofertar archivo");
+
+        let mut offered_tid = None;
+        for _ in 0..16 {
+            if let Ok(Some(ev)) = tokio::time::timeout(Duration::from_secs(3), rx1.recv()).await
+                && let NetEvent::IncomingFileOffer {
+                    transfer_id,
+                    auto_accepted,
+                    ..
+                } = ev
+            {
+                assert!(
+                    !auto_accepted,
+                    "Un par FirstUseUnpinned nunca debe autoaceptar aunque AutoAcceptBelowLimit esté activo"
+                );
+                offered_tid = Some(transfer_id);
+                break;
+            }
+        }
+        let transfer_id = offered_tid.expect("debe llegar IncomingFileOffer");
+
+        h1.send_command(NetCommand::RespondFileOffer {
+            transfer_id,
+            accept: true,
+            reject_reason: None,
+        })
+        .await
+        .expect("aceptar manualmente");
+
+        let mut completed = false;
+        for _ in 0..20 {
+            if let Ok(Some(ev)) = tokio::time::timeout(Duration::from_secs(3), rx1.recv()).await
+                && let NetEvent::FileTransferCompleted {
+                    transfer_id: completed_id,
+                    outbound: false,
+                    ..
+                } = ev
+                && completed_id == transfer_id
+            {
+                completed = true;
+                break;
+            }
+        }
+        assert!(
+            completed,
+            "La descarga debe completarse tras aceptación manual"
+        );
+        assert_eq!(
+            std::fs::read(dl_dir.join("nota.txt")).expect("leer descargado"),
+            content
+        );
 
         let _ = h1.send_command(NetCommand::Shutdown).await;
         let _ = h2.send_command(NetCommand::Shutdown).await;
