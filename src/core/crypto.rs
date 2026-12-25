@@ -1,6 +1,8 @@
 use crate::core::config::PrivacyConfig;
 use crate::core::protocol::{ChannelBody, PeerId};
-use crate::platform::windows::{dpapi_protect, dpapi_unprotect, restrict_profile_dir_acl};
+use crate::platform::windows::{
+    dpapi_protect, dpapi_unprotect, replace_file_with_backup, restrict_profile_dir_acl,
+};
 use anyhow::{Context, Result, anyhow};
 use argon2::Argon2;
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
@@ -17,7 +19,8 @@ use rustls::crypto::CryptoProvider;
 use rustls::server::danger::{ClientCertVerified, ClientCertVerifier};
 use rustls::{DigitallySignedStruct, DistinguishedName, SignatureScheme};
 use rustls_pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName, UnixTime};
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -73,47 +76,44 @@ impl NodeIdentity {
         Fu: Fn(&[u8]) -> Result<Vec<u8>>,
     {
         let key_path = profile_dir.join("identity.key");
+        let backup_path = profile_dir.join("identity.key.bak");
         let signing_key = if key_path.exists() {
-            let bytes =
-                fs::read(&key_path).with_context(|| format!("No se pudo leer {:?}", key_path))?;
-            if let Some(blob) = bytes.strip_prefix(DPAPI_KEY_MAGIC) {
-                let mut plain = unprotect(blob)
-                    .with_context(|| format!("No se pudo descifrar {:?}", key_path))?;
-                if plain.len() != 32 {
-                    plain.fill(0);
-                    return Err(anyhow!(
-                        "Archivo de identidad protegido corrupto {:?} (longitud descifrada {})",
-                        key_path,
-                        plain.len()
-                    ));
-                }
-                let mut seed = [0u8; 32];
-                seed.copy_from_slice(&plain);
-                plain.fill(0);
-                let key = SigningKey::from_bytes(&seed);
-                seed.fill(0);
-                key
-            } else if bytes.len() == 32 {
-                let mut seed = [0u8; 32];
-                seed.copy_from_slice(&bytes);
-                let key = SigningKey::from_bytes(&seed);
-                // Migración automática a formato protegido con DPAPI si está disponible.
-                if let Err(err) = write_protected_identity_file(&key_path, &seed, &protect) {
+            match load_key_from_path(&key_path, &protect, &unprotect) {
+                Ok(key) => key,
+                Err(primary_err) if backup_path.exists() => {
                     warn!(
-                        error = %err,
-                        path = %key_path.display(),
-                        "No se pudo migrar identity.key a DPAPI; se mantiene sin cifrar"
+                        error = %primary_err,
+                        backup = %backup_path.display(),
+                        "identity.key primario dañado; intentando recuperación desde respaldo"
                     );
+                    let recovered = load_key_from_path(&backup_path, &protect, &unprotect)
+                        .with_context(|| {
+                            format!(
+                                "Fallo leyendo identidad primaria ({primary_err}) y respaldo {:?}",
+                                backup_path
+                            )
+                        })?;
+                    let mut raw_bytes = recovered.to_bytes();
+                    if write_protected_identity_file(&key_path, &raw_bytes, &protect).is_err() {
+                        let _ = write_atomic_bytes(&key_path, &raw_bytes);
+                    }
+                    raw_bytes.fill(0);
+                    recovered
                 }
-                seed.fill(0);
-                key
-            } else {
-                return Err(anyhow!(
-                    "Archivo de identidad corrupto {:?} (longitud {})",
-                    key_path,
-                    bytes.len()
-                ));
+                Err(err) => return Err(err),
             }
+        } else if backup_path.exists() {
+            warn!(
+                backup = %backup_path.display(),
+                "identity.key ausente; recuperando identidad desde respaldo .bak"
+            );
+            let recovered = load_key_from_path(&backup_path, &protect, &unprotect)?;
+            let mut raw_bytes = recovered.to_bytes();
+            if write_protected_identity_file(&key_path, &raw_bytes, &protect).is_err() {
+                let _ = write_atomic_bytes(&key_path, &raw_bytes);
+            }
+            raw_bytes.fill(0);
+            recovered
         } else {
             let mut csprng = UnwrapErr(SysRng);
             let key = SigningKey::generate(&mut csprng);
@@ -168,13 +168,80 @@ impl NodeIdentity {
     }
 }
 
-fn write_atomic_bytes(path: &Path, data: &[u8]) -> Result<()> {
-    let tmp = path.with_extension("key.tmp");
-    fs::write(&tmp, data).with_context(|| format!("No se pudo escribir {:?}", tmp))?;
-    if path.exists() {
-        let _ = fs::remove_file(path);
+fn load_key_from_path<Fp, Fu>(key_path: &Path, protect: &Fp, unprotect: &Fu) -> Result<SigningKey>
+where
+    Fp: Fn(&[u8]) -> Result<Vec<u8>>,
+    Fu: Fn(&[u8]) -> Result<Vec<u8>>,
+{
+    let bytes = fs::read(key_path).with_context(|| format!("No se pudo leer {:?}", key_path))?;
+    if let Some(blob) = bytes.strip_prefix(DPAPI_KEY_MAGIC) {
+        let mut plain =
+            unprotect(blob).with_context(|| format!("No se pudo descifrar {:?}", key_path))?;
+        if plain.len() != 32 {
+            plain.fill(0);
+            return Err(anyhow!(
+                "Archivo de identidad protegido corrupto {:?} (longitud descifrada {})",
+                key_path,
+                plain.len()
+            ));
+        }
+        let mut seed = [0u8; 32];
+        seed.copy_from_slice(&plain);
+        plain.fill(0);
+        let key = SigningKey::from_bytes(&seed);
+        seed.fill(0);
+        Ok(key)
+    } else if bytes.len() == 32 {
+        let mut seed = [0u8; 32];
+        seed.copy_from_slice(&bytes);
+        let key = SigningKey::from_bytes(&seed);
+        if key_path.extension().and_then(|e| e.to_str()) != Some("bak")
+            && let Err(err) = write_protected_identity_file(key_path, &seed, protect)
+        {
+            warn!(
+                error = %err,
+                path = %key_path.display(),
+                "No se pudo migrar identity.key a DPAPI; se mantiene sin cifrar"
+            );
+        }
+        seed.fill(0);
+        Ok(key)
+    } else {
+        Err(anyhow!(
+            "Archivo de identidad corrupto {:?} (longitud {})",
+            key_path,
+            bytes.len()
+        ))
     }
-    fs::rename(&tmp, path).with_context(|| format!("No se pudo guardar {:?}", path))?;
+}
+
+fn write_atomic_bytes(path: &Path, data: &[u8]) -> Result<()> {
+    let mut tmp_os = path.as_os_str().to_os_string();
+    tmp_os.push(".tmp");
+    let tmp = std::path::PathBuf::from(tmp_os);
+
+    let mut bak_os = path.as_os_str().to_os_string();
+    bak_os.push(".bak");
+    let backup = std::path::PathBuf::from(bak_os);
+
+    {
+        let mut f = OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .write(true)
+            .open(&tmp)
+            .with_context(|| format!("No se pudo escribir {:?}", tmp))?;
+        f.write_all(data)
+            .with_context(|| format!("No se pudo volcar {:?}", tmp))?;
+        f.sync_all()
+            .with_context(|| format!("No se pudo sincronizar {:?}", tmp))?;
+    }
+
+    if path.exists() {
+        replace_file_with_backup(&tmp, path, &backup)?;
+    } else {
+        fs::rename(&tmp, path).with_context(|| format!("No se pudo guardar {:?}", path))?;
+    }
     Ok(())
 }
 
@@ -763,6 +830,47 @@ mod tests {
 
         let second = NodeIdentity::load_or_generate(&dir).expect("leer DPAPI");
         assert_eq!(second.peer_id(), expected);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn recovers_identity_from_backup_when_primary_missing_or_corrupt() {
+        let dir = std::env::temp_dir().join(format!("laneco_id_bak_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("crear dir");
+
+        let fake_protect =
+            |raw: &[u8]| -> Result<Vec<u8>> { Ok(raw.iter().map(|b| b ^ 0x5A).collect()) };
+        let fake_unprotect =
+            |blob: &[u8]| -> Result<Vec<u8>> { Ok(blob.iter().map(|b| b ^ 0x5A).collect()) };
+
+        let legacy = SigningKey::generate(&mut UnwrapErr(SysRng));
+        let expected_peer = PeerId::from_pubkey(&legacy.verifying_key().to_bytes());
+        let key_path = dir.join("identity.key");
+        fs::write(&key_path, legacy.to_bytes()).expect("escribir legacy");
+
+        // Migración genera identity.key protegido y preserva backup .bak.
+        let migrated =
+            NodeIdentity::load_or_generate_with_dpapi(&dir, fake_protect, fake_unprotect)
+                .expect("migrar");
+        assert_eq!(migrated.peer_id(), expected_peer);
+        assert!(dir.join("identity.key.bak").exists());
+
+        // Si el primario se corrompe, se recupera automáticamente desde .bak.
+        fs::write(&key_path, b"corrupt").expect("corromper primario");
+        let recovered =
+            NodeIdentity::load_or_generate_with_dpapi(&dir, fake_protect, fake_unprotect)
+                .expect("recuperar desde backup");
+        assert_eq!(recovered.peer_id(), expected_peer);
+
+        // Si el primario desaparece, también se restaura desde .bak.
+        fs::remove_file(&key_path).expect("borrar primario");
+        let restored =
+            NodeIdentity::load_or_generate_with_dpapi(&dir, fake_protect, fake_unprotect)
+                .expect("restaurar primario");
+        assert_eq!(restored.peer_id(), expected_peer);
+        assert!(key_path.exists());
 
         let _ = fs::remove_dir_all(&dir);
     }

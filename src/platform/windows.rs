@@ -2609,6 +2609,125 @@ mod win32_impl {
             .output();
     }
 
+    pub fn apply_zone_identifier_ads(path: &std::path::Path) {
+        let canon = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        let mut ads_os = canon.into_os_string();
+        ads_os.push(":Zone.Identifier");
+        let ads_path = std::path::PathBuf::from(ads_os);
+        if let Err(err) = fs::write(&ads_path, b"[ZoneTransfer]\r\nZoneId=3\r\n") {
+            tracing::debug!(
+                path = %path.display(),
+                error = %err,
+                "No se pudo escribir ADS Zone.Identifier (esperado fuera de NTFS)"
+            );
+        }
+    }
+
+    pub fn available_disk_space_bytes(dir: &std::path::Path) -> Result<u64> {
+        type GetDiskFreeSpaceExWFn =
+            unsafe extern "system" fn(PCWSTR, *mut u64, *mut u64, *mut u64) -> i32;
+
+        let mut probe = dir.to_path_buf();
+        while !probe.exists() {
+            let Some(parent) = probe.parent() else {
+                break;
+            };
+            probe = parent.to_path_buf();
+        }
+        let clean = clean_win_path(&probe);
+        let dir_w = HSTRING::from(clean.as_str());
+
+        let k32 = unsafe { LoadLibraryW(w!("kernel32.dll")) }
+            .context("No se pudo cargar kernel32.dll")?;
+        let proc = unsafe { GetProcAddress(k32, s!("GetDiskFreeSpaceExW")) }
+            .ok_or_else(|| anyhow!("No se encontró GetDiskFreeSpaceExW en kernel32.dll"))?;
+        let f: GetDiskFreeSpaceExWFn = unsafe {
+            std::mem::transmute::<unsafe extern "system" fn() -> isize, GetDiskFreeSpaceExWFn>(proc)
+        };
+
+        let mut avail: u64 = 0;
+        let ok = unsafe {
+            f(
+                PCWSTR(dir_w.as_ptr()),
+                &mut avail,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        if ok == 0 {
+            return Err(anyhow!(
+                "No se pudo consultar el espacio libre en {:?}",
+                probe
+            ));
+        }
+        Ok(avail)
+    }
+
+    pub fn replace_file_with_backup(
+        tmp_path: &std::path::Path,
+        dest_path: &std::path::Path,
+        backup_path: &std::path::Path,
+    ) -> Result<()> {
+        type ReplaceFileWFn = unsafe extern "system" fn(
+            PCWSTR,
+            PCWSTR,
+            PCWSTR,
+            u32,
+            *const std::ffi::c_void,
+            *const std::ffi::c_void,
+        ) -> i32;
+
+        if !dest_path.exists() {
+            fs::rename(tmp_path, dest_path)
+                .with_context(|| format!("No se pudo guardar {:?}", dest_path))?;
+            return Ok(());
+        }
+
+        const REPLACEFILE_WRITE_THROUGH: u32 = 0x0000_0001;
+        const REPLACEFILE_IGNORE_MERGE_ERRORS: u32 = 0x0000_0002;
+
+        if let Ok(k32) = unsafe { LoadLibraryW(w!("kernel32.dll")) }
+            && let Some(proc) = unsafe { GetProcAddress(k32, s!("ReplaceFileW")) }
+        {
+            let f: ReplaceFileWFn = unsafe {
+                std::mem::transmute::<unsafe extern "system" fn() -> isize, ReplaceFileWFn>(proc)
+            };
+            let dest_w = HSTRING::from(dest_path.as_os_str());
+            let tmp_w = HSTRING::from(tmp_path.as_os_str());
+            let bak_w = HSTRING::from(backup_path.as_os_str());
+            let ok = unsafe {
+                f(
+                    PCWSTR(dest_w.as_ptr()),
+                    PCWSTR(tmp_w.as_ptr()),
+                    PCWSTR(bak_w.as_ptr()),
+                    REPLACEFILE_WRITE_THROUGH | REPLACEFILE_IGNORE_MERGE_ERRORS,
+                    std::ptr::null(),
+                    std::ptr::null(),
+                )
+            };
+            if ok != 0 {
+                return Ok(());
+            }
+        }
+
+        // Respaldo seguro sin borrar dest_path antes de que el reemplazo tenga éxito.
+        let _ = fs::copy(dest_path, backup_path);
+        let mut prev_tmp = dest_path.as_os_str().to_os_string();
+        prev_tmp.push(".prev");
+        let prev_path = std::path::PathBuf::from(prev_tmp);
+        if prev_path.exists() {
+            let _ = fs::remove_file(&prev_path);
+        }
+        fs::rename(dest_path, &prev_path)
+            .with_context(|| format!("No se pudo respaldar {:?}", dest_path))?;
+        if let Err(err) = fs::rename(tmp_path, dest_path) {
+            let _ = fs::rename(&prev_path, dest_path);
+            return Err(err).with_context(|| format!("No se pudo guardar {:?}", dest_path));
+        }
+        let _ = fs::remove_file(&prev_path);
+        Ok(())
+    }
+
     // ---- Píldora flotante nativa layered (UpdateLayeredWindow + SDF antialias) ----
     mod layered_pill {
         use super::super::{
@@ -3670,6 +3789,21 @@ mod win32_impl {
         Err(anyhow::anyhow!("DPAPI solo disponible en Windows"))
     }
     pub fn restrict_profile_dir_acl(_dir: &std::path::Path) {}
+    pub fn apply_zone_identifier_ads(_path: &std::path::Path) {}
+    pub fn available_disk_space_bytes(_dir: &std::path::Path) -> Result<u64> {
+        Ok(u64::MAX)
+    }
+    pub fn replace_file_with_backup(
+        tmp_path: &std::path::Path,
+        dest_path: &std::path::Path,
+        backup_path: &std::path::Path,
+    ) -> Result<()> {
+        if dest_path.exists() {
+            let _ = fs::copy(dest_path, backup_path);
+        }
+        fs::rename(tmp_path, dest_path)
+            .with_context(|| format!("No se pudo guardar {:?}", dest_path))
+    }
     pub fn set_remote_stop_hotkey_active(_active: bool) {}
     pub fn show_layered_pill(
         _peer_nick: &str,
@@ -3687,16 +3821,17 @@ mod win32_impl {
 }
 
 pub use win32_impl::{
-    LiveMicCapture, apply_window_geometry_by_title, attach_or_alloc_console,
-    cancel_voice_recording, dpapi_protect, dpapi_unprotect, enable_drag_drop_by_title,
-    enumerate_monitor_work_areas, flash_taskbar_by_title, focus_window_by_title,
-    get_cursor_screen_pos, get_raw_window_rect_by_title, get_window_placement_by_title,
-    hide_layered_pill, idle_seconds, is_firewall_rule_present, is_fullscreen_app_active,
-    is_on_battery_saver, is_ptt_hotkey_pressed, is_windows_24h_time, is_windows_dark_mode,
-    is_windows_high_contrast, is_windows_reduced_motion, is_windows_remote_session,
-    is_windows_transparency_enabled, local_hour_24, local_utc_offset_secs, open_external_url,
-    open_local_file, open_native_emoji_picker, position_and_round_pill_window,
-    register_windows_toast_identity, request_firewall_rule_uac, restrict_profile_dir_acl,
+    LiveMicCapture, apply_window_geometry_by_title, apply_zone_identifier_ads,
+    attach_or_alloc_console, available_disk_space_bytes, cancel_voice_recording, dpapi_protect,
+    dpapi_unprotect, enable_drag_drop_by_title, enumerate_monitor_work_areas,
+    flash_taskbar_by_title, focus_window_by_title, get_cursor_screen_pos,
+    get_raw_window_rect_by_title, get_window_placement_by_title, hide_layered_pill, idle_seconds,
+    is_firewall_rule_present, is_fullscreen_app_active, is_on_battery_saver, is_ptt_hotkey_pressed,
+    is_windows_24h_time, is_windows_dark_mode, is_windows_high_contrast,
+    is_windows_reduced_motion, is_windows_remote_session, is_windows_transparency_enabled,
+    local_hour_24, local_utc_offset_secs, open_external_url, open_local_file,
+    open_native_emoji_picker, position_and_round_pill_window, register_windows_toast_identity,
+    replace_file_with_backup, request_firewall_rule_uac, restrict_profile_dir_acl,
     reveal_in_explorer, set_explorer_context_menu, set_remote_stop_hotkey_active,
     set_window_appearance_by_title, set_window_icon_by_title, set_windows_startup,
     shake_window_by_title, show_fatal_error_dialog, show_layered_pill, show_toast_notification,

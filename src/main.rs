@@ -302,6 +302,14 @@ fn format_remote_blocked_summary(cfg: &AppConfig) -> String {
     }
 }
 
+fn remote_matches_peer_and_session(
+    rs: &RemoteShared,
+    from_peer: PeerId,
+    session_id: u64,
+) -> bool {
+    rs.active_peer_id == Some(from_peer) && rs.ctrl.active_session_id() == Some(session_id)
+}
+
 fn clear_remote_ui_and_hide(ui: &MainWindow, remote: &Arc<Mutex<RemoteShared>>) {
     set_remote_stop_hotkey_active(false);
     let (vw, pw, tray_opt) = if let Ok(mut rs) = remote.lock() {
@@ -392,6 +400,12 @@ fn stop_remote_session_clean(
     };
     clear_remote_ui_and_hide(ui, remote);
     if let Some((sid, _short, secs, peer_opt)) = info {
+        let hc_auth = p2p.clone();
+        rt.spawn(async move {
+            let _ = hc_auth
+                .send_command(NetCommand::SetAuthorizedRemoteSession(None))
+                .await;
+        });
         if notify_peer && let Some(tp) = peer_opt {
             let hc = p2p.clone();
             let reason_txt = reason.chat_label().to_string();
@@ -14184,58 +14198,118 @@ fn run() -> Result<()> {
                                 session_id,
                                 viewer_caps,
                             } => {
-                                let show_picker = if let Ok(mut rs) = remote_ui.lock() {
-                                    let ok = rs
-                                        .ctrl
-                                        .enter_selecting_source_on_accept(session_id)
-                                        .is_ok();
-                                    if ok {
-                                        rs.pending_viewer_caps = Some(viewer_caps);
+                                enum AcceptAction {
+                                    Ignore,
+                                    PickSource,
+                                    WaitForStream,
+                                }
+                                let action = if let Ok(mut rs) = remote_ui.lock() {
+                                    if rs.active_peer_id == Some(from_peer)
+                                        && let RemoteSessionState::RequestingOutgoing {
+                                            session_id: active_sid,
+                                            kind,
+                                            ..
+                                        } = *rs.ctrl.state()
+                                        && active_sid == session_id
+                                    {
+                                        match kind {
+                                            RemoteRequestKind::OfferToShare => {
+                                                if rs
+                                                    .ctrl
+                                                    .enter_selecting_source_on_accept(session_id)
+                                                    .is_ok()
+                                                {
+                                                    rs.pending_viewer_caps = Some(viewer_caps);
+                                                    AcceptAction::PickSource
+                                                } else {
+                                                    AcceptAction::Ignore
+                                                }
+                                            }
+                                            RemoteRequestKind::AskToView => {
+                                                rs.pending_viewer_caps = Some(viewer_caps);
+                                                AcceptAction::WaitForStream
+                                            }
+                                        }
+                                    } else {
+                                        AcceptAction::Ignore
                                     }
-                                    ok
                                 } else {
-                                    false
+                                    AcceptAction::Ignore
                                 };
-                                if show_picker {
-                                    let sources = build_remote_sources_cache();
-                                    if let Ok(mut rs) = remote_ui.lock() {
-                                        rs.sources_cache = sources.clone();
+                                match action {
+                                    AcceptAction::PickSource => {
+                                        let sources = build_remote_sources_cache();
+                                        if let Ok(mut rs) = remote_ui.lock() {
+                                            rs.sources_cache = sources.clone();
+                                        }
+                                        sync_remote_sources_to_ui(&ui, &sources);
+                                        ui.set_remote_picker_peer(from_nick.into());
+                                        ui.set_remote_picker_visible(true);
                                     }
-                                    sync_remote_sources_to_ui(&ui, &sources);
-                                    ui.set_remote_picker_peer(from_nick.into());
-                                    ui.set_remote_picker_visible(true);
-                                } else {
+                                    AcceptAction::WaitForStream => {
+                                        system_chat(
+                                            &ui,
+                                            "Asistencia remota",
+                                            format!(
+                                                "{from_nick} aceptó la solicitud. Esperando imagen..."
+                                            ),
+                                        );
+                                    }
+                                    AcceptAction::Ignore => {}
+                                }
+                            }
+                            RemoteControlPayload::Reject { session_id, reason } => {
+                                let matched = remote_ui
+                                    .lock()
+                                    .ok()
+                                    .map(|mut rs| {
+                                        if remote_matches_peer_and_session(
+                                            &rs, from_peer, session_id,
+                                        ) {
+                                            let _ = rs
+                                                .ctrl
+                                                .stop(RemoteStopReason::Rejected, Instant::now());
+                                            true
+                                        } else {
+                                            false
+                                        }
+                                    })
+                                    .unwrap_or(false);
+                                if matched {
+                                    clear_remote_ui_and_hide(&ui, &remote_ui);
+                                    let hc_auth = p2p_ui.clone();
+                                    rt_ui.spawn(async move {
+                                        let _ = hc_auth
+                                            .send_command(NetCommand::SetAuthorizedRemoteSession(
+                                                None,
+                                            ))
+                                            .await;
+                                    });
                                     system_chat(
                                         &ui,
                                         "Asistencia remota",
-                                        format!(
-                                            "{from_nick} aceptó la solicitud. Esperando imagen..."
-                                        ),
+                                        format!("{from_nick} rechazó la solicitud: {reason}"),
                                     );
                                 }
                             }
-                            RemoteControlPayload::Reject { reason, .. } => {
-                                clear_remote_ui_and_hide(&ui, &remote_ui);
-                                if let Ok(mut rs) = remote_ui.lock() {
-                                    let _ =
-                                        rs.ctrl.stop(RemoteStopReason::Rejected, Instant::now());
+                            RemoteControlPayload::Cancel { session_id }
+                            | RemoteControlPayload::Stop { session_id, .. } => {
+                                let matched = remote_ui
+                                    .lock()
+                                    .map(|rs| {
+                                        remote_matches_peer_and_session(&rs, from_peer, session_id)
+                                    })
+                                    .unwrap_or(false);
+                                if matched {
+                                    stop_remote_session_clean(
+                                        &ui,
+                                        &remote_ui,
+                                        &p2p_ui,
+                                        &rt_ui,
+                                        RemoteStopReason::PeerStopped(from_nick.clone()),
+                                        false,
+                                    );
                                 }
-                                system_chat(
-                                    &ui,
-                                    "Asistencia remota",
-                                    format!("{from_nick} rechazó la solicitud: {reason}"),
-                                );
-                            }
-                            RemoteControlPayload::Cancel { .. }
-                            | RemoteControlPayload::Stop { .. } => {
-                                stop_remote_session_clean(
-                                    &ui,
-                                    &remote_ui,
-                                    &p2p_ui,
-                                    &rt_ui,
-                                    RemoteStopReason::PeerStopped(from_nick.clone()),
-                                    false,
-                                );
                             }
                             RemoteControlPayload::Start {
                                 session_id,
@@ -14257,6 +14331,9 @@ fn run() -> Result<()> {
                                     .lock()
                                     .ok()
                                     .map(|mut rs| {
+                                        if rs.active_peer_id != Some(from_peer) {
+                                            return false;
+                                        }
                                         let r = rs.ctrl.start_viewing(
                                             session_id,
                                             source.name.clone(),
@@ -14298,6 +14375,14 @@ fn run() -> Result<()> {
                                     })
                                     .unwrap_or(false);
                                 if ok {
+                                    let hc_auth = p2p_ui.clone();
+                                    rt_ui.spawn(async move {
+                                        let _ = hc_auth
+                                            .send_command(NetCommand::SetAuthorizedRemoteSession(
+                                                Some((from_peer, session_id)),
+                                            ))
+                                            .await;
+                                    });
                                     info!(
                                         session_id,
                                         codec = %negotiated.codec.label(),
@@ -14330,14 +14415,25 @@ fn run() -> Result<()> {
                                     );
                                 }
                             }
-                            RemoteControlPayload::QualityUpdate { quality, .. } => {
-                                if let Ok(rs) = remote_ui.lock() {
+                            RemoteControlPayload::QualityUpdate {
+                                session_id,
+                                quality,
+                            } => {
+                                if let Ok(rs) = remote_ui.lock()
+                                    && rs.active_peer_id == Some(from_peer)
+                                    && matches!(
+                                        rs.ctrl.state(),
+                                        RemoteSessionState::ActiveSharing { session_id: sid, .. }
+                                            if *sid == session_id
+                                    )
+                                {
                                     rs.capture_quality
                                         .store(quality.to_index().max(0) as u8, Ordering::Relaxed);
                                 }
                             }
                             RemoteControlPayload::KeyframeRequest { session_id } => {
                                 if let Ok(rs) = remote_ui.lock()
+                                    && rs.active_peer_id == Some(from_peer)
                                     && matches!(
                                         rs.ctrl.state(),
                                         RemoteSessionState::ActiveSharing { session_id: sid, .. }
@@ -14347,12 +14443,22 @@ fn run() -> Result<()> {
                                     rs.force_keyframe.store(true, Ordering::Release);
                                 }
                             }
-                            RemoteControlPayload::Notice { message, .. } => {
-                                ui.set_remote_viewer_status(message.clone().into());
-                                let vw =
-                                    remote_ui.lock().ok().and_then(|rs| rs.viewer_weak.clone());
-                                if let Some(w) = vw.and_then(|x| x.upgrade()) {
-                                    w.set_status_text(message.into());
+                            RemoteControlPayload::Notice {
+                                session_id,
+                                message,
+                            } => {
+                                let vw_opt = remote_ui.lock().ok().and_then(|rs| {
+                                    if remote_matches_peer_and_session(&rs, from_peer, session_id) {
+                                        Some(rs.viewer_weak.clone())
+                                    } else {
+                                        None
+                                    }
+                                });
+                                if let Some(vw) = vw_opt {
+                                    ui.set_remote_viewer_status(message.clone().into());
+                                    if let Some(w) = vw.and_then(|x| x.upgrade()) {
+                                        w.set_status_text(message.into());
+                                    }
                                 }
                             }
                             RemoteControlPayload::CodecSwitch {
@@ -14362,46 +14468,51 @@ fn run() -> Result<()> {
                             } => {
                                 let (is_sharer, is_viewer, vw) =
                                     if let Ok(mut rs) = remote_ui.lock() {
-                                        match rs.ctrl.state() {
-                                            RemoteSessionState::ActiveSharing {
-                                                session_id: sid,
-                                                ..
-                                            } if *sid == session_id => {
-                                                rs.force_h264_sw.store(true, Ordering::Release);
-                                                rs.last_diag_error = notice.clone();
-                                                (true, false, None)
-                                            }
-                                            RemoteSessionState::ActiveViewing {
-                                                session_id: sid,
-                                                ..
-                                            } if *sid == session_id => {
-                                                rs.last_codec = negotiated.codec;
-                                                rs.last_enc_hw = negotiated.encode_hw;
-                                                rs.last_dec_hw = negotiated.decode_hw;
-                                                rs.last_codec_summary = negotiated.summary_label();
-                                                rs.last_diag_error = notice.clone();
-                                                rs.expected_seq = 0;
-                                                rs.rx_frames = 0;
-                                                rs.rx_keyframes = 0;
-                                                rs.decoded_frames = 0;
-                                                rs.decode_none = 0;
-                                                rs.decode_errors = 0;
-                                                rs.drops = RemoteDropStats::default();
-                                                rs.decode_ms_ema = 0.0;
-                                                rs.decode_warmup_frames = 0;
-                                                rs.decoded_slot = StaleFrameSlot::default();
-                                                rs.decode_queue.clear();
-                                                if let Ok(mut dec) = rs.decoder.lock() {
-                                                    *dec = Some(RemoteDecoderPipeline::new(
-                                                        negotiated.codec,
-                                                        negotiated.decode_hw,
-                                                        negotiated.target_width,
-                                                        negotiated.target_height,
-                                                    ));
+                                        if rs.active_peer_id != Some(from_peer) {
+                                            (false, false, None)
+                                        } else {
+                                            match rs.ctrl.state() {
+                                                RemoteSessionState::ActiveSharing {
+                                                    session_id: sid,
+                                                    ..
+                                                } if *sid == session_id => {
+                                                    rs.force_h264_sw.store(true, Ordering::Release);
+                                                    rs.last_diag_error = notice.clone();
+                                                    (true, false, None)
                                                 }
-                                                (false, true, rs.viewer_weak.clone())
+                                                RemoteSessionState::ActiveViewing {
+                                                    session_id: sid,
+                                                    ..
+                                                } if *sid == session_id => {
+                                                    rs.last_codec = negotiated.codec;
+                                                    rs.last_enc_hw = negotiated.encode_hw;
+                                                    rs.last_dec_hw = negotiated.decode_hw;
+                                                    rs.last_codec_summary =
+                                                        negotiated.summary_label();
+                                                    rs.last_diag_error = notice.clone();
+                                                    rs.expected_seq = 0;
+                                                    rs.rx_frames = 0;
+                                                    rs.rx_keyframes = 0;
+                                                    rs.decoded_frames = 0;
+                                                    rs.decode_none = 0;
+                                                    rs.decode_errors = 0;
+                                                    rs.drops = RemoteDropStats::default();
+                                                    rs.decode_ms_ema = 0.0;
+                                                    rs.decode_warmup_frames = 0;
+                                                    rs.decoded_slot = StaleFrameSlot::default();
+                                                    rs.decode_queue.clear();
+                                                    if let Ok(mut dec) = rs.decoder.lock() {
+                                                        *dec = Some(RemoteDecoderPipeline::new(
+                                                            negotiated.codec,
+                                                            negotiated.decode_hw,
+                                                            negotiated.target_width,
+                                                            negotiated.target_height,
+                                                        ));
+                                                    }
+                                                    (false, true, rs.viewer_weak.clone())
+                                                }
+                                                _ => (false, false, None),
                                             }
-                                            _ => (false, false, None),
                                         }
                                     } else {
                                         (false, false, None)
@@ -14436,6 +14547,7 @@ fn run() -> Result<()> {
                                 rtt_ms,
                             } => {
                                 if let Ok(mut rs) = remote_ui.lock()
+                                    && rs.active_peer_id == Some(from_peer)
                                     && matches!(
                                         rs.ctrl.state(),
                                         RemoteSessionState::ActiveSharing {

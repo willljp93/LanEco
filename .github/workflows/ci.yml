@@ -53,18 +53,21 @@ jobs:
         run: cargo fmt --all -- --check
 
       - name: Run Clippy
-        run: cargo clippy --workspace --all-targets --no-deps -- -D warnings
+        run: cargo clippy --workspace --all-targets --locked --no-deps -- -D warnings
 
       - name: Run tests
-        run: cargo test --workspace
+        run: cargo test --workspace --locked
 
       - name: Build release binary
-        run: cargo build --release
+        run: cargo build --release --locked
 
-      - name: Install cargo-about
-        uses: taiki-e/install-action@v2
+      - name: Install cargo-about and cargo-audit
+        uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
         with:
-          tool: cargo-about
+          tool: cargo-about,cargo-audit
+
+      - name: Security audit (dependencies)
+        run: cargo audit
 
       - name: Package portable test bundle
         timeout-minutes: 10
@@ -73,11 +76,14 @@ jobs:
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           $env:CARGO_NET_OFFLINE = "true"
           $helpText = (& cargo about generate --help 2>&1 | Out-String)
-          $aboutArgs = if ($helpText -match '--offline') {
-            @("about", "generate", "--offline", "about.hbs", "-o", "dist/THIRD_PARTY_LICENSES.md")
-          } else {
-            @("about", "generate", "about.hbs", "-o", "dist/THIRD_PARTY_LICENSES.md")
+          $aboutArgs = @("about", "generate")
+          if ($helpText -match '--locked') {
+            $aboutArgs += "--locked"
           }
+          if ($helpText -match '--offline') {
+            $aboutArgs += "--offline"
+          }
+          $aboutArgs += @("about.hbs", "-o", "dist/THIRD_PARTY_LICENSES.md")
           $ok = $false
           for ($attempt = 1; $attempt -le 2; $attempt++) {
             Write-Host "Running cargo $($aboutArgs -join ' ') (attempt $attempt/2)..."

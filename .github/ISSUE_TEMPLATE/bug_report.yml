@@ -11,8 +11,8 @@ body:
     id: version
     attributes:
       label: Versión o commit de LanEco
-      description: Ejemplo: v0.2.1 o hash del commit de GitHub Actions
-      placeholder: v0.2.1
+      description: Ejemplo: v0.2.2 o hash del commit de GitHub Actions
+      placeholder: v0.2.2
     validations:
       required: true
   - type: input

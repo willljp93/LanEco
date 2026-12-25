@@ -17,9 +17,10 @@
 
    ```powershell
    cargo fmt --all -- --check
-   cargo clippy --workspace --all-targets --no-deps -- -D warnings
-   cargo test --workspace
-   cargo build --release
+   cargo clippy --workspace --all-targets --locked --no-deps -- -D warnings
+   cargo test --workspace --locked
+   cargo audit
+   cargo build --release --locked
    ```
 
 4. Actualiza `CHANGELOG.md` bajo la sección `[No publicado]` cuando añadas funciones, mejoras visuales o correcciones visibles para el usuario.
@@ -35,7 +36,7 @@
 
 El flujo oficial de release se activa por tag `vX.Y.Z` (`.github/workflows/release.yml`) y requiere seguir este orden:
 
-1. Actualizar la versión a `X.Y.Z` en `Cargo.toml`, `Cargo.lock` (solo paquete `laneco`), `package.json`, `app.manifest` (`X.Y.Z.0`), `build.rs`, `ui/Sidebar.slint`, `ui/app.slint` y el valor por defecto de `installer/setup.iss`.
+1. Actualizar la versión a `X.Y.Z` en `Cargo.toml`, `Cargo.lock` (solo paquete `laneco`), `app.manifest` (`X.Y.Z.0`), `build.rs`, `ui/Sidebar.slint`, `ui/app.slint` y el valor por defecto de `installer/setup.iss`.
 2. Cerrar `[No publicado]` en `CHANGELOG.md` como `[X.Y.Z] - AAAA-MM-DD`, actualizar `README.md` y redactar `docs/RELEASE_NOTES.md`.
 3. Enviar esos cambios a `main` y esperar a que el CI de Windows (`ci.yml`) termine en verde.
 4. Solo tras confirmar el CI verde y las pruebas finales, crear y subir el tag `vX.Y.Z` para generar el instalador, el ZIP portable, `SHA256SUMS.txt` y la release en GitHub.

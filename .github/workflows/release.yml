@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Versión del release (ej: v0.2.1)'
+        description: 'Versión del release (ej: v0.2.2)'
         required: true
-        default: 'v0.2.1'
+        default: 'v0.2.2'
 
 permissions:
   contents: write
@@ -37,6 +37,7 @@ jobs:
         with:
           toolchain: stable
           targets: x86_64-pc-windows-msvc
+          components: rustfmt, clippy
 
       - name: Rust cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -44,19 +45,31 @@ jobs:
           shared-key: "laneco-win64"
           cache-on-failure: true
 
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy
+        run: cargo clippy --workspace --all-targets --locked --no-deps -- -D warnings
+
+      - name: Run tests
+        run: cargo test --workspace --locked
+
+      - name: Install cargo-about and cargo-audit
+        uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
+        with:
+          tool: cargo-about,cargo-audit
+
+      - name: Security audit (dependencies)
+        run: cargo audit
+
       - name: Build release binary
-        run: cargo build --release
+        run: cargo build --release --locked
 
       - name: Install Inno Setup
         shell: pwsh
         run: |
           choco install innosetup -y --no-progress
           echo "C:\Program Files (x86)\Inno Setup 6" >> $env:GITHUB_PATH
-
-      - name: Install cargo-about
-        uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-about
 
       - name: Build Portable ZIP and Installer
         shell: pwsh
@@ -67,7 +80,16 @@ jobs:
           New-Item -ItemType Directory -Force -Path dist/portable | Out-Null
           New-Item -ItemType Directory -Force -Path dist/release | Out-Null
 
-          cargo about generate about.hbs -o dist/portable/THIRD_PARTY_LICENSES.md
+          $helpText = (& cargo about generate --help 2>&1 | Out-String)
+          $aboutArgs = @("about", "generate")
+          if ($helpText -match '--locked') {
+            $aboutArgs += "--locked"
+          }
+          $aboutArgs += @("about.hbs", "-o", "dist/portable/THIRD_PARTY_LICENSES.md")
+          & cargo @aboutArgs
+          if ($LASTEXITCODE -ne 0) {
+            throw "cargo about generate failed with exit code $LASTEXITCODE"
+          }
           Copy-Item "target/release/laneco.exe" "dist/portable/laneco.exe"
           Copy-Item "scripts/PROBAR_DOS_NODOS.bat" "dist/portable/PROBAR_DOS_NODOS.bat"
           Copy-Item "README.md" "dist/portable/README.md"

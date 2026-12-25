@@ -20,6 +20,11 @@ const WINDOWS_RESERVED_NAMES: &[&str] = &[
 
 const INVALID_WIN_CHARS: &[char] = &['<', '>', ':', '"', '/', '\\', '|', '?', '*'];
 
+/// Límite máximo permitido por oferta de transferencia (10 GiB).
+pub const MAX_TRANSFER_BYTES: u64 = 10 * 1024 * 1024 * 1024;
+/// Margen de espacio libre reservado en disco antes de aceptar una transferencia (64 MiB).
+pub const DISK_SPACE_SAFETY_MARGIN_BYTES: u64 = 64 * 1024 * 1024;
+
 #[derive(Debug, Clone)]
 pub struct OutboundFileSource {
     pub local_path: PathBuf,
@@ -145,8 +150,8 @@ pub fn is_unc_path(path: &Path) -> bool {
     norm.starts_with("\\\\")
 }
 
-/// Detecta extensiones potencialmente ejecutables que requieren confirmación explícita antes
-/// de abrir.
+/// Detecta extensiones potencialmente ejecutables, scripts o contenedores de riesgo que requieren
+/// confirmación explícita antes de abrir y quedan excluidas de la autoaceptación.
 pub fn is_dangerous_executable(path: &Path) -> bool {
     let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
         return false;
@@ -158,20 +163,56 @@ pub fn is_dangerous_executable(path: &Path) -> bool {
             | "cmd"
             | "com"
             | "ps1"
+            | "ps2"
+            | "psc1"
+            | "psm1"
+            | "psd1"
             | "vbs"
             | "vbe"
             | "js"
             | "jse"
             | "wsf"
+            | "wsh"
             | "msi"
             | "msp"
+            | "msix"
+            | "msixbundle"
+            | "appx"
+            | "appxbundle"
+            | "appref-ms"
             | "scr"
             | "pif"
             | "hta"
             | "lnk"
+            | "url"
             | "reg"
             | "dll"
+            | "ocx"
+            | "cpl"
+            | "msc"
+            | "inf"
+            | "chm"
+            | "jar"
+            | "iso"
+            | "img"
+            | "vhd"
+            | "vhdx"
+            | "cab"
+            | "sys"
+            | "drv"
+            | "vxd"
+            | "py"
+            | "pyw"
+            | "rb"
+            | "pl"
+            | "sh"
     )
+}
+
+pub fn offer_contains_dangerous_executable(entries: &[FileOfferEntry]) -> bool {
+    entries
+        .iter()
+        .any(|e| is_dangerous_executable(Path::new(&e.relative_path)))
 }
 
 /// Verifica que una ruta local existente esté contenida dentro de alguno de los directorios
@@ -227,6 +268,12 @@ pub fn validate_file_offer_header(offer: &FileOfferHeader) -> Result<()> {
             "Tamaño declarado ({}) no coincide con suma real ({})",
             offer.total_bytes,
             sum
+        ));
+    }
+    if offer.total_bytes > MAX_TRANSFER_BYTES {
+        return Err(anyhow!(
+            "La transferencia supera el tamaño máximo permitido ({} bytes)",
+            MAX_TRANSFER_BYTES
         ));
     }
     Ok(())
@@ -343,20 +390,22 @@ pub fn should_auto_accept(
     trust: TofuDecision,
     total_bytes: u64,
     is_chat_media: bool,
+    has_dangerous_executable: bool,
 ) -> bool {
+    if has_dangerous_executable || trust != TofuDecision::VerifiedPinned {
+        return false;
+    }
     if is_chat_media {
         return match cfg.media_auto_download {
             MediaAutoDownload::Never => false,
-            MediaAutoDownload::TrustedOnly => {
-                trust == TofuDecision::VerifiedPinned
-                    && cfg.accept_policy != TransferAcceptPolicy::AskAlways
+            MediaAutoDownload::TrustedOnly | MediaAutoDownload::Always => {
+                cfg.accept_policy != TransferAcceptPolicy::AskAlways
             }
-            MediaAutoDownload::Always => cfg.accept_policy != TransferAcceptPolicy::AskAlways,
         };
     }
     match cfg.accept_policy {
         TransferAcceptPolicy::AskAlways => false,
-        TransferAcceptPolicy::AutoAcceptTrusted => trust == TofuDecision::VerifiedPinned,
+        TransferAcceptPolicy::AutoAcceptTrusted => true,
         TransferAcceptPolicy::AutoAcceptBelowLimit => {
             let limit_bytes = cfg.auto_accept_max_mb.saturating_mul(1024 * 1024);
             total_bytes <= limit_bytes
@@ -369,7 +418,16 @@ pub async fn collect_outbound_sources(paths: &[PathBuf]) -> Result<(Vec<Outbound
     let mut total_bytes: u64 = 0;
 
     for root in paths {
-        if root.is_file() {
+        let root_meta = fs::symlink_metadata(root)
+            .with_context(|| format!("No se pudo inspeccionar {:?}", root))?;
+        if root_meta.file_type().is_symlink() {
+            return Err(anyhow!(
+                "Por seguridad no se permite enviar enlaces simbólicos o junctions: {:?}",
+                root
+            ));
+        }
+
+        if root_meta.is_file() {
             let name = root
                 .file_name()
                 .and_then(|n| n.to_str())
@@ -384,7 +442,7 @@ pub async fn collect_outbound_sources(paths: &[PathBuf]) -> Result<(Vec<Outbound
                     blake3_hash: hash,
                 },
             });
-        } else if root.is_dir() {
+        } else if root_meta.is_dir() {
             let base_name = root
                 .file_name()
                 .and_then(|n| n.to_str())
@@ -396,11 +454,19 @@ pub async fn collect_outbound_sources(paths: &[PathBuf]) -> Result<(Vec<Outbound
                 for item in entries {
                     let entry = item?;
                     let path = entry.path();
+                    let meta = fs::symlink_metadata(&path)?;
+                    if meta.file_type().is_symlink() {
+                        tracing::warn!(
+                            path = %path.display(),
+                            "Omitiendo enlace simbólico o junction NTFS en transferencia saliente"
+                        );
+                        continue;
+                    }
                     let fname = entry.file_name();
                     let next_rel = rel_prefix.join(&fname);
-                    if path.is_dir() {
+                    if meta.is_dir() {
                         stack.push((path, next_rel));
-                    } else if path.is_file() {
+                    } else if meta.is_file() {
                         let rel_str = next_rel
                             .components()
                             .filter_map(|c| match c {
@@ -433,6 +499,15 @@ pub async fn collect_outbound_sources(paths: &[PathBuf]) -> Result<(Vec<Outbound
 }
 
 pub async fn hash_file_streaming(path: &Path) -> Result<(u64, [u8; 32])> {
+    let link_meta = tokio::fs::symlink_metadata(path)
+        .await
+        .with_context(|| format!("No se pudo inspeccionar {:?}", path))?;
+    if link_meta.file_type().is_symlink() {
+        return Err(anyhow!(
+            "Enlace simbólico o junction rechazado al leer {:?}",
+            path
+        ));
+    }
     let mut file = tokio::fs::File::open(path)
         .await
         .with_context(|| format!("No se pudo abrir {:?}", path))?;
@@ -601,11 +676,14 @@ mod tests {
         assert!(!is_unc_path(Path::new("C:\\Users\\demo\\foto.png")));
         assert!(is_dangerous_executable(Path::new("setup.exe")));
         assert!(is_dangerous_executable(Path::new("script.PS1")));
+        assert!(is_dangerous_executable(Path::new("app.msix")));
+        assert!(is_dangerous_executable(Path::new("disk.vhd")));
+        assert!(is_dangerous_executable(Path::new("link.URL")));
         assert!(!is_dangerous_executable(Path::new("nota.txt")));
     }
 
     #[test]
-    fn media_auto_download_honors_ask_always_policy() {
+    fn media_and_auto_accept_require_trusted_peer_and_safe_files() {
         let cfg = TransfersConfig {
             accept_policy: TransferAcceptPolicy::AskAlways,
             media_auto_download: MediaAutoDownload::Always,
@@ -615,7 +693,82 @@ mod tests {
             &cfg,
             TofuDecision::VerifiedPinned,
             1024,
+            true,
+            false
+        ));
+
+        let below_cfg = TransfersConfig {
+            accept_policy: TransferAcceptPolicy::AutoAcceptBelowLimit,
+            auto_accept_max_mb: 10,
+            media_auto_download: MediaAutoDownload::Always,
+            ..TransfersConfig::default()
+        };
+        assert!(!should_auto_accept(
+            &below_cfg,
+            TofuDecision::FirstUseUnpinned,
+            1024,
+            false,
+            false
+        ));
+        assert!(!should_auto_accept(
+            &below_cfg,
+            TofuDecision::VerifiedPinned,
+            1024,
+            false,
             true
         ));
+        assert!(should_auto_accept(
+            &below_cfg,
+            TofuDecision::VerifiedPinned,
+            1024,
+            false,
+            false
+        ));
+    }
+
+    #[test]
+    fn rejects_offers_exceeding_max_transfer_bytes() {
+        use crate::core::protocol::ChatScope;
+
+        let oversized = FileOfferHeader {
+            transfer_id: 99,
+            scope: ChatScope::Private,
+            total_bytes: MAX_TRANSFER_BYTES + 1,
+            entries: vec![FileOfferEntry {
+                relative_path: "enorme.bin".to_string(),
+                size_bytes: MAX_TRANSFER_BYTES + 1,
+                blake3_hash: [0u8; 32],
+            }],
+        };
+        assert!(validate_file_offer_header(&oversized).is_err());
+    }
+
+    #[tokio::test]
+    async fn outbound_collection_rejects_symlinks_and_skips_nested_symlinks() {
+        let base = std::env::temp_dir().join(format!("laneco_sym_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(base.join("folder")).unwrap();
+        let target = base.join("secret.txt");
+        let safe = base.join("folder").join("ok.txt");
+        let nested_link = base.join("folder").join("linked_secret.txt");
+        fs::write(&target, b"secret").unwrap();
+        fs::write(&safe, b"hola").unwrap();
+
+        #[cfg(unix)]
+        let linked = std::os::unix::fs::symlink(&target, &nested_link).is_ok();
+        #[cfg(windows)]
+        let linked = std::os::windows::fs::symlink_file(&target, &nested_link).is_ok();
+        #[cfg(not(any(unix, windows)))]
+        let linked = false;
+
+        if linked {
+            assert!(collect_outbound_sources(&[nested_link]).await.is_err());
+            let (sources, _) = collect_outbound_sources(&[base.join("folder")])
+                .await
+                .unwrap();
+            assert_eq!(sources.len(), 1);
+            assert!(sources[0].entry.relative_path.ends_with("ok.txt"));
+        }
+        let _ = fs::remove_dir_all(&base);
     }
 }

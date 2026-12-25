@@ -1,14 +1,16 @@
 use super::{NetEvent, SharedState, read_frame, send_to_peer, write_frame};
 use crate::core::files::{
-    OutboundFileSource, TransferControl, atomic_replace_part_file, collect_outbound_sources,
-    hash_file_streaming, resolve_safe_destination, sanitize_relative_path, throttle_bandwidth,
-    validate_file_offer_header, write_verified_part_chunk,
+    DISK_SPACE_SAFETY_MARGIN_BYTES, OutboundFileSource, TransferControl, atomic_replace_part_file,
+    collect_outbound_sources, hash_file_streaming, resolve_safe_destination,
+    sanitize_relative_path, throttle_bandwidth, validate_file_offer_header,
+    write_verified_part_chunk,
 };
 use crate::core::protocol::{
     ChatScope, FILE_CHUNK_SIZE, FileAcceptPayload, FileChunkPacket, FileOfferEntry,
     FileOfferHeader, MAX_FRAME_BYTES, PROTOCOL_VERSION, PeerId, WireEnvelope, WirePayload,
     decode_envelope_body,
 };
+use crate::platform::windows::{apply_zone_identifier_ads, available_disk_space_bytes};
 use anyhow::{Result, anyhow};
 use quinn::RecvStream;
 use std::collections::HashMap;
@@ -16,8 +18,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncSeekExt, SeekFrom};
+use tracing::{debug, warn};
 
 const PROGRESS_MIN_INTERVAL: Duration = Duration::from_millis(125);
+pub(super) const MAX_PENDING_OFFERS_PER_PEER: usize = 8;
+pub(super) const MAX_PENDING_OFFERS_GLOBAL: usize = 64;
+pub(super) const PENDING_OFFER_TTL: Duration = Duration::from_secs(10 * 60);
 
 pub(super) fn validate_chunk_bounds(
     offset_bytes: u64,
@@ -49,6 +55,47 @@ pub(super) struct PendingOutboundTransfer {
 pub(super) struct PendingInboundTransfer {
     pub(super) peer_id: PeerId,
     pub(super) offer: FileOfferHeader,
+    pub(super) accepted: bool,
+    pub(super) created_at: Instant,
+}
+
+pub(super) fn ensure_download_disk_space(dir: &Path, total_bytes: u64) -> Result<()> {
+    let required = total_bytes.saturating_add(DISK_SPACE_SAFETY_MARGIN_BYTES);
+    match available_disk_space_bytes(dir) {
+        Ok(free) if free < required => Err(anyhow!(
+            "Espacio libre insuficiente en disco ({free} B disponibles, {required} B requeridos)"
+        )),
+        Ok(_) => Ok(()),
+        Err(err) => {
+            debug!(
+                error = %err,
+                dir = %dir.display(),
+                "No se pudo consultar el espacio libre en disco"
+            );
+            Ok(())
+        }
+    }
+}
+
+pub(super) async fn prune_expired_inbound_offers(state: &SharedState, now: Instant) {
+    let expired_ids: Vec<u64> = {
+        let mut inbound = state.inbound_transfers.write().await;
+        let ids: Vec<u64> = inbound
+            .iter()
+            .filter(|(_, t)| !t.accepted && now.duration_since(t.created_at) >= PENDING_OFFER_TTL)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in &ids {
+            inbound.remove(id);
+        }
+        ids
+    };
+    if !expired_ids.is_empty() {
+        let mut ctrls = state.transfer_controls.write().await;
+        for id in expired_ids {
+            ctrls.remove(&id);
+        }
+    }
 }
 
 pub(super) async fn initiate_file_offer(
@@ -108,19 +155,52 @@ pub(super) async fn handle_file_offer_response(
     transfer_id: u64,
     accept: bool,
     reject_reason: Option<String>,
-) {
-    let peer_id_opt = state
-        .inbound_transfers
-        .read()
-        .await
-        .get(&transfer_id)
-        .map(|t| t.peer_id);
-
-    let Some(peer_id) = peer_id_opt else {
-        return;
+) -> bool {
+    let (peer_id, total_bytes) = {
+        let guard = state.inbound_transfers.read().await;
+        let Some(entry) = guard.get(&transfer_id) else {
+            return false;
+        };
+        (entry.peer_id, entry.offer.total_bytes)
     };
 
     if accept {
+        let download_root = {
+            let cfg = state.transfers_cfg.read().await;
+            cfg.download_dir
+                .clone()
+                .unwrap_or_else(|| state.downloads_dir.clone())
+        };
+        if let Err(err) = ensure_download_disk_space(&download_root, total_bytes) {
+            state.inbound_transfers.write().await.remove(&transfer_id);
+            state.transfer_controls.write().await.remove(&transfer_id);
+            let reason = err.to_string();
+            let env = WireEnvelope {
+                protocol_version: PROTOCOL_VERSION,
+                msg_id: state.next_id(),
+                timestamp_unix_ms: super::now_unix_ms(),
+                payload: WirePayload::FileReject {
+                    transfer_id,
+                    reason: reason.clone(),
+                },
+            };
+            send_to_peer(state, peer_id, env).await;
+            state
+                .emit(NetEvent::FileTransferFailed {
+                    transfer_id,
+                    reason,
+                })
+                .await;
+            return false;
+        }
+        {
+            let mut guard = state.inbound_transfers.write().await;
+            if let Some(entry) = guard.get_mut(&transfer_id) {
+                entry.accepted = true;
+            } else {
+                return false;
+            }
+        }
         let env = WireEnvelope {
             protocol_version: PROTOCOL_VERSION,
             msg_id: state.next_id(),
@@ -132,6 +212,7 @@ pub(super) async fn handle_file_offer_response(
             }),
         };
         send_to_peer(state, peer_id, env).await;
+        true
     } else {
         state.inbound_transfers.write().await.remove(&transfer_id);
         state.transfer_controls.write().await.remove(&transfer_id);
@@ -145,16 +226,34 @@ pub(super) async fn handle_file_offer_response(
             },
         };
         send_to_peer(state, peer_id, env).await;
+        false
     }
 }
 
 pub(super) async fn run_outbound_file_stream(
     state: Arc<SharedState>,
+    from_peer: PeerId,
     transfer_id: u64,
     resume_entry: u32,
     resume_offset: u64,
 ) {
-    let pending = state.outbound_transfers.write().await.remove(&transfer_id);
+    let pending = {
+        let mut guard = state.outbound_transfers.write().await;
+        if let Some(entry) = guard.get(&transfer_id) {
+            if entry.peer_id != from_peer {
+                warn!(
+                    transfer_id,
+                    expected_peer = %entry.peer_id.short_hex(),
+                    actual_peer = %from_peer.short_hex(),
+                    "FileAccept de un par no propietario descartado"
+                );
+                return;
+            }
+            guard.remove(&transfer_id)
+        } else {
+            None
+        }
+    };
     let Some(mut transfer) = pending else {
         return;
     };
@@ -166,6 +265,7 @@ pub(super) async fn run_outbound_file_stream(
         .get(&transfer.peer_id)
         .map(|p| p.connection.clone());
     let Some(conn) = conn_opt else {
+        state.transfer_controls.write().await.remove(&transfer_id);
         state
             .emit(NetEvent::FileTransferFailed {
                 transfer_id,
@@ -176,6 +276,7 @@ pub(super) async fn run_outbound_file_stream(
     };
 
     let Ok(mut send_stream) = conn.open_uni().await else {
+        state.transfer_controls.write().await.remove(&transfer_id);
         state
             .emit(NetEvent::FileTransferFailed {
                 transfer_id,
@@ -210,9 +311,27 @@ pub(super) async fn run_outbound_file_stream(
             continue;
         }
 
+        if tokio::fs::symlink_metadata(&src.local_path)
+            .await
+            .is_ok_and(|m| m.file_type().is_symlink())
+        {
+            state.transfer_controls.write().await.remove(&transfer_id);
+            state
+                .emit(NetEvent::FileTransferFailed {
+                    transfer_id,
+                    reason: format!(
+                        "Se bloqueó el envío de enlace simbólico/junction {:?}",
+                        src.local_path
+                    ),
+                })
+                .await;
+            return;
+        }
+
         let mut file = match tokio::fs::File::open(&src.local_path).await {
             Ok(f) => f,
             Err(err) => {
+                state.transfer_controls.write().await.remove(&transfer_id);
                 state
                     .emit(NetEvent::FileTransferFailed {
                         transfer_id,
@@ -256,6 +375,7 @@ pub(super) async fn run_outbound_file_stream(
             let n = match file.read(&mut buf).await {
                 Ok(n) => n,
                 Err(err) => {
+                    state.transfer_controls.write().await.remove(&transfer_id);
                     state
                         .emit(NetEvent::FileTransferFailed {
                             transfer_id,
@@ -280,6 +400,7 @@ pub(super) async fn run_outbound_file_stream(
                         }),
                     };
                     if let Err(err) = write_frame(&mut send_stream, &pkt).await {
+                        state.transfer_controls.write().await.remove(&transfer_id);
                         state
                             .emit(NetEvent::FileTransferFailed {
                                 transfer_id,
@@ -310,6 +431,7 @@ pub(super) async fn run_outbound_file_stream(
             };
 
             if let Err(err) = write_frame(&mut send_stream, &pkt).await {
+                state.transfer_controls.write().await.remove(&transfer_id);
                 state
                     .emit(NetEvent::FileTransferFailed {
                         transfer_id,
@@ -378,16 +500,67 @@ pub(super) async fn run_outbound_file_stream(
         .await;
 }
 
+pub(super) fn unique_part_path(dest: &Path, transfer_id: u64) -> PathBuf {
+    let mut part_os = dest.as_os_str().to_os_string();
+    part_os.push(format!(".laneco.{transfer_id}.part"));
+    PathBuf::from(part_os)
+}
+
 pub(super) async fn handle_inbound_file_stream_with_prefix(
     state: Arc<SharedState>,
     peer_id: PeerId,
-    mut recv: RecvStream,
+    recv: RecvStream,
     first_prefix: [u8; 4],
 ) -> Result<()> {
     let mut active_transfer_id: Option<u64> = None;
+    let mut part_files: HashMap<u32, (PathBuf, PathBuf)> = HashMap::new();
+    let res = run_inbound_file_stream_inner(
+        &state,
+        peer_id,
+        recv,
+        first_prefix,
+        &mut active_transfer_id,
+        &mut part_files,
+    )
+    .await;
+
+    if let Err(ref err) = res {
+        for (_, (part, _)) in part_files.drain() {
+            let _ = tokio::fs::remove_file(part).await;
+        }
+        if let Some(tid) = active_transfer_id {
+            let removed_owned = {
+                let mut inbound = state.inbound_transfers.write().await;
+                if inbound.get(&tid).is_some_and(|p| p.peer_id == peer_id) {
+                    inbound.remove(&tid).is_some()
+                } else {
+                    false
+                }
+            };
+            if removed_owned {
+                state.transfer_controls.write().await.remove(&tid);
+                state
+                    .emit(NetEvent::FileTransferFailed {
+                        transfer_id: tid,
+                        reason: err.to_string(),
+                    })
+                    .await;
+            }
+        }
+    }
+    res
+}
+
+async fn run_inbound_file_stream_inner(
+    state: &Arc<SharedState>,
+    peer_id: PeerId,
+    mut recv: RecvStream,
+    first_prefix: [u8; 4],
+    active_transfer_id: &mut Option<u64>,
+    part_files: &mut HashMap<u32, (PathBuf, PathBuf)>,
+) -> Result<()> {
     let mut offer_opt: Option<FileOfferHeader> = None;
     let mut received_total: u64 = 0;
-    let mut part_files: HashMap<u32, (PathBuf, PathBuf)> = HashMap::new();
     let mut last_progress_emit = Instant::now() - PROGRESS_MIN_INTERVAL;
     let mut pending_prefix = Some(first_prefix);
 
@@ -416,19 +589,38 @@ pub(super) async fn handle_inbound_file_stream_with_prefix(
         };
         match env.payload {
             WirePayload::FileChunk(chunk) => {
-                if active_transfer_id.is_none() {
-                    active_transfer_id = Some(chunk.transfer_id);
-                    let inbound = state.inbound_transfers.read().await;
-                    let pending = inbound
-                        .get(&chunk.transfer_id)
-                        .filter(|p| p.peer_id == peer_id)
-                        .ok_or_else(|| {
-                            anyhow!("Transferencia no autorizada {}", chunk.transfer_id)
-                        })?;
-                    offer_opt = Some(pending.offer.clone());
+                if let Some(expected_tid) = *active_transfer_id {
+                    if chunk.transfer_id != expected_tid {
+                        return Err(anyhow!(
+                            "transfer_id inconsistente en stream ({expected_tid} != {})",
+                            chunk.transfer_id
+                        ));
+                    }
+                } else {
+                    let offer_clone = {
+                        let inbound = state.inbound_transfers.read().await;
+                        let pending = inbound
+                            .get(&chunk.transfer_id)
+                            .filter(|p| p.peer_id == peer_id)
+                            .ok_or_else(|| {
+                                anyhow!("Transferencia no autorizada {}", chunk.transfer_id)
+                            })?;
+                        if !pending.accepted {
+                            return Err(anyhow!(
+                                "Transferencia {} aún no aceptada por el usuario",
+                                chunk.transfer_id
+                            ));
+                        }
+                        pending.offer.clone()
+                    };
+                    validate_file_offer_header(&offer_clone)?;
+                    ensure_download_disk_space(&download_root, offer_clone.total_bytes)?;
+                    *active_transfer_id = Some(chunk.transfer_id);
+                    offer_opt = Some(offer_clone);
                 }
 
-                let transfer_id = active_transfer_id.unwrap_or(chunk.transfer_id);
+                let transfer_id = (*active_transfer_id)
+                    .ok_or_else(|| anyhow!("Transferencia sin identificador activo"))?;
                 if let Some(ctrl) = state
                     .transfer_controls
                     .read()
@@ -443,7 +635,6 @@ pub(super) async fn handle_inbound_file_stream_with_prefix(
                 let offer = offer_opt
                     .as_ref()
                     .ok_or_else(|| anyhow!("Oferta de transferencia ausente"))?;
-                validate_file_offer_header(offer)?;
                 let entry = offer
                     .entries
                     .get(chunk.entry_index as usize)
@@ -460,9 +651,7 @@ pub(super) async fn handle_inbound_file_stream_with_prefix(
                         else {
                             continue;
                         };
-                        let mut part_os = dest.as_os_str().to_os_string();
-                        part_os.push(".laneco.part");
-                        let part = PathBuf::from(part_os);
+                        let part = unique_part_path(&dest, transfer_id);
                         part_files.insert(chunk.entry_index, (part.clone(), dest.clone()));
                         (part, dest)
                     };
@@ -497,11 +686,28 @@ pub(super) async fn handle_inbound_file_stream_with_prefix(
                 }
             }
             WirePayload::FileCancel { transfer_id } => {
+                if let Some(expected_tid) = *active_transfer_id
+                    && transfer_id != expected_tid
+                {
+                    return Err(anyhow!(
+                        "FileCancel con transfer_id inesperado ({expected_tid} != {transfer_id})"
+                    ));
+                }
+                let owns_transfer = state
+                    .inbound_transfers
+                    .read()
+                    .await
+                    .get(&transfer_id)
+                    .is_some_and(|p| p.peer_id == peer_id);
+                if !owns_transfer {
+                    return Err(anyhow!("FileCancel no autorizado para {transfer_id}"));
+                }
                 for (_, (part, _)) in part_files.drain() {
                     let _ = tokio::fs::remove_file(part).await;
                 }
                 state.inbound_transfers.write().await.remove(&transfer_id);
                 state.transfer_controls.write().await.remove(&transfer_id);
+                *active_transfer_id = None;
                 state
                     .emit(NetEvent::FileTransferFailed {
                         transfer_id,
@@ -511,6 +717,14 @@ pub(super) async fn handle_inbound_file_stream_with_prefix(
                 return Ok(());
             }
             WirePayload::FileComplete { transfer_id, .. } => {
+                let Some(expected_tid) = *active_transfer_id else {
+                    return Err(anyhow!("FileComplete sin oferta previa"));
+                };
+                if transfer_id != expected_tid {
+                    return Err(anyhow!(
+                        "FileComplete con transfer_id inconsistente ({expected_tid} != {transfer_id})"
+                    ));
+                }
                 let offer = offer_opt
                     .as_ref()
                     .ok_or_else(|| anyhow!("FileComplete sin oferta previa"))?;
@@ -518,39 +732,39 @@ pub(super) async fn handle_inbound_file_stream_with_prefix(
                 if conflict_policy != crate::core::config::FileConflictPolicy::Skip
                     && part_files.len() != offer.entries.len()
                 {
-                    for (_, (part, _)) in part_files.drain() {
-                        let _ = tokio::fs::remove_file(part).await;
-                    }
-                    state.inbound_transfers.write().await.remove(&transfer_id);
-                    state.transfer_controls.write().await.remove(&transfer_id);
-                    state
-                        .emit(NetEvent::FileTransferFailed {
-                            transfer_id,
-                            reason: "Transferencia incompleta (faltan archivos declarados)"
-                                .to_string(),
-                        })
-                        .await;
-                    return Err(anyhow!("Transferencia incompleta"));
+                    return Err(anyhow!(
+                        "Transferencia incompleta (faltan archivos declarados)"
+                    ));
                 }
 
                 let mut first_saved: Option<(PathBuf, String)> = None;
                 for (idx, (part_path, final_path)) in part_files.drain() {
                     let entry = &offer.entries[idx as usize];
-                    let (sz, actual_hash) = hash_file_streaming(&part_path).await?;
+                    let (sz, actual_hash) = match hash_file_streaming(&part_path).await {
+                        Ok(res) => res,
+                        Err(err) => {
+                            let _ = tokio::fs::remove_file(&part_path).await;
+                            return Err(err);
+                        }
+                    };
                     if sz != entry.size_bytes || actual_hash != entry.blake3_hash {
                         let _ = tokio::fs::remove_file(&part_path).await;
-                        state
-                            .emit(NetEvent::FileTransferFailed {
-                                transfer_id,
-                                reason: format!(
-                                    "Hash BLAKE3 final inválido para {}",
-                                    entry.relative_path
-                                ),
-                            })
-                            .await;
-                        return Err(anyhow!("Hash BLAKE3 final inválido"));
+                        return Err(anyhow!(
+                            "Hash BLAKE3 final inválido para {}",
+                            entry.relative_path
+                        ));
                     }
-                    atomic_replace_part_file(&part_path, &final_path).await?;
+                    if let Err(err) = atomic_replace_part_file(&part_path, &final_path).await {
+                        let _ = tokio::fs::remove_file(&part_path).await;
+                        return Err(err);
+                    }
+                    if let Err(err) = apply_zone_identifier_ads(&final_path) {
+                        debug!(
+                            path = %final_path.display(),
+                            error = %err,
+                            "No se pudo escribir ADS Zone.Identifier"
+                        );
+                    }
                     if idx == 0 || first_saved.is_none() {
                         first_saved = Some((final_path, entry.relative_path.clone()));
                     }
@@ -588,6 +802,7 @@ pub(super) async fn handle_inbound_file_stream_with_prefix(
                     .unwrap_or_else(|| peer_id.short_hex());
                 state.inbound_transfers.write().await.remove(&transfer_id);
                 state.transfer_controls.write().await.remove(&transfer_id);
+                *active_transfer_id = None;
                 state
                     .emit(NetEvent::FileTransferCompleted {
                         transfer_id,
@@ -663,7 +878,8 @@ pub fn is_audio_file_ext(name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::validate_chunk_bounds;
+    use super::{unique_part_path, validate_chunk_bounds};
+    use std::path::Path;
 
     #[test]
     fn rejects_out_of_range_and_overflowing_chunks() {
@@ -671,5 +887,15 @@ mod tests {
         assert!(validate_chunk_bounds(50, 50, 100).is_ok());
         assert!(validate_chunk_bounds(51, 50, 100).is_err());
         assert!(validate_chunk_bounds(u64::MAX - 4, 16, u64::MAX).is_err());
+    }
+
+    #[test]
+    fn unique_part_path_isolates_concurrent_transfers() {
+        let dest = Path::new("C:\\Downloads\\reporte.pdf");
+        let p1 = unique_part_path(dest, 101);
+        let p2 = unique_part_path(dest, 202);
+        assert_ne!(p1, p2);
+        assert!(p1.to_string_lossy().ends_with(".laneco.101.part"));
+        assert!(p2.to_string_lossy().ends_with(".laneco.202.part"));
     }
 }

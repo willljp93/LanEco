@@ -5,6 +5,33 @@ El formato está basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1
 
 ## [No publicado]
 
+## [0.2.2] - 2026-12-24
+
+> **Actualización de endurecimiento y fiabilidad:** mantiene compatibilidad de red **v2 (`laneco/2`)** con nodos `0.2.1` y refuerza el consentimiento de transferencias y asistencia remota, la protección DoS, la estabilidad del transporte QUIC y la cadena de suministro CI/Release.
+
+### Seguridad
+- **Consentimiento estricto en archivos entrantes:** Los datos de archivo (`FileChunk` / `FileComplete`) ahora solo se aceptan tras confirmación explícita del envío (`accepted == true`) y validando coincidencia de `transfer_id` y par propietario en cada trama (`FileOffer`, `FileAccept`, `FileReject`, `FileCancel`, `FileChunk`, `FileComplete`). La autoaceptación queda restringida únicamente a contactos verificados (`VerifiedPinned`) y nunca se activa si la oferta incluye ejecutables o archivos de riesgo.
+- **Consentimiento y sesión exacta en asistencia remota:** El inicio de recepción (`Start`) solo progresa si existe una petición aceptada o solicitud explícita de visualización (`AcceptedWaitingStream` o `AskToView`), y los eventos `Accept`, `Reject`, `Cancel`, `Stop` y flujos de vídeo validan estrictamente par activo y `session_id`.
+- **Bloqueo de acciones en claro en canales con contraseña:** En canales protegidos con contraseña, las acciones que en protocolo v2 aún no cuentan con cifrado específico (`EditMessage`, `ChannelTopic`, `ReactionToggle`, `PollCreate`, `VotePoll`) quedan bloqueadas tanto al emitir como al recibir, mostrando un aviso explícito (`ChannelSecurityWarning`) hasta su soporte cifrado en protocolo `v3`. Los mensajes de chat (`ChannelMessage`) mantienen su cifrado ChaCha20-Poly1305 compatible con `0.2.1`.
+- **Protección en Windows (`Zone.Identifier`), tipos peligrosos y enlaces:** Las descargas completadas reciben el flujo NTFS `Zone.Identifier` (`ZoneId=3`), se amplía la lista de extensiones ejecutables o de script peligrosas (`.ps2`, `.psc1`, `.psm1`, `.psd1`, `.msix`, `.appx`, `.url`, `.iso`, `.vhd`, `.vhdx`, `.jar`, `.py`, `.sys`, etc.) y se rechazan archivos o directorios origen que sean enlaces simbólicos o *junctions*.
+- **Respaldo atómico de identidad (`identity.key.bak`):** Al guardar la identidad criptográfica se usa reemplazo atómico con copia `.bak` y recuperación automática si el archivo principal falta o resulta corrupto.
+
+### Fiabilidad
+- **Lectura/escritura QUIC separadas y *cancel-safe*:** La sesión de control por par divide el lector secuencial y el escritor en tareas independientes sin lecturas parciales abortadas por `select!`, con limpieza determinista de estado al desconectar y envíos de difusión no bloqueantes (`try_send`) para evitar bloqueos por pares lentos.
+- **Anti-replay sin falsos rechazos por reloj:** Se elimina la ventana estricta de deriva horaria manteniendo la deduplicación deslizante por par (`PeerReplayWindow`, 4096 IDs).
+- **Validación estricta de versión y capacidades en handshake:** El servidor verifica `PROTOCOL_VERSION` y `CAP_BASE` antes de emitir `HandshakeAck` aceptado, y el cliente valida `protocol_version` antes de aceptar la sesión.
+- **Aislamiento de temporales `.part`:** Las descargas simultáneas usan nombres temporales únicos con `transfer_id` (`<archivo>.laneco.<id>.part`).
+
+### Protección frente a abusos y DoS
+- **Límites en streams unidireccionales y vídeo remoto:** Semáforos de concurrencia global (`64`) y por par (`12`) para streams QUIC entrantes; los streams de vídeo remoto comprueban la sesión autorizada inmediatamente tras decodificar la cabecera de 34 bytes, antes de reservar memoria para el *payload*.
+- **Cuotas y comprobación de espacio en transferencias:** Tope de `10 GiB` por transferencia, máximo `8` ofertas pendientes por par (`64` globales) con TTL de `10 minutos`, y precomprobación en Windows de espacio libre con margen de seguridad (`64 MiB`) antes de aceptar y escribir chunks.
+
+### Cadena de suministro y compilación
+- **CI y Release reproducibles:** Se exige `--locked` en Clippy, tests, compilación y generación de licencias en GitHub Actions, se incorpora `cargo audit` en ambos flujos y se fija `taiki-e/install-action` por commit SHA completo (`v2.91.8`).
+- **Limpieza del repositorio:** Eliminados archivos residuales de plantilla web (`package.json`, `metadata.json`, `public/`) y actualizada la guía de contribución (`CONTRIBUTING.md`).
+
+---
+
 ## [0.2.1] - 2026-12-24
 
 > **Primera release oficial:** incluye todo lo preparado durante la fase 1 (la versión interna `0.2.0` solo se usó en ensayos y no llegó a publicarse) más la corrección de minimizado a la bandeja al cerrar.

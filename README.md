@@ -23,7 +23,7 @@
   - Notas de voz en formato **WAV**, envío de imágenes, capturas pegadas desde el portapapeles, selector de emojis y comandos tipo IRC.
 - **Llamadas de voz P2P y Push-to-Talk:** Comunicación de voz en tiempo real sobre **QUIC** cifrado con modo continuo o **Push-to-Talk** por atajo configurable (`F9`).
 - **Buzón compartido y Portapapeles TOFU:** Pestaña *Buzón* para publicar/descargar archivos en la LAN y compartir portapapeles de forma segura solo con pares verificados.
-- **Transferencias verificadas con BLAKE3:** Envío y recepción de archivos individuales o carpetas completas con control de pausa, cancelación, límite de ancho de banda y política de aceptación configurable.
+- **Transferencias verificadas con BLAKE3 y seguridad en Windows:** Envío y recepción de archivos individuales o carpetas completas con control de pausa, cancelación, límite de ancho de banda, aceptación explícita (`AutoAccept` restringido a pares `VerifiedPinned` sin ejecutables peligrosos) y marcado **`Zone.Identifier`** en descargas.
 - **Asistencia remota (fase 1 — solo ver):**
   - Permite **ver la pantalla** de un contacto **sin control remoto**, en el propio chat privado o en una ventana separada, siempre con **consentimiento explícito** en cada petición, bloqueo opcional por contacto y corte rápido (`Ctrl+Alt+Fin` o botón **Desconectar**).
   - **Pantalla completa real** (solo imagen, sin barras ni bordes) con un **notch superior** centrado que aparece al pasar el cursor por el borde superior y ofrece **Desconectar**, **Salir de pantalla completa** y **Volver a integrar**. También se sale de pantalla completa con la tecla `Esc`.
@@ -43,7 +43,7 @@
 - **Sistema operativo:** Windows 10 (1809 / compilación `17763` o superior) o Windows 11 (**x64**).
 - **Red:** conexión LAN o VLAN (ZeroTier / Tailscale) con tráfico UDP permitido para el puerto QUIC configurado (`45555` por omisión).
 - **Asistencia remota:** Windows 10/11 con soporte Media Foundation; **AV1** requiere codificador AV1 por hardware en el equipo que comparte pantalla (de lo contrario se usa HEVC o H.264 automáticamente).
-- **Compatibilidad de protocolo:** desde la primera release oficial `0.2.1`, LanEco usa el **protocolo v2** (`laneco/2`) y **no es compatible** con nodos `0.1.x` (protocolo v1). Todos los equipos deben actualizar a `0.2.1`.
+- **Compatibilidad de protocolo:** las versiones `0.2.x` (`0.2.1+` y `0.2.2`) usan el **protocolo v2** (`laneco/2`) y **no son compatibles** con nodos `0.1.x` (protocolo v1). Todos los equipos deben usar la serie `0.2.x` (se recomienda `0.2.2`).
 
 ### Instalador frente a Portable
 Desde la sección [**Releases**](https://github.com/willljp93/LanEco/releases) puedes elegir el formato que prefieras (y desde [**Actions**](https://github.com/willljp93/LanEco/actions) los artefactos de prueba `laneco-win64-test-bundle`):
@@ -65,7 +65,7 @@ Los ejecutables e instaladores de LanEco se publican actualmente **sin firma dig
 Antes de instalar o ejecutar, descarga `SHA256SUMS.txt` junto al instalador o ZIP portable y compara su hash en PowerShell:
 
 ```powershell
-Get-FileHash .\LanEco-v0.2.1-win64-setup.exe -Algorithm SHA256
+Get-FileHash .\LanEco-v0.2.2-win64-setup.exe -Algorithm SHA256
 Get-Content .\SHA256SUMS.txt
 ```
 
@@ -130,9 +130,10 @@ Requisitos:
 
 ```powershell
 cargo fmt --all -- --check
-cargo clippy --workspace --all-targets --no-deps -- -D warnings
-cargo test --workspace
-cargo build --release --target x86_64-pc-windows-msvc
+cargo clippy --workspace --all-targets --locked --no-deps -- -D warnings
+cargo test --workspace --locked
+cargo audit
+cargo build --release --locked --target x86_64-pc-windows-msvc
 ```
 
 ---

@@ -6,9 +6,10 @@ pub use transfers::{is_audio_file_ext, is_image_file_ext};
 
 use self::discovery::{DiscoveryRateLimiter, run_udp_discovery, start_mdns_discovery};
 use self::transfers::{
-    PendingInboundTransfer, PendingOutboundTransfer, folder_name_from_rel,
-    handle_file_offer_response, handle_inbound_file_stream_with_prefix, initiate_file_offer,
-    offer_is_folder, run_outbound_file_stream,
+    MAX_PENDING_OFFERS_GLOBAL, MAX_PENDING_OFFERS_PER_PEER, PendingInboundTransfer,
+    PendingOutboundTransfer, folder_name_from_rel, handle_file_offer_response,
+    handle_inbound_file_stream_with_prefix, initiate_file_offer, offer_is_folder,
+    prune_expired_inbound_offers, run_outbound_file_stream,
 };
 use crate::core::config::{NetworkConfig, PrivacyConfig, TransfersConfig};
 use crate::core::crypto::{
@@ -16,10 +17,14 @@ use crate::core::crypto::{
     decrypt_channel_message_with_key, derive_channel_key_for_channel,
     encrypt_channel_message_with_key, evaluate_peer_trust, verify_tls_binding,
 };
-use crate::core::files::{TransferControl, should_auto_accept, validate_file_offer_header};
+use crate::core::files::{
+    TransferControl, offer_contains_dangerous_executable, should_auto_accept,
+    validate_file_offer_header,
+};
 use crate::core::protocol::{
-    CAP_ALL, ChannelBody, ChatScope, MAX_FRAME_BYTES, PROTOCOL_VERSION, PeerId, PresenceStatus,
-    VoiceSignalKind, WireEnvelope, WirePayload, decode_envelope_body, encode_envelope,
+    CAP_ALL, CAP_BASE, ChannelBody, ChatScope, MAX_FRAME_BYTES, PROTOCOL_VERSION, PeerId,
+    PresenceStatus, VoiceSignalKind, WireEnvelope, WirePayload, decode_envelope_body,
+    encode_envelope,
 };
 use crate::core::remote::{
     MAX_REMOTE_FRAME_BYTES, REMOTE_FRAME_HEADER_LEN, REMOTE_FRAME_MAGIC, RemoteControlPayload,
@@ -35,18 +40,19 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tokio::sync::{RwLock, Semaphore, mpsc};
+use tokio::sync::{Notify, RwLock, Semaphore, mpsc};
 use tokio::time::{Instant, interval};
 use tracing::{debug, info, warn};
 
 const NUDGE_COOLDOWN_SECS: u64 = 10;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
+const CONTROL_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_CONCURRENT_INBOUND_HANDSHAKES: usize = 64;
+const MAX_CONCURRENT_UNI_STREAMS_GLOBAL: usize = 64;
+const MAX_CONCURRENT_UNI_STREAMS_PER_PEER: usize = 12;
 const MAX_REPLAY_WINDOW_IDS: usize = 4096;
-const MAX_FUTURE_CLOCK_SKEW_MS: u64 = 5 * 60 * 1000;
-const MAX_PAST_MSG_AGE_MS: u64 = 10 * 60 * 1000;
 const DECRYPT_RATE_WINDOW: Duration = Duration::from_secs(1);
 const MAX_DECRYPTS_PER_WINDOW: usize = 40;
 
@@ -394,6 +400,7 @@ pub enum NetCommand {
         header: RemoteFrameHeader,
         payload: Vec<u8>,
     },
+    SetAuthorizedRemoteSession(Option<(PeerId, u64)>),
     RediscoverPeers,
     ConnectStatic(SocketAddr),
     Shutdown,
@@ -478,14 +485,8 @@ struct PeerReplayWindow {
 }
 
 impl PeerReplayWindow {
-    fn check_and_insert(&mut self, msg_id: u64, timestamp_unix_ms: u64, now_ms: u64) -> bool {
+    fn check_and_insert(&mut self, msg_id: u64) -> bool {
         if msg_id == 0 {
-            return false;
-        }
-        if timestamp_unix_ms > now_ms.saturating_add(MAX_FUTURE_CLOCK_SKEW_MS) {
-            return false;
-        }
-        if now_ms > timestamp_unix_ms.saturating_add(MAX_PAST_MSG_AGE_MS) {
             return false;
         }
         if self.seen_set.contains(&msg_id) {
@@ -662,6 +663,8 @@ pub(super) struct SharedState {
     last_nudge_from: RwLock<HashMap<PeerId, Instant>>,
     replay_windows: RwLock<HashMap<PeerId, PeerReplayWindow>>,
     discovery_limiter: RwLock<DiscoveryRateLimiter>,
+    uni_stream_sem: Arc<Semaphore>,
+    authorized_remote_view: RwLock<Option<(PeerId, u64)>>,
     remote_in_flight: Arc<AtomicUsize>,
     remote_video_streams: RwLock<HashMap<(PeerId, u64), RemoteVideoTx>>,
     event_tx: mpsc::Sender<NetEvent>,
@@ -780,6 +783,8 @@ impl P2pEngine {
             last_nudge_from: RwLock::new(HashMap::new()),
             replay_windows: RwLock::new(HashMap::new()),
             discovery_limiter: RwLock::new(DiscoveryRateLimiter::new()),
+            uni_stream_sem: Arc::new(Semaphore::new(MAX_CONCURRENT_UNI_STREAMS_GLOBAL)),
+            authorized_remote_view: RwLock::new(None),
             remote_in_flight: Arc::new(AtomicUsize::new(0)),
             remote_video_streams: RwLock::new(HashMap::new()),
             event_tx,
@@ -1034,6 +1039,11 @@ impl P2pEngine {
                                 target_msg_id,
                                 new_text,
                             } => {
+                                if let Some(ch) = protected_channel_name(&state, &scope).await {
+                                    emit_protected_plaintext_blocked(&state, &ch, "editar mensajes")
+                                        .await;
+                                    continue;
+                                }
                                 let scope_clone = scope.clone();
                                 let env = WireEnvelope {
                                     protocol_version: PROTOCOL_VERSION,
@@ -1065,6 +1075,16 @@ impl P2pEngine {
                                 dispatch_scoped(&state, target_peer, &scope_clone, env).await;
                             }
                             NetCommand::SetChannelTopic { channel, topic } => {
+                                let scope = ChatScope::Channel(channel.clone());
+                                if let Some(ch) = protected_channel_name(&state, &scope).await {
+                                    emit_protected_plaintext_blocked(
+                                        &state,
+                                        &ch,
+                                        "cambiar el tema",
+                                    )
+                                    .await;
+                                    continue;
+                                }
                                 let env = WireEnvelope {
                                     protocol_version: PROTOCOL_VERSION,
                                     msg_id: state.next_id(),
@@ -1261,6 +1281,15 @@ impl P2pEngine {
                                 target_msg_id,
                                 emoji,
                             } => {
+                                if let Some(ch) = protected_channel_name(&state, &scope).await {
+                                    emit_protected_plaintext_blocked(
+                                        &state,
+                                        &ch,
+                                        "enviar reacciones",
+                                    )
+                                    .await;
+                                    continue;
+                                }
                                 let scope_clone = scope.clone();
                                 let env = WireEnvelope {
                                     protocol_version: PROTOCOL_VERSION,
@@ -1305,6 +1334,15 @@ impl P2pEngine {
                                 allow_multiple,
                                 wire_msg_id,
                             } => {
+                                if let Some(ch) = protected_channel_name(&state, &scope).await {
+                                    emit_protected_plaintext_blocked(
+                                        &state,
+                                        &ch,
+                                        "crear encuestas",
+                                    )
+                                    .await;
+                                    continue;
+                                }
                                 let scope_clone = scope.clone();
                                 let env = WireEnvelope {
                                     protocol_version: PROTOCOL_VERSION,
@@ -1327,6 +1365,15 @@ impl P2pEngine {
                                 poll_id,
                                 option_index,
                             } => {
+                                if let Some(ch) = protected_channel_name(&state, &scope).await {
+                                    emit_protected_plaintext_blocked(
+                                        &state,
+                                        &ch,
+                                        "votar en encuestas",
+                                    )
+                                    .await;
+                                    continue;
+                                }
                                 let scope_clone = scope.clone();
                                 let env = WireEnvelope {
                                     protocol_version: PROTOCOL_VERSION,
@@ -1397,7 +1444,7 @@ impl P2pEngine {
                                         .collect()
                                 };
                                 for tx in trusted_senders {
-                                    let _ = tx.send(env.clone()).await;
+                                    try_send_envelope(&tx, env.clone(), "DropzoneClipboard");
                                 }
                             }
                             NetCommand::SendVoiceSignal {
@@ -1610,6 +1657,9 @@ impl P2pEngine {
                                     }
                                 }
                             }
+                            NetCommand::SetAuthorizedRemoteSession(session) => {
+                                *state.authorized_remote_view.write().await = session;
+                            }
                             NetCommand::ConnectStatic(addr) => {
                                 if !static_targets.contains(&addr) {
                                     static_targets.push(addr);
@@ -1640,6 +1690,40 @@ impl P2pEngine {
     }
 }
 
+async fn protected_channel_name(state: &SharedState, scope: &ChatScope) -> Option<String> {
+    match scope {
+        ChatScope::Channel(ch) | ChatScope::Group(ch) if ch != "#Main" => {
+            if matches!(state.channel_keys.read().await.get(ch), Some(Some(_))) {
+                Some(ch.clone())
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+async fn emit_protected_plaintext_blocked(state: &SharedState, channel: &str, action_label: &str) {
+    state
+        .emit(NetEvent::ChannelSecurityWarning {
+            channel: channel.to_string(),
+            message: format!(
+                "Bloqueado '{action_label}' en {channel}: este canal tiene contraseña y \
+                 esa acción no está cifrada hasta el protocolo v3."
+            ),
+        })
+        .await;
+}
+
+fn try_send_envelope(tx: &mpsc::Sender<WireEnvelope>, env: WireEnvelope, ctx: &str) {
+    if let Err(mpsc::error::TrySendError::Full(_)) = tx.try_send(env) {
+        warn!(
+            context = ctx,
+            "Cola saliente del par saturada; frame descartado sin bloquear el motor P2P"
+        );
+    }
+}
+
 async fn dispatch_scoped(
     state: &SharedState,
     target_peer: Option<PeerId>,
@@ -1661,7 +1745,7 @@ async fn broadcast_envelope(state: &SharedState, env: WireEnvelope) {
         guard.values().map(|p| p.outbound_tx.clone()).collect()
     };
     for tx in senders {
-        let _ = tx.send(env.clone()).await;
+        try_send_envelope(&tx, env.clone(), "broadcast_envelope");
     }
 }
 
@@ -1680,7 +1764,7 @@ async fn broadcast_to_channel_members(state: &SharedState, channel: &str, env: W
             .collect()
     };
     for tx in senders {
-        let _ = tx.send(env.clone()).await;
+        try_send_envelope(&tx, env.clone(), "broadcast_channel");
     }
 }
 
@@ -1690,7 +1774,7 @@ pub(super) async fn send_to_peer(state: &SharedState, target: PeerId, env: WireE
         guard.get(&target).map(|p| p.outbound_tx.clone())
     };
     if let Some(tx) = tx_opt {
-        let _ = tx.send(env).await;
+        try_send_envelope(&tx, env, "send_to_peer");
     }
 }
 
@@ -1829,6 +1913,12 @@ async fn connect_and_handshake(
         write_frame(&mut send, &hello).await?;
 
         let ack_env = read_frame(&mut recv).await?;
+        if ack_env.protocol_version != PROTOCOL_VERSION {
+            return Err(anyhow!(
+                "Versión de protocolo incompatible en HandshakeAck: v{} (se esperaba v{PROTOCOL_VERSION})",
+                ack_env.protocol_version
+            ));
+        }
         let WirePayload::HandshakeAck(ack) = ack_env.payload else {
             return Err(anyhow!("Respuesta inesperada durante handshake"));
         };
@@ -1889,7 +1979,7 @@ async fn connect_and_handshake(
             status: ack.status,
             status_message: ack.status_message,
             trust,
-            capabilities: 0,
+            capabilities: CAP_BASE,
         };
         Ok((send, recv, info))
     })
@@ -1946,6 +2036,45 @@ async fn handle_inbound_connection_inner(
     let WirePayload::HandshakeHello(hello) = hello_env.payload else {
         return Err(anyhow!("Primer frame entrante no es HandshakeHello"));
     };
+
+    if hello_env.protocol_version != PROTOCOL_VERSION {
+        let err_msg = format!(
+            "Versión de protocolo incompatible: v{} (se requiere v{PROTOCOL_VERSION})",
+            hello_env.protocol_version
+        );
+        let ack = state
+            .build_ack(false, Some(err_msg.clone()), &tls_exporter)
+            .await;
+        let _ = write_frame(
+            &mut send,
+            &WireEnvelope {
+                protocol_version: PROTOCOL_VERSION,
+                msg_id: state.next_id(),
+                timestamp_unix_ms: now_unix_ms(),
+                payload: WirePayload::HandshakeAck(ack),
+            },
+        )
+        .await;
+        return Err(anyhow!(err_msg));
+    }
+
+    if (hello.capabilities & CAP_BASE) == 0 {
+        let err_msg = "Capacidades base de protocolo v2 no soportadas".to_string();
+        let ack = state
+            .build_ack(false, Some(err_msg.clone()), &tls_exporter)
+            .await;
+        let _ = write_frame(
+            &mut send,
+            &WireEnvelope {
+                protocol_version: PROTOCOL_VERSION,
+                msg_id: state.next_id(),
+                timestamp_unix_ms: now_unix_ms(),
+                payload: WirePayload::HandshakeAck(ack),
+            },
+        )
+        .await;
+        return Err(anyhow!(err_msg));
+    }
 
     if hello.peer_id == state.identity.peer_id() {
         let ack = state
@@ -2195,10 +2324,30 @@ async fn run_peer_session(
 
     let uni_conn = conn.clone();
     let uni_state = state.clone();
+    let peer_uni_sem = Arc::new(Semaphore::new(MAX_CONCURRENT_UNI_STREAMS_PER_PEER));
     let uni_task = tokio::spawn(async move {
         while let Ok(mut uni_recv) = uni_conn.accept_uni().await {
+            let Ok(global_permit) = uni_state.uni_stream_sem.clone().try_acquire_owned() else {
+                warn!(
+                    peer = %peer_id.short_hex(),
+                    "Límite global de streams unidireccionales alcanzado"
+                );
+                let _ = uni_recv.stop(0u32.into());
+                continue;
+            };
+            let Ok(peer_permit) = peer_uni_sem.clone().try_acquire_owned() else {
+                drop(global_permit);
+                warn!(
+                    peer = %peer_id.short_hex(),
+                    "Límite por par de streams unidireccionales alcanzado"
+                );
+                let _ = uni_recv.stop(0u32.into());
+                continue;
+            };
             let st = uni_state.clone();
             tokio::spawn(async move {
+                let _global_permit = global_permit;
+                let _peer_permit = peer_permit;
                 let mut prefix = [0u8; 4];
                 if uni_recv.read_exact(&mut prefix).await.is_err() {
                     return;
@@ -2217,6 +2366,22 @@ async fn run_peer_session(
                         };
                         let len = header.payload_len as usize;
                         if len == 0 || len > MAX_REMOTE_FRAME_BYTES {
+                            break;
+                        }
+                        let authorized = st
+                            .authorized_remote_view
+                            .read()
+                            .await
+                            .is_some_and(|(auth_peer, auth_sid)| {
+                                auth_peer == peer_id && auth_sid == header.session_id
+                            });
+                        if !authorized {
+                            debug!(
+                                peer = %peer_id.short_hex(),
+                                session_id = header.session_id,
+                                "Stream de vídeo remoto rechazado sin sesión activa autorizada"
+                            );
+                            let _ = uni_recv.stop(0u32.into());
                             break;
                         }
                         let mut payload = vec![0u8; len];
@@ -2250,691 +2415,913 @@ async fn run_peer_session(
 
     let heartbeat_secs = state.network_cfg.heartbeat_interval_secs.max(2);
     let timeout_secs = state.network_cfg.peer_timeout_secs.max(heartbeat_secs * 2);
-    let mut hb_tick = interval(Duration::from_secs(heartbeat_secs));
-    hb_tick.tick().await;
-    let mut last_rx = Instant::now();
-    let mut decrypt_limiter = DecryptRateLimiter::new();
+    let last_rx_epoch_ms = Arc::new(AtomicU64::new(now_unix_ms()));
+    let writer_last_rx = last_rx_epoch_ms.clone();
+    let writer_state = state.clone();
+    let writer_conn = conn.clone();
+    let close_notify = Arc::new(Notify::new());
+    let writer_close = close_notify.clone();
 
-    let disconnect_reason: String = loop {
-        tokio::select! {
-            frame_res = read_frame(&mut recv) => {
-                match frame_res {
-                    Ok(env) => {
-                        let now_ms = now_unix_ms();
-                        let fresh = {
-                            let mut windows = state.replay_windows.write().await;
-                            windows
-                                .entry(peer_id)
-                                .or_default()
-                                .check_and_insert(env.msg_id, env.timestamp_unix_ms, now_ms)
+    let writer_handle = tokio::spawn(async move {
+        let mut hb_tick = interval(Duration::from_secs(heartbeat_secs));
+        hb_tick.tick().await;
+        let reason = loop {
+            tokio::select! {
+                _ = writer_close.notified() => {
+                    break None;
+                }
+                maybe_env = out_rx.recv() => {
+                    let Some(out_env) = maybe_env else {
+                        break Some("Cola saliente cerrada".to_string());
+                    };
+                    match tokio::time::timeout(CONTROL_WRITE_TIMEOUT, write_frame(&mut send, &out_env)).await {
+                        Ok(Ok(())) => {}
+                        Ok(Err(err)) => {
+                            break Some(format!("Error escribiendo en QUIC: {err}"));
+                        }
+                        Err(_) => {
+                            break Some("Timeout escribiendo en stream QUIC".to_string());
+                        }
+                    }
+                }
+                _ = hb_tick.tick() => {
+                    let last = writer_last_rx.load(Ordering::Relaxed);
+                    let elapsed_ms = now_unix_ms().saturating_sub(last);
+                    if elapsed_ms > timeout_secs.saturating_mul(1000) {
+                        break Some(format!("Timeout de heartbeat ({timeout_secs}s)"));
+                    }
+                    let hb = WireEnvelope {
+                        protocol_version: PROTOCOL_VERSION,
+                        msg_id: writer_state.next_id(),
+                        timestamp_unix_ms: now_unix_ms(),
+                        payload: WirePayload::Heartbeat { sent_at_ms: now_unix_ms() },
+                    };
+                    match tokio::time::timeout(CONTROL_WRITE_TIMEOUT, write_frame(&mut send, &hb)).await {
+                        Ok(Ok(())) => {}
+                        Ok(Err(err)) => {
+                            break Some(format!("Error enviando heartbeat: {err}"));
+                        }
+                        Err(_) => {
+                            break Some("Timeout enviando heartbeat".to_string());
+                        }
+                    }
+                }
+            }
+        };
+        if let Some(ref why) = reason {
+            debug!(peer = %peer_id.short_hex(), reason = %why, "Cerrando escritor QUIC");
+            writer_conn.close(0u32.into(), b"writer-closed");
+        }
+        reason
+    });
+
+    let mut decrypt_limiter = DecryptRateLimiter::new();
+    let reader_reason: String = loop {
+        match read_frame(&mut recv).await {
+            Ok(env) => {
+                let fresh = {
+                    let mut windows = state.replay_windows.write().await;
+                    windows
+                        .entry(peer_id)
+                        .or_default()
+                        .check_and_insert(env.msg_id)
+                };
+                if !fresh {
+                    warn!(
+                        peer = %peer_id.short_hex(),
+                        msg_id = env.msg_id,
+                        "Frame descartado por anti-replay o msg_id inválido"
+                    );
+                    continue;
+                }
+
+                last_rx_epoch_ms.store(now_unix_ms(), Ordering::Relaxed);
+                let from_nick = {
+                    let peers = state.peers.read().await;
+                    peers
+                        .get(&peer_id)
+                        .map(|p| p.info.nickname.clone())
+                        .unwrap_or_else(|| peer_id.short_hex())
+                };
+
+                match env.payload {
+                    WirePayload::Heartbeat { sent_at_ms } => {
+                        let ack = WireEnvelope {
+                            protocol_version: PROTOCOL_VERSION,
+                            msg_id: state.next_id(),
+                            timestamp_unix_ms: now_unix_ms(),
+                            payload: WirePayload::HeartbeatAck {
+                                echoed_at_ms: sent_at_ms,
+                            },
                         };
-                        if !fresh {
+                        let _ = out_tx.try_send(ack);
+                    }
+                    WirePayload::HeartbeatAck { .. } => {}
+                    WirePayload::ChannelMembershipSync { channels } => {
+                        let mut set: HashSet<String> = channels
+                            .into_iter()
+                            .filter(|c| !c.is_empty() && c.len() <= 64)
+                            .take(64)
+                            .collect();
+                        set.insert("#Main".to_string());
+                        state.peer_channels.write().await.insert(peer_id, set);
+                    }
+                    WirePayload::ChannelMembershipUpdate { channel, joined } => {
+                        if !channel.is_empty() && channel.len() <= 64 {
+                            let left_now = {
+                                let mut pch = state.peer_channels.write().await;
+                                let set = pch.entry(peer_id).or_default();
+                                set.insert("#Main".to_string());
+                                if joined {
+                                    if set.len() < 64 {
+                                        set.insert(channel.clone());
+                                    }
+                                    false
+                                } else if channel != "#Main" {
+                                    set.remove(&channel)
+                                } else {
+                                    false
+                                }
+                            };
+                            if left_now {
+                                let nickname = state
+                                    .peers
+                                    .read()
+                                    .await
+                                    .get(&peer_id)
+                                    .map(|s| s.info.nickname.clone())
+                                    .unwrap_or_else(|| "Un contacto".to_string());
+                                state
+                                    .emit(NetEvent::ChannelMemberLeft {
+                                        peer_id,
+                                        nickname,
+                                        channel,
+                                    })
+                                    .await;
+                            }
+                        }
+                    }
+                    WirePayload::PresenceUpdate {
+                        nickname,
+                        status,
+                        status_message,
+                    } => {
+                        let safe_nick: String = nickname.trim().chars().take(48).collect();
+                        let safe_status: String =
+                            status_message.trim().chars().take(160).collect();
+                        if safe_nick.is_empty() {
                             warn!(
                                 peer = %peer_id.short_hex(),
-                                msg_id = env.msg_id,
-                                ts = env.timestamp_unix_ms,
-                                "Frame descartado por anti-replay o timestamp fuera de rango"
+                                "PresenceUpdate con nickname vacío descartado"
                             );
                             continue;
                         }
-
-                        last_rx = Instant::now();
-                        let from_nick = {
-                            let peers = state.peers.read().await;
-                            peers.get(&peer_id)
-                                .map(|p| p.info.nickname.clone())
-                                .unwrap_or_else(|| peer_id.short_hex())
+                        if nickname.chars().count() > 48
+                            || status_message.chars().count() > 160
+                        {
+                            warn!(
+                                peer = %peer_id.short_hex(),
+                                "PresenceUpdate truncado por exceso de longitud"
+                            );
+                        }
+                        let updated = {
+                            let mut peers = state.peers.write().await;
+                            if let Some(session) = peers.get_mut(&peer_id) {
+                                session.info.nickname = safe_nick;
+                                session.info.status = status;
+                                session.info.status_message = safe_status;
+                                Some(session.info.clone())
+                            } else {
+                                None
+                            }
                         };
-
-                        match env.payload {
-                            WirePayload::Heartbeat { sent_at_ms } => {
-                                let ack = WireEnvelope {
-                                    protocol_version: PROTOCOL_VERSION,
-                                    msg_id: state.next_id(),
-                                    timestamp_unix_ms: now_unix_ms(),
-                                    payload: WirePayload::HeartbeatAck { echoed_at_ms: sent_at_ms },
-                                };
-                                let _ = out_tx.try_send(ack);
-                            }
-                            WirePayload::HeartbeatAck { .. } => {}
-                            WirePayload::ChannelMembershipSync { channels } => {
-                                let mut set: HashSet<String> = channels
-                                    .into_iter()
-                                    .filter(|c| !c.is_empty() && c.len() <= 64)
-                                    .take(64)
-                                    .collect();
-                                set.insert("#Main".to_string());
-                                state.peer_channels.write().await.insert(peer_id, set);
-                            }
-                            WirePayload::ChannelMembershipUpdate { channel, joined } => {
-                                if !channel.is_empty() && channel.len() <= 64 {
-                                    let left_now = {
-                                        let mut pch = state.peer_channels.write().await;
-                                        let set = pch.entry(peer_id).or_default();
-                                        set.insert("#Main".to_string());
-                                        if joined {
-                                            if set.len() < 64 {
-                                                set.insert(channel.clone());
-                                            }
-                                            false
-                                        } else if channel != "#Main" {
-                                            set.remove(&channel)
-                                        } else {
-                                            false
-                                        }
-                                    };
-                                    if left_now {
-                                        let nickname = state
-                                            .peers
-                                            .read()
-                                            .await
-                                            .get(&peer_id)
-                                            .map(|s| s.info.nickname.clone())
-                                            .unwrap_or_else(|| "Un contacto".to_string());
-                                        state
-                                            .emit(NetEvent::ChannelMemberLeft {
-                                                peer_id,
-                                                nickname,
-                                                channel,
-                                            })
-                                            .await;
-                                    }
-                                }
-                            }
-                            WirePayload::PresenceUpdate { nickname, status, status_message } => {
-                                let safe_nick: String = nickname.trim().chars().take(48).collect();
-                                let safe_status: String =
-                                    status_message.trim().chars().take(160).collect();
-                                if safe_nick.is_empty() {
-                                    warn!(
-                                        peer = %peer_id.short_hex(),
-                                        "PresenceUpdate con nickname vacío descartado"
-                                    );
-                                    continue;
-                                }
-                                if nickname.chars().count() > 48
-                                    || status_message.chars().count() > 160
-                                {
-                                    warn!(
-                                        peer = %peer_id.short_hex(),
-                                        "PresenceUpdate truncado por exceso de longitud"
-                                    );
-                                }
-                                let updated = {
-                                    let mut peers = state.peers.write().await;
-                                    if let Some(session) = peers.get_mut(&peer_id) {
-                                        session.info.nickname = safe_nick;
-                                        session.info.status = status;
-                                        session.info.status_message = safe_status;
-                                        Some(session.info.clone())
-                                    } else {
-                                        None
-                                    }
-                                };
-                                if let Some(u) = updated {
-                                    state.emit(NetEvent::PeerUpdated(u)).await;
-                                }
-                            }
-                            WirePayload::ChannelMessage {
-                                channel,
-                                body,
-                                reply_to_msg_id,
-                            } => {
-                                let key_entry =
-                                    state.channel_keys.read().await.get(&channel).cloned();
-                                let Some(local_key) = key_entry else {
-                                    continue;
-                                };
-                                match (body, local_key) {
-                                    (ChannelBody::PlainText(text), None) => {
-                                        state
-                                            .emit(NetEvent::ChannelMessage {
-                                                msg_id: env.msg_id,
-                                                from_peer: peer_id,
-                                                from_nick,
-                                                channel,
-                                                text,
-                                                reply_to_msg_id,
-                                                timestamp_unix_ms: env.timestamp_unix_ms,
-                                            })
-                                            .await;
-                                    }
-                                    (ChannelBody::PlainText(_), Some(_)) => {
-                                        warn!(
-                                            peer = %peer_id.short_hex(),
-                                            channel = %channel,
-                                            "Mensaje en texto plano rechazado en canal protegido"
-                                        );
-                                        state
-                                            .emit(NetEvent::ChannelSecurityWarning {
-                                                channel: channel.clone(),
-                                                message: format!(
-                                                    "Se rechazó un mensaje sin cifrar de {from_nick} en el canal protegido {channel}."
-                                                ),
-                                            })
-                                            .await;
-                                    }
-                                    (enc @ ChannelBody::Encrypted { .. }, Some(key)) => {
-                                        if !decrypt_limiter.allow_now(Instant::now()) {
-                                            warn!(
-                                                peer = %peer_id.short_hex(),
-                                                channel = %channel,
-                                                "Rate limit de descifrado de canal excedido"
-                                            );
-                                            continue;
-                                        }
-                                        if let Ok(text) = decrypt_channel_message_with_key(
-                                            &key,
-                                            &channel,
-                                            &peer_id,
-                                            env.msg_id,
-                                            &enc,
-                                        ) {
-                                            state
-                                                .emit(NetEvent::ChannelMessage {
-                                                    msg_id: env.msg_id,
-                                                    from_peer: peer_id,
-                                                    from_nick,
-                                                    channel,
-                                                    text,
-                                                    reply_to_msg_id,
-                                                    timestamp_unix_ms: env.timestamp_unix_ms,
-                                                })
-                                                .await;
-                                        }
-                                    }
-                                    (ChannelBody::Encrypted { .. }, None) => {
-                                        warn!(
-                                            peer = %peer_id.short_hex(),
-                                            channel = %channel,
-                                            "Mensaje cifrado en canal abierto sin contraseña"
-                                        );
-                                        state
-                                            .emit(NetEvent::ChannelSecurityWarning {
-                                                channel: channel.clone(),
-                                                message: format!(
-                                                    "{from_nick} envió un mensaje cifrado en {channel} sin clave configurada localmente. Únete con `/join {channel} <contraseña>`."
-                                                ),
-                                            })
-                                            .await;
-                                    }
-                                }
-                            }
-                            WirePayload::PrivateMessage {
-                                text,
-                                reply_to_msg_id,
-                                ..
-                            } => {
-                                let ack = WireEnvelope {
-                                    protocol_version: PROTOCOL_VERSION,
-                                    msg_id: state.next_id(),
-                                    timestamp_unix_ms: now_unix_ms(),
-                                    payload: WirePayload::Ack {
-                                        ack_msg_id: env.msg_id,
-                                    },
-                                };
-                                let _ = out_tx.try_send(ack);
+                        if let Some(u) = updated {
+                            state.emit(NetEvent::PeerUpdated(u)).await;
+                        }
+                    }
+                    WirePayload::ChannelMessage {
+                        channel,
+                        body,
+                        reply_to_msg_id,
+                    } => {
+                        let key_entry =
+                            state.channel_keys.read().await.get(&channel).cloned();
+                        let Some(local_key) = key_entry else {
+                            continue;
+                        };
+                        match (body, local_key) {
+                            (ChannelBody::PlainText(text), None) => {
                                 state
-                                    .emit(NetEvent::PrivateMessage {
+                                    .emit(NetEvent::ChannelMessage {
                                         msg_id: env.msg_id,
                                         from_peer: peer_id,
                                         from_nick,
+                                        channel,
                                         text,
                                         reply_to_msg_id,
                                         timestamp_unix_ms: env.timestamp_unix_ms,
                                     })
                                     .await;
                             }
-                            WirePayload::ChannelTopic { channel, topic } => {
-                                if channel == "#Main"
-                                    || state.channel_keys.read().await.contains_key(&channel)
-                                {
-                                    state.emit(NetEvent::ChannelTopicChanged {
-                                        channel,
-                                        topic,
-                                        by_nick: from_nick,
-                                    }).await;
-                                }
-                            }
-                            WirePayload::Nudge { scope } => {
-                                let allowed_scope = match &scope {
-                                    ChatScope::Channel(ch) | ChatScope::Group(ch) => {
-                                        ch == "#Main"
-                                            || state.channel_keys.read().await.contains_key(ch)
-                                    }
-                                    ChatScope::Private => true,
-                                };
-                                if allowed_scope {
-                                    let allow = {
-                                        let mut map = state.last_nudge_from.write().await;
-                                        let now = Instant::now();
-                                        let ok = map
-                                            .get(&peer_id)
-                                            .map(|prev| {
-                                                now.duration_since(*prev).as_secs()
-                                                    >= NUDGE_COOLDOWN_SECS
-                                            })
-                                            .unwrap_or(true);
-                                        if ok {
-                                            map.insert(peer_id, now);
-                                        }
-                                        ok
-                                    };
-                                    if allow {
-                                        state
-                                            .emit(NetEvent::NudgeReceived {
-                                                from_peer: peer_id,
-                                                from_nick,
-                                                scope,
-                                            })
-                                            .await;
-                                    }
-                                }
-                            }
-                            WirePayload::MassMessage { text, urgent_popup } => {
-                                state.emit(NetEvent::MassMessageReceived {
-                                    from_nick,
-                                    text,
-                                    urgent_popup,
-                                }).await;
-                            }
-                            WirePayload::TypingIndicator { scope, is_typing } => {
-                                let allowed = match &scope {
-                                    ChatScope::Channel(ch) | ChatScope::Group(ch) => {
-                                        ch == "#Main"
-                                            || state.channel_keys.read().await.contains_key(ch)
-                                    }
-                                    ChatScope::Private => true,
-                                };
-                                if allowed {
-                                    state.emit(NetEvent::TypingReceived {
-                                        from_peer: peer_id,
-                                        from_nick,
-                                        scope,
-                                        is_typing,
-                                    }).await;
-                                }
-                            }
-                            WirePayload::FileOffer(offer) => {
-                                if let Err(err) = validate_file_offer_header(&offer) {
-                                    warn!(
-                                        peer = %peer_id.short_hex(),
-                                        error = %err,
-                                        "FileOffer inválido rechazado"
-                                    );
-                                    continue;
-                                }
-                                let transfer_id = offer.transfer_id;
-                                let is_folder = offer_is_folder(&offer.entries);
-                                let summary = if is_folder {
-                                    offer
-                                        .entries
-                                        .first()
-                                        .and_then(|e| folder_name_from_rel(&e.relative_path))
-                                        .unwrap_or_else(|| "carpeta".to_string())
-                                } else {
-                                    offer
-                                        .entries
-                                        .first()
-                                        .map(|e| e.relative_path.clone())
-                                        .unwrap_or_else(|| "archivos".to_string())
-                                };
-                                let file_count = offer.entries.len();
-                                let total_bytes = offer.total_bytes;
-
-                                let is_chat_media = !is_folder
-                                    && file_count == 1
-                                    && total_bytes <= 20 * 1024 * 1024
-                                    && (is_image_file_ext(&summary)
-                                        || is_audio_file_ext(&summary));
-
-                                let auto_accepted = {
-                                    let cfg = state.transfers_cfg.read().await;
-                                    should_auto_accept(
-                                        &cfg,
-                                        peer_trust,
-                                        total_bytes,
-                                        is_chat_media,
-                                    )
-                                };
-
-                                let ctrl = TransferControl::new();
-                                state.transfer_controls.write().await.insert(transfer_id, ctrl);
-                                state.inbound_transfers.write().await.insert(
-                                    transfer_id,
-                                    PendingInboundTransfer {
-                                        peer_id,
-                                        offer,
-                                    },
+                            (ChannelBody::PlainText(_), Some(_)) => {
+                                warn!(
+                                    peer = %peer_id.short_hex(),
+                                    channel = %channel,
+                                    "Mensaje en texto plano rechazado en canal protegido"
                                 );
-
-                                if auto_accepted {
-                                    handle_file_offer_response(&state, transfer_id, true, None)
-                                        .await;
-                                }
-
-                                state.emit(NetEvent::IncomingFileOffer {
-                                    transfer_id,
-                                    from_nick,
-                                    summary_name: summary,
-                                    file_count,
-                                    total_bytes,
-                                    is_folder,
-                                    auto_accepted,
-                                }).await;
-                            }
-                            WirePayload::FileAccept(accept) => {
-                                let st = state.clone();
-                                tokio::spawn(async move {
-                                    run_outbound_file_stream(
-                                        st,
-                                        accept.transfer_id,
-                                        accept.resume_from_entry,
-                                        accept.resume_offset_bytes,
-                                    )
-                                    .await;
-                                });
-                            }
-                            WirePayload::FileReject { transfer_id, reason } => {
-                                state.outbound_transfers.write().await.remove(&transfer_id);
-                                state.transfer_controls.write().await.remove(&transfer_id);
-                                state.emit(NetEvent::FileTransferFailed {
-                                    transfer_id,
-                                    reason: format!("Rechazado: {reason}"),
-                                }).await;
-                            }
-                            WirePayload::AvatarUpdate { image_bytes } => {
-                                if image_bytes.len() <= 2 * 1024 * 1024 {
-                                    state
-                                        .emit(NetEvent::PeerAvatarUpdated {
-                                            peer_id,
-                                            image_bytes,
-                                        })
-                                        .await;
-                                } else {
-                                    warn!(
-                                        peer = %peer_id.short_hex(),
-                                        bytes = image_bytes.len(),
-                                        "Avatar entrante supera 2 MB y fue ignorado"
-                                    );
-                                }
-                            }
-                            WirePayload::EditMessage {
-                                scope,
-                                target_msg_id,
-                                new_text,
-                            } => {
-                                let allowed = match &scope {
-                                    ChatScope::Channel(ch) | ChatScope::Group(ch) => {
-                                        ch == "#Main"
-                                            || state.channel_keys.read().await.contains_key(ch)
-                                    }
-                                    ChatScope::Private => true,
-                                };
-                                if allowed {
-                                    state
-                                        .emit(NetEvent::MessageEdited {
-                                            from_peer: peer_id,
-                                            scope,
-                                            target_msg_id,
-                                            new_text,
-                                        })
-                                        .await;
-                                }
-                            }
-                            WirePayload::DeleteMessage {
-                                scope,
-                                target_msg_id,
-                            } => {
-                                let allowed = match &scope {
-                                    ChatScope::Channel(ch) | ChatScope::Group(ch) => {
-                                        ch == "#Main"
-                                            || state.channel_keys.read().await.contains_key(ch)
-                                    }
-                                    ChatScope::Private => true,
-                                };
-                                if allowed {
-                                    state
-                                        .emit(NetEvent::MessageDeleted {
-                                            from_peer: peer_id,
-                                            scope,
-                                            target_msg_id,
-                                        })
-                                        .await;
-                                }
-                            }
-                            WirePayload::Ack { ack_msg_id } => {
                                 state
-                                    .emit(NetEvent::MessageAcked {
-                                        from_peer: peer_id,
-                                        ack_msg_id,
+                                    .emit(NetEvent::ChannelSecurityWarning {
+                                        channel: channel.clone(),
+                                        message: format!(
+                                            "Se rechazó un mensaje sin cifrar de {from_nick} en el canal protegido {channel}."
+                                        ),
                                     })
                                     .await;
                             }
-                            WirePayload::ReactionToggle {
-                                scope,
-                                target_sender_peer_id,
-                                target_msg_id,
-                                emoji,
-                            } => {
-                                let allowed = match &scope {
-                                    ChatScope::Channel(ch) | ChatScope::Group(ch) => {
-                                        ch == "#Main"
-                                            || state.channel_keys.read().await.contains_key(ch)
-                                    }
-                                    ChatScope::Private => true,
-                                };
-                                if allowed && !emoji.trim().is_empty() {
-                                    state
-                                        .emit(NetEvent::ReactionToggled {
-                                            from_peer: peer_id,
-                                            scope,
-                                            target_sender_peer_id,
-                                            target_msg_id,
-                                            emoji,
-                                        })
-                                        .await;
+                            (enc @ ChannelBody::Encrypted { .. }, Some(key)) => {
+                                if !decrypt_limiter.allow_now(Instant::now()) {
+                                    warn!(
+                                        peer = %peer_id.short_hex(),
+                                        channel = %channel,
+                                        "Rate limit de descifrado de canal excedido"
+                                    );
+                                    continue;
                                 }
-                            }
-                            WirePayload::PinMessage {
-                                scope,
-                                target_sender_peer_id,
-                                target_msg_id,
-                                pinned,
-                            } => {
-                                let allowed = match &scope {
-                                    ChatScope::Channel(ch) | ChatScope::Group(ch) => {
-                                        ch == "#Main"
-                                            || state.channel_keys.read().await.contains_key(ch)
-                                    }
-                                    ChatScope::Private => true,
-                                };
-                                if allowed {
+                                if let Ok(text) = decrypt_channel_message_with_key(
+                                    &key,
+                                    &channel,
+                                    &peer_id,
+                                    env.msg_id,
+                                    &enc,
+                                ) {
                                     state
-                                        .emit(NetEvent::MessagePinned {
-                                            from_peer: peer_id,
-                                            scope,
-                                            target_sender_peer_id,
-                                            target_msg_id,
-                                            pinned,
-                                        })
-                                        .await;
-                                }
-                            }
-                            WirePayload::PollCreate {
-                                scope,
-                                poll_id,
-                                question,
-                                options,
-                                allow_multiple,
-                                wire_msg_id,
-                            } => {
-                                let allowed = match &scope {
-                                    ChatScope::Channel(ch) | ChatScope::Group(ch) => {
-                                        ch == "#Main"
-                                            || state.channel_keys.read().await.contains_key(ch)
-                                    }
-                                    ChatScope::Private => true,
-                                };
-                                if allowed && !options.is_empty() {
-                                    let safe_q: String = question.chars().take(240).collect();
-                                    let safe_opts: Vec<String> = options
-                                        .into_iter()
-                                        .take(4)
-                                        .map(|o| o.chars().take(120).collect())
-                                        .collect();
-                                    state
-                                        .emit(NetEvent::PollCreated {
+                                        .emit(NetEvent::ChannelMessage {
+                                            msg_id: env.msg_id,
                                             from_peer: peer_id,
                                             from_nick,
-                                            scope,
-                                            poll_id,
-                                            question: safe_q,
-                                            options: safe_opts,
-                                            allow_multiple,
+                                            channel,
+                                            text,
+                                            reply_to_msg_id,
                                             timestamp_unix_ms: env.timestamp_unix_ms,
-                                            wire_msg_id,
                                         })
                                         .await;
                                 }
                             }
-                            WirePayload::PollVote {
-                                scope,
-                                poll_id,
-                                option_index,
-                            } => {
-                                let allowed = match &scope {
-                                    ChatScope::Channel(ch) | ChatScope::Group(ch) => {
-                                        ch == "#Main"
-                                            || state.channel_keys.read().await.contains_key(ch)
-                                    }
-                                    ChatScope::Private => true,
-                                };
-                                if allowed {
-                                    state
-                                        .emit(NetEvent::PollVoted {
-                                            from_peer: peer_id,
-                                            scope,
-                                            poll_id,
-                                            option_index,
-                                        })
-                                        .await;
-                                }
+                            (ChannelBody::Encrypted { .. }, None) => {
+                                warn!(
+                                    peer = %peer_id.short_hex(),
+                                    channel = %channel,
+                                    "Mensaje cifrado en canal abierto sin contraseña"
+                                );
+                                state
+                                    .emit(NetEvent::ChannelSecurityWarning {
+                                        channel: channel.clone(),
+                                        message: format!(
+                                            "{from_nick} envió un mensaje cifrado en {channel} sin clave configurada localmente. Únete con `/join {channel} <contraseña>`."
+                                        ),
+                                    })
+                                    .await;
                             }
-                            WirePayload::DropzoneOffer {
+                        }
+                    }
+                    WirePayload::PrivateMessage {
+                        text,
+                        reply_to_msg_id,
+                        ..
+                    } => {
+                        let ack = WireEnvelope {
+                            protocol_version: PROTOCOL_VERSION,
+                            msg_id: state.next_id(),
+                            timestamp_unix_ms: now_unix_ms(),
+                            payload: WirePayload::Ack {
+                                ack_msg_id: env.msg_id,
+                            },
+                        };
+                        let _ = out_tx.try_send(ack);
+                        state
+                            .emit(NetEvent::PrivateMessage {
+                                msg_id: env.msg_id,
+                                from_peer: peer_id,
+                                from_nick,
+                                text,
+                                reply_to_msg_id,
+                                timestamp_unix_ms: env.timestamp_unix_ms,
+                            })
+                            .await;
+                    }
+                    WirePayload::ChannelTopic { channel, topic } => {
+                        let scope = ChatScope::Channel(channel.clone());
+                        if let Some(ch) = protected_channel_name(&state, &scope).await {
+                            warn!(
+                                peer = %peer_id.short_hex(),
+                                channel = %ch,
+                                "Cambio de tema en texto claro descartado en canal protegido"
+                            );
+                            state
+                                .emit(NetEvent::ChannelSecurityWarning {
+                                    channel: ch.clone(),
+                                    message: format!(
+                                        "Se bloqueó un cambio de tema sin cifrar de {from_nick} en {ch}."
+                                    ),
+                                })
+                                .await;
+                        } else if channel == "#Main"
+                            || state.channel_keys.read().await.contains_key(&channel)
+                        {
+                            state
+                                .emit(NetEvent::ChannelTopicChanged {
+                                    channel,
+                                    topic,
+                                    by_nick: from_nick,
+                                })
+                                .await;
+                        }
+                    }
+                    WirePayload::Nudge { scope } => {
+                        let allowed_scope = match &scope {
+                            ChatScope::Channel(ch) | ChatScope::Group(ch) => {
+                                ch == "#Main"
+                                    || state.channel_keys.read().await.contains_key(ch)
+                            }
+                            ChatScope::Private => true,
+                        };
+                        if allowed_scope {
+                            let allow = {
+                                let mut map = state.last_nudge_from.write().await;
+                                let now = Instant::now();
+                                let ok = map
+                                    .get(&peer_id)
+                                    .map(|prev| {
+                                        now.duration_since(*prev).as_secs() >= NUDGE_COOLDOWN_SECS
+                                    })
+                                    .unwrap_or(true);
+                                if ok {
+                                    map.insert(peer_id, now);
+                                }
+                                ok
+                            };
+                            if allow {
+                                state
+                                    .emit(NetEvent::NudgeReceived {
+                                        from_peer: peer_id,
+                                        from_nick,
+                                        scope,
+                                    })
+                                    .await;
+                            }
+                        }
+                    }
+                    WirePayload::MassMessage { text, urgent_popup } => {
+                        state
+                            .emit(NetEvent::MassMessageReceived {
+                                from_nick,
+                                text,
+                                urgent_popup,
+                            })
+                            .await;
+                    }
+                    WirePayload::TypingIndicator { scope, is_typing } => {
+                        let allowed = match &scope {
+                            ChatScope::Channel(ch) | ChatScope::Group(ch) => {
+                                ch == "#Main"
+                                    || state.channel_keys.read().await.contains_key(ch)
+                            }
+                            ChatScope::Private => true,
+                        };
+                        if allowed {
+                            state
+                                .emit(NetEvent::TypingReceived {
+                                    from_peer: peer_id,
+                                    from_nick,
+                                    scope,
+                                    is_typing,
+                                })
+                                .await;
+                        }
+                    }
+                    WirePayload::FileOffer(offer) => {
+                        if let Err(err) = validate_file_offer_header(&offer) {
+                            warn!(
+                                peer = %peer_id.short_hex(),
+                                error = %err,
+                                "FileOffer inválido rechazado"
+                            );
+                            continue;
+                        }
+                        let transfer_id = offer.transfer_id;
+                        let now = Instant::now();
+                        prune_expired_inbound_offers(&state, now).await;
+
+                        let quota_exceeded = {
+                            let inbound = state.inbound_transfers.read().await;
+                            let per_peer = inbound
+                                .values()
+                                .filter(|p| p.peer_id == peer_id)
+                                .count();
+                            inbound.contains_key(&transfer_id)
+                                || inbound.len() >= MAX_PENDING_OFFERS_GLOBAL
+                                || per_peer >= MAX_PENDING_OFFERS_PER_PEER
+                        };
+                        if quota_exceeded {
+                            warn!(
+                                peer = %peer_id.short_hex(),
+                                transfer_id,
+                                "FileOffer rechazado por cuota de ofertas pendientes o ID duplicado"
+                            );
+                            let reject = WireEnvelope {
+                                protocol_version: PROTOCOL_VERSION,
+                                msg_id: state.next_id(),
+                                timestamp_unix_ms: now_unix_ms(),
+                                payload: WirePayload::FileReject {
+                                    transfer_id,
+                                    reason: "Límite de ofertas pendientes alcanzado".to_string(),
+                                },
+                            };
+                            try_send_envelope(&out_tx, reject, "file_offer_quota_reject");
+                            continue;
+                        }
+
+                        let is_folder = offer_is_folder(&offer.entries);
+                        let summary = if is_folder {
+                            offer
+                                .entries
+                                .first()
+                                .and_then(|e| folder_name_from_rel(&e.relative_path))
+                                .unwrap_or_else(|| "carpeta".to_string())
+                        } else {
+                            offer
+                                .entries
+                                .first()
+                                .map(|e| e.relative_path.clone())
+                                .unwrap_or_else(|| "archivos".to_string())
+                        };
+                        let file_count = offer.entries.len();
+                        let total_bytes = offer.total_bytes;
+                        let has_dangerous = offer_contains_dangerous_executable(&offer.entries);
+
+                        let is_chat_media = !is_folder
+                            && file_count == 1
+                            && total_bytes <= 20 * 1024 * 1024
+                            && (is_image_file_ext(&summary) || is_audio_file_ext(&summary));
+
+                        let auto_eligible = {
+                            let cfg = state.transfers_cfg.read().await;
+                            should_auto_accept(
+                                &cfg,
+                                peer_trust,
+                                total_bytes,
+                                is_chat_media,
+                                has_dangerous,
+                            )
+                        };
+
+                        let ctrl = TransferControl::new();
+                        state
+                            .transfer_controls
+                            .write()
+                            .await
+                            .insert(transfer_id, ctrl);
+                        state.inbound_transfers.write().await.insert(
+                            transfer_id,
+                            PendingInboundTransfer {
+                                peer_id,
+                                offer,
+                                accepted: false,
+                                created_at: now,
+                            },
+                        );
+
+                        let auto_accepted = if auto_eligible {
+                            let accepted =
+                                handle_file_offer_response(&state, transfer_id, true, None).await;
+                            if !accepted {
+                                continue;
+                            }
+                            true
+                        } else {
+                            false
+                        };
+
+                        state
+                            .emit(NetEvent::IncomingFileOffer {
+                                transfer_id,
+                                from_nick,
+                                summary_name: summary,
+                                file_count,
+                                total_bytes,
+                                is_folder,
+                                auto_accepted,
+                            })
+                            .await;
+                    }
+                    WirePayload::FileAccept(accept) => {
+                        let st = state.clone();
+                        tokio::spawn(async move {
+                            run_outbound_file_stream(
+                                st,
+                                peer_id,
+                                accept.transfer_id,
+                                accept.resume_from_entry,
+                                accept.resume_offset_bytes,
+                            )
+                            .await;
+                        });
+                    }
+                    WirePayload::FileReject {
+                        transfer_id,
+                        reason,
+                    } => {
+                        let removed = {
+                            let mut guard = state.outbound_transfers.write().await;
+                            if guard.get(&transfer_id).is_some_and(|t| t.peer_id == peer_id) {
+                                guard.remove(&transfer_id).is_some()
+                            } else {
+                                false
+                            }
+                        };
+                        if removed {
+                            state.transfer_controls.write().await.remove(&transfer_id);
+                            state
+                                .emit(NetEvent::FileTransferFailed {
+                                    transfer_id,
+                                    reason: format!("Rechazado: {reason}"),
+                                })
+                                .await;
+                        } else {
+                            warn!(
+                                peer = %peer_id.short_hex(),
+                                transfer_id,
+                                "FileReject de par no propietario descartado"
+                            );
+                        }
+                    }
+                    WirePayload::FileCancel { transfer_id } => {
+                        let removed_inbound = {
+                            let mut inbound = state.inbound_transfers.write().await;
+                            if inbound.get(&transfer_id).is_some_and(|t| t.peer_id == peer_id) {
+                                inbound.remove(&transfer_id).is_some()
+                            } else {
+                                false
+                            }
+                        };
+                        let removed_outbound = {
+                            let mut outbound = state.outbound_transfers.write().await;
+                            if outbound
+                                .get(&transfer_id)
+                                .is_some_and(|t| t.peer_id == peer_id)
+                            {
+                                outbound.remove(&transfer_id).is_some()
+                            } else {
+                                false
+                            }
+                        };
+                        if removed_inbound || removed_outbound {
+                            if let Some(ctrl) =
+                                state.transfer_controls.write().await.remove(&transfer_id)
+                            {
+                                ctrl.cancel();
+                            }
+                            state
+                                .emit(NetEvent::FileTransferFailed {
+                                    transfer_id,
+                                    reason: "Cancelado por el contacto".to_string(),
+                                })
+                                .await;
+                        }
+                    }
+                    WirePayload::AvatarUpdate { image_bytes } => {
+                        if image_bytes.len() <= 2 * 1024 * 1024 {
+                            state
+                                .emit(NetEvent::PeerAvatarUpdated {
+                                    peer_id,
+                                    image_bytes,
+                                })
+                                .await;
+                        } else {
+                            warn!(
+                                peer = %peer_id.short_hex(),
+                                bytes = image_bytes.len(),
+                                "Avatar entrante supera 2 MB y fue ignorado"
+                            );
+                        }
+                    }
+                    WirePayload::EditMessage {
+                        scope,
+                        target_msg_id,
+                        new_text,
+                    } => {
+                        if let Some(ch) = protected_channel_name(&state, &scope).await {
+                            warn!(
+                                peer = %peer_id.short_hex(),
+                                channel = %ch,
+                                "Edición en texto claro descartada en canal protegido"
+                            );
+                            state
+                                .emit(NetEvent::ChannelSecurityWarning {
+                                    channel: ch.clone(),
+                                    message: format!(
+                                        "Se bloqueó una edición sin cifrar de {from_nick} en {ch}."
+                                    ),
+                                })
+                                .await;
+                            continue;
+                        }
+                        let allowed = match &scope {
+                            ChatScope::Channel(ch) | ChatScope::Group(ch) => {
+                                ch == "#Main" || state.channel_keys.read().await.contains_key(ch)
+                            }
+                            ChatScope::Private => true,
+                        };
+                        if allowed {
+                            state
+                                .emit(NetEvent::MessageEdited {
+                                    from_peer: peer_id,
+                                    scope,
+                                    target_msg_id,
+                                    new_text,
+                                })
+                                .await;
+                        }
+                    }
+                    WirePayload::DeleteMessage {
+                        scope,
+                        target_msg_id,
+                    } => {
+                        let allowed = match &scope {
+                            ChatScope::Channel(ch) | ChatScope::Group(ch) => {
+                                ch == "#Main" || state.channel_keys.read().await.contains_key(ch)
+                            }
+                            ChatScope::Private => true,
+                        };
+                        if allowed {
+                            state
+                                .emit(NetEvent::MessageDeleted {
+                                    from_peer: peer_id,
+                                    scope,
+                                    target_msg_id,
+                                })
+                                .await;
+                        }
+                    }
+                    WirePayload::Ack { ack_msg_id } => {
+                        state
+                            .emit(NetEvent::MessageAcked {
+                                from_peer: peer_id,
+                                ack_msg_id,
+                            })
+                            .await;
+                    }
+                    WirePayload::ReactionToggle {
+                        scope,
+                        target_sender_peer_id,
+                        target_msg_id,
+                        emoji,
+                    } => {
+                        if let Some(ch) = protected_channel_name(&state, &scope).await {
+                            warn!(
+                                peer = %peer_id.short_hex(),
+                                channel = %ch,
+                                "Reacción en texto claro descartada en canal protegido"
+                            );
+                            state
+                                .emit(NetEvent::ChannelSecurityWarning {
+                                    channel: ch.clone(),
+                                    message: format!(
+                                        "Se bloqueó una reacción sin cifrar de {from_nick} en {ch}."
+                                    ),
+                                })
+                                .await;
+                            continue;
+                        }
+                        let allowed = match &scope {
+                            ChatScope::Channel(ch) | ChatScope::Group(ch) => {
+                                ch == "#Main" || state.channel_keys.read().await.contains_key(ch)
+                            }
+                            ChatScope::Private => true,
+                        };
+                        if allowed && !emoji.trim().is_empty() {
+                            state
+                                .emit(NetEvent::ReactionToggled {
+                                    from_peer: peer_id,
+                                    scope,
+                                    target_sender_peer_id,
+                                    target_msg_id,
+                                    emoji,
+                                })
+                                .await;
+                        }
+                    }
+                    WirePayload::PinMessage {
+                        scope,
+                        target_sender_peer_id,
+                        target_msg_id,
+                        pinned,
+                    } => {
+                        let allowed = match &scope {
+                            ChatScope::Channel(ch) | ChatScope::Group(ch) => {
+                                ch == "#Main" || state.channel_keys.read().await.contains_key(ch)
+                            }
+                            ChatScope::Private => true,
+                        };
+                        if allowed {
+                            state
+                                .emit(NetEvent::MessagePinned {
+                                    from_peer: peer_id,
+                                    scope,
+                                    target_sender_peer_id,
+                                    target_msg_id,
+                                    pinned,
+                                })
+                                .await;
+                        }
+                    }
+                    WirePayload::PollCreate {
+                        scope,
+                        poll_id,
+                        question,
+                        options,
+                        allow_multiple,
+                        wire_msg_id,
+                    } => {
+                        if let Some(ch) = protected_channel_name(&state, &scope).await {
+                            warn!(
+                                peer = %peer_id.short_hex(),
+                                channel = %ch,
+                                "Encuesta en texto claro descartada en canal protegido"
+                            );
+                            state
+                                .emit(NetEvent::ChannelSecurityWarning {
+                                    channel: ch.clone(),
+                                    message: format!(
+                                        "Se bloqueó una encuesta sin cifrar de {from_nick} en {ch}."
+                                    ),
+                                })
+                                .await;
+                            continue;
+                        }
+                        let allowed = match &scope {
+                            ChatScope::Channel(ch) | ChatScope::Group(ch) => {
+                                ch == "#Main" || state.channel_keys.read().await.contains_key(ch)
+                            }
+                            ChatScope::Private => true,
+                        };
+                        if allowed && !options.is_empty() {
+                            let safe_q: String = question.chars().take(240).collect();
+                            let safe_opts: Vec<String> = options
+                                .into_iter()
+                                .take(4)
+                                .map(|o| o.chars().take(120).collect())
+                                .collect();
+                            state
+                                .emit(NetEvent::PollCreated {
+                                    from_peer: peer_id,
+                                    from_nick,
+                                    scope,
+                                    poll_id,
+                                    question: safe_q,
+                                    options: safe_opts,
+                                    allow_multiple,
+                                    timestamp_unix_ms: env.timestamp_unix_ms,
+                                    wire_msg_id,
+                                })
+                                .await;
+                        }
+                    }
+                    WirePayload::PollVote {
+                        scope,
+                        poll_id,
+                        option_index,
+                    } => {
+                        if let Some(ch) = protected_channel_name(&state, &scope).await {
+                            warn!(
+                                peer = %peer_id.short_hex(),
+                                channel = %ch,
+                                "Voto de encuesta en texto claro descartado en canal protegido"
+                            );
+                            state
+                                .emit(NetEvent::ChannelSecurityWarning {
+                                    channel: ch.clone(),
+                                    message: format!(
+                                        "Se bloqueó un voto sin cifrar de {from_nick} en {ch}."
+                                    ),
+                                })
+                                .await;
+                            continue;
+                        }
+                        let allowed = match &scope {
+                            ChatScope::Channel(ch) | ChatScope::Group(ch) => {
+                                ch == "#Main" || state.channel_keys.read().await.contains_key(ch)
+                            }
+                            ChatScope::Private => true,
+                        };
+                        if allowed {
+                            state
+                                .emit(NetEvent::PollVoted {
+                                    from_peer: peer_id,
+                                    scope,
+                                    poll_id,
+                                    option_index,
+                                })
+                                .await;
+                        }
+                    }
+                    WirePayload::DropzoneOffer {
+                        item_id,
+                        name,
+                        size_bytes,
+                        is_clipboard,
+                        ..
+                    } => {
+                        state
+                            .emit(NetEvent::DropzoneOffered {
+                                from_peer: peer_id,
+                                from_nick,
                                 item_id,
                                 name,
                                 size_bytes,
                                 is_clipboard,
-                                ..
-                            } => {
-                                state
-                                    .emit(NetEvent::DropzoneOffered {
-                                        from_peer: peer_id,
-                                        from_nick,
-                                        item_id,
-                                        name,
-                                        size_bytes,
-                                        is_clipboard,
-                                    })
-                                    .await;
-                            }
-                            WirePayload::DropzoneRemove { item_id } => {
-                                state
-                                    .emit(NetEvent::DropzoneRemoved {
-                                        from_peer: peer_id,
-                                        item_id,
-                                    })
-                                    .await;
-                            }
-                            WirePayload::DropzoneRequest { item_id } => {
-                                state
-                                    .emit(NetEvent::DropzoneRequested {
-                                        from_peer: peer_id,
-                                        item_id,
-                                    })
-                                    .await;
-                            }
-                            WirePayload::DropzoneClipboard { text } => {
-                                let is_trusted = matches!(peer_trust, TofuDecision::VerifiedPinned);
-                                if is_trusted && text.len() <= 64 * 1024 {
-                                    state
-                                        .emit(NetEvent::DropzoneClipboardReceived {
-                                            from_peer: peer_id,
-                                            from_nick,
-                                            text,
-                                            is_trusted,
-                                        })
-                                        .await;
-                                }
-                            }
-                            WirePayload::VoiceSignal {
+                            })
+                            .await;
+                    }
+                    WirePayload::DropzoneRemove { item_id } => {
+                        state
+                            .emit(NetEvent::DropzoneRemoved {
+                                from_peer: peer_id,
+                                item_id,
+                            })
+                            .await;
+                    }
+                    WirePayload::DropzoneRequest { item_id } => {
+                        state
+                            .emit(NetEvent::DropzoneRequested {
+                                from_peer: peer_id,
+                                item_id,
+                            })
+                            .await;
+                    }
+                    WirePayload::DropzoneClipboard { text } => {
+                        let is_trusted = matches!(peer_trust, TofuDecision::VerifiedPinned);
+                        if is_trusted && text.len() <= 64 * 1024 {
+                            state
+                                .emit(NetEvent::DropzoneClipboardReceived {
+                                    from_peer: peer_id,
+                                    from_nick,
+                                    text,
+                                    is_trusted,
+                                })
+                                .await;
+                        }
+                    }
+                    WirePayload::VoiceSignal {
+                        scope,
+                        call_id,
+                        signal,
+                    } => {
+                        state
+                            .emit(NetEvent::VoiceSignaled {
+                                from_peer: peer_id,
+                                from_nick,
                                 scope,
                                 call_id,
                                 signal,
-                            } => {
-                                state
-                                    .emit(NetEvent::VoiceSignaled {
-                                        from_peer: peer_id,
-                                        from_nick,
-                                        scope,
-                                        call_id,
-                                        signal,
-                                    })
-                                    .await;
-                            }
-                            WirePayload::RemoteControl { payload } => {
-                                state
-                                    .emit(NetEvent::RemoteControlReceived {
-                                        from_peer: peer_id,
-                                        from_nick,
-                                        payload,
-                                    })
-                                    .await;
-                            }
-                            WirePayload::VoiceFrame {
+                            })
+                            .await;
+                    }
+                    WirePayload::RemoteControl { payload } => {
+                        state
+                            .emit(NetEvent::RemoteControlReceived {
+                                from_peer: peer_id,
+                                from_nick,
+                                payload,
+                            })
+                            .await;
+                    }
+                    WirePayload::VoiceFrame {
+                        call_id,
+                        seq,
+                        pcm_i16_le,
+                    } if pcm_i16_le.len() <= 8192 => {
+                        state
+                            .emit(NetEvent::VoiceFrameReceived {
+                                from_peer: peer_id,
                                 call_id,
                                 seq,
                                 pcm_i16_le,
-                            } if pcm_i16_le.len() <= 8192 => {
-                                state
-                                    .emit(NetEvent::VoiceFrameReceived {
-                                        from_peer: peer_id,
-                                        call_id,
-                                        seq,
-                                        pcm_i16_le,
-                                    })
-                                    .await;
-                            }
-                            _ => {}
-                        }
+                            })
+                            .await;
                     }
-                    Err(err) => {
-                        break format!("Stream cerrado: {err}");
-                    }
+                    _ => {}
                 }
             }
-            Some(out_env) = out_rx.recv() => {
-                if let Err(err) = write_frame(&mut send, &out_env).await {
-                    break format!("Error escribiendo en QUIC: {err}");
-                }
-            }
-            _ = hb_tick.tick() => {
-                if last_rx.elapsed() > Duration::from_secs(timeout_secs) {
-                    break format!("Timeout de heartbeat ({timeout_secs}s)");
-                }
-                let hb = WireEnvelope {
-                    protocol_version: PROTOCOL_VERSION,
-                    msg_id: state.next_id(),
-                    timestamp_unix_ms: now_unix_ms(),
-                    payload: WirePayload::Heartbeat { sent_at_ms: now_unix_ms() },
-                };
-                if let Err(err) = write_frame(&mut send, &hb).await {
-                    break format!("Error enviando heartbeat: {err}");
-                }
+            Err(err) => {
+                break format!("Stream cerrado: {err}");
             }
         }
     };
+
+    close_notify.notify_one();
+    let writer_reason = writer_handle.await.ok().flatten();
+    let disconnect_reason = writer_reason.unwrap_or(reader_reason);
 
     uni_task.abort();
     let removed_channels = {
@@ -2955,6 +3342,9 @@ async fn run_peer_session(
             None
         }
     };
+    if removed_channels.is_some() {
+        cleanup_peer_session_state(&state, peer_id).await;
+    }
     conn.close(0u32.into(), b"bye");
     if let Some(channels) = removed_channels {
         state
@@ -2967,6 +3357,66 @@ async fn run_peer_session(
     }
 
     Ok(())
+}
+
+async fn cleanup_peer_session_state(state: &SharedState, peer_id: PeerId) {
+    let mut cleanup_ids: Vec<u64> = Vec::new();
+    {
+        let mut inbound = state.inbound_transfers.write().await;
+        let ids: Vec<u64> = inbound
+            .iter()
+            .filter(|(_, t)| t.peer_id == peer_id)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in ids {
+            inbound.remove(&id);
+            cleanup_ids.push(id);
+        }
+    }
+    {
+        let mut outbound = state.outbound_transfers.write().await;
+        let ids: Vec<u64> = outbound
+            .iter()
+            .filter(|(_, t)| t.peer_id == peer_id)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in ids {
+            outbound.remove(&id);
+            cleanup_ids.push(id);
+        }
+    }
+    if !cleanup_ids.is_empty() {
+        let mut ctrls = state.transfer_controls.write().await;
+        for id in cleanup_ids {
+            if let Some(ctrl) = ctrls.remove(&id) {
+                ctrl.cancel();
+            }
+        }
+    }
+    state.replay_windows.write().await.remove(&peer_id);
+    state.last_nudge_from.write().await.remove(&peer_id);
+    {
+        let mut auth = state.authorized_remote_view.write().await;
+        if auth.is_some_and(|(auth_peer, _)| auth_peer == peer_id) {
+            *auth = None;
+        }
+    }
+    {
+        let mut streams = state.remote_video_streams.write().await;
+        let keys: Vec<(PeerId, u64)> = streams
+            .keys()
+            .copied()
+            .filter(|(pid, _)| *pid == peer_id)
+            .collect();
+        for key in keys {
+            if let Some(slot) = streams.remove(&key) {
+                let drained = slot.close_and_drain();
+                if drained > 0 {
+                    state.remote_in_flight.fetch_sub(drained, Ordering::Relaxed);
+                }
+            }
+        }
+    }
 }
 
 pub(super) async fn write_frame(send: &mut SendStream, env: &WireEnvelope) -> Result<()> {
@@ -3449,6 +3899,8 @@ mod tests {
             last_nudge_from: RwLock::new(HashMap::new()),
             replay_windows: RwLock::new(HashMap::new()),
             discovery_limiter: RwLock::new(DiscoveryRateLimiter::new()),
+            uni_stream_sem: Arc::new(Semaphore::new(MAX_CONCURRENT_UNI_STREAMS_GLOBAL)),
+            authorized_remote_view: RwLock::new(None),
             remote_in_flight: Arc::new(AtomicUsize::new(0)),
             remote_video_streams: RwLock::new(HashMap::new()),
             event_tx,
@@ -3481,20 +3933,15 @@ mod tests {
     #[tokio::test]
     async fn replay_window_and_duplicate_frame_are_rejected() {
         let mut w = PeerReplayWindow::default();
-        let now = 1_750_000_000_000u64;
-        assert!(w.check_and_insert(101, now, now));
+        assert!(w.check_and_insert(101));
         assert!(
-            !w.check_and_insert(101, now, now),
+            !w.check_and_insert(101),
             "msg_id duplicado rechazado"
         );
-        assert!(!w.check_and_insert(0, now, now), "msg_id 0 rechazado");
+        assert!(!w.check_and_insert(0), "msg_id 0 rechazado");
         assert!(
-            !w.check_and_insert(102, now + MAX_FUTURE_CLOCK_SKEW_MS + 10_000, now),
-            "timestamp demasiado futuro rechazado"
-        );
-        assert!(
-            !w.check_and_insert(103, now - MAX_PAST_MSG_AGE_MS - 10_000, now),
-            "timestamp expirado rechazado"
+            w.check_and_insert(102),
+            "msg_id fresco aceptado independientemente de reloj local"
         );
 
         // Integración QUIC: un par envía dos frames PrivateMessage con el mismo msg_id
@@ -3627,5 +4074,273 @@ mod tests {
             remote,
             true,
         ));
+    }
+
+    #[test]
+    fn try_send_envelope_never_blocks_when_queue_full() {
+        let (tx, _rx) = mpsc::channel(1);
+        let env = WireEnvelope {
+            protocol_version: PROTOCOL_VERSION,
+            msg_id: 1,
+            timestamp_unix_ms: now_unix_ms(),
+            payload: WirePayload::Heartbeat { sent_at_ms: 1 },
+        };
+        try_send_envelope(&tx, env.clone(), "test_1");
+        try_send_envelope(&tx, env, "test_2_full");
+    }
+
+    #[tokio::test]
+    async fn handshake_rejects_incompatible_protocol_version_and_missing_cap_base() {
+        let srv_id = NodeIdentity::generate_ephemeral();
+        let cli_id = NodeIdentity::generate_ephemeral();
+        let tmp = std::env::temp_dir().join(format!("laneco_hs_ver_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp);
+
+        let (h_srv, mut rx_srv) = P2pEngine::start(
+            srv_id,
+            "Srv".to_string(),
+            test_net_cfg(),
+            PrivacyConfig::default(),
+            TransfersConfig::default(),
+            tmp.clone(),
+            vec![],
+        )
+        .unwrap();
+        let srv_addr = wait_listening(&mut rx_srv).await;
+
+        let (_c_srv, cli_cfg, cli_cert) = build_quic_configs(&cli_id, 5, 18).unwrap();
+        let mut cli_ep =
+            Endpoint::client(SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0))).unwrap();
+        cli_ep.set_default_client_config(cli_cfg);
+        let conn = cli_ep
+            .connect(srv_addr, "localhost")
+            .unwrap()
+            .await
+            .unwrap();
+        let exporter = export_handshake_binding(&conn).unwrap();
+        let (mut sc, mut rc) = conn.open_bi().await.unwrap();
+        let bad_hello = WireEnvelope {
+            protocol_version: PROTOCOL_VERSION + 99,
+            msg_id: 1,
+            timestamp_unix_ms: now_unix_ms(),
+            payload: WirePayload::HandshakeHello(HandshakeHello {
+                peer_id: cli_id.peer_id(),
+                ed25519_pubkey: cli_id.public_key_bytes(),
+                tls_cert_blake3: cli_cert,
+                ed25519_signature: cli_id.sign_tls_binding(
+                    HandshakeRole::Client,
+                    &cli_cert,
+                    &exporter,
+                ),
+                nickname: "OldClient".to_string(),
+                status: PresenceStatus::Available,
+                status_message: String::new(),
+                listening_quic_port: 49111,
+                capabilities: 0,
+            }),
+        };
+        write_frame(&mut sc, &bad_hello).await.unwrap();
+        let ack = read_frame(&mut rc).await.unwrap();
+        assert!(matches!(
+            ack.payload,
+            WirePayload::HandshakeAck(ref a) if !a.accepted
+        ));
+
+        let _ = h_srv.send_command(NetCommand::Shutdown).await;
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn protected_channel_blocks_plaintext_actions_with_security_warning() {
+        let id_a = NodeIdentity::generate_ephemeral();
+        let tmp = std::env::temp_dir().join(format!("laneco_prot_blk_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp);
+
+        let (ha, mut rxa) = P2pEngine::start(
+            id_a,
+            "Alice".to_string(),
+            test_net_cfg(),
+            PrivacyConfig::default(),
+            TransfersConfig::default(),
+            tmp.clone(),
+            vec![],
+        )
+        .unwrap();
+        let _ = wait_listening(&mut rxa).await;
+
+        ha.send_command(NetCommand::JoinChannel {
+            channel: "#Priv".to_string(),
+            password: Some("secreto123".to_string()),
+        })
+        .await
+        .unwrap();
+        tokio::time::sleep(Duration::from_millis(80)).await;
+
+        ha.send_command(NetCommand::SetChannelTopic {
+            channel: "#Priv".to_string(),
+            topic: "Nuevo tema en claro".to_string(),
+        })
+        .await
+        .unwrap();
+
+        let mut warned = false;
+        let _ = tokio::time::timeout(Duration::from_millis(400), async {
+            while let Some(ev) = rxa.recv().await {
+                if let NetEvent::ChannelSecurityWarning { channel, .. } = ev
+                    && channel == "#Priv"
+                {
+                    warned = true;
+                    break;
+                }
+            }
+        })
+        .await;
+        assert!(warned, "Debe emitir ChannelSecurityWarning al bloquear acción en claro");
+
+        let _ = ha.send_command(NetCommand::Shutdown).await;
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn inbound_unaccepted_file_stream_and_unauthorized_video_are_rejected() {
+        use crate::core::protocol::{FileChunkPacket, FileOfferEntry, FileOfferHeader};
+        use crate::core::remote::{REMOTE_FLAG_KEYFRAME, VideoCodec};
+
+        let id_srv = NodeIdentity::generate_ephemeral();
+        let id_cli = NodeIdentity::generate_ephemeral();
+        let tmp = std::env::temp_dir().join(format!("laneco_consent_net_{}", std::process::id()));
+        let dl_dir = tmp.join("dl");
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&dl_dir).unwrap();
+
+        let (h_srv, mut rx_srv) = P2pEngine::start(
+            id_srv,
+            "Defensor".to_string(),
+            test_net_cfg(),
+            PrivacyConfig::default(),
+            TransfersConfig {
+                accept_policy: TransferAcceptPolicy::AskAlways,
+                download_dir: Some(dl_dir.clone()),
+                ..TransfersConfig::default()
+            },
+            dl_dir.clone(),
+            vec![],
+        )
+        .unwrap();
+        let srv_addr = wait_listening(&mut rx_srv).await;
+
+        let (_c_srv, cli_cfg, cli_cert) = build_quic_configs(&id_cli, 5, 18).unwrap();
+        let mut cli_ep =
+            Endpoint::client(SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0))).unwrap();
+        cli_ep.set_default_client_config(cli_cfg);
+        let conn = cli_ep
+            .connect(srv_addr, "localhost")
+            .unwrap()
+            .await
+            .unwrap();
+        let exporter = export_handshake_binding(&conn).unwrap();
+        let (mut sc, mut rc) = conn.open_bi().await.unwrap();
+        let hello = WireEnvelope {
+            protocol_version: PROTOCOL_VERSION,
+            msg_id: 1,
+            timestamp_unix_ms: now_unix_ms(),
+            payload: WirePayload::HandshakeHello(HandshakeHello {
+                peer_id: id_cli.peer_id(),
+                ed25519_pubkey: id_cli.public_key_bytes(),
+                tls_cert_blake3: cli_cert,
+                ed25519_signature: id_cli.sign_tls_binding(
+                    HandshakeRole::Client,
+                    &cli_cert,
+                    &exporter,
+                ),
+                nickname: "Attacker".to_string(),
+                status: PresenceStatus::Available,
+                status_message: String::new(),
+                listening_quic_port: 49222,
+                capabilities: CAP_ALL,
+            }),
+        };
+        write_frame(&mut sc, &hello).await.unwrap();
+        let _ack = read_frame(&mut rc).await.unwrap();
+
+        let payload_bytes = b"no consent".to_vec();
+        let file_hash = *blake3::hash(&payload_bytes).as_bytes();
+        let tid = 777_001u64;
+        let offer_env = WireEnvelope {
+            protocol_version: PROTOCOL_VERSION,
+            msg_id: 2,
+            timestamp_unix_ms: now_unix_ms(),
+            payload: WirePayload::FileOffer(FileOfferHeader {
+                transfer_id: tid,
+                scope: ChatScope::Private,
+                total_bytes: payload_bytes.len() as u64,
+                entries: vec![FileOfferEntry {
+                    relative_path: "sin_permiso.txt".to_string(),
+                    size_bytes: payload_bytes.len() as u64,
+                    blake3_hash: file_hash,
+                }],
+            }),
+        };
+        write_frame(&mut sc, &offer_env).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(80)).await;
+
+        // Intentar enviar chunks directamente sin FileAccept del receptor
+        let mut file_uni = conn.open_uni().await.unwrap();
+        let chunk_env = WireEnvelope {
+            protocol_version: PROTOCOL_VERSION,
+            msg_id: 3,
+            timestamp_unix_ms: now_unix_ms(),
+            payload: WirePayload::FileChunk(FileChunkPacket {
+                transfer_id: tid,
+                entry_index: 0,
+                offset_bytes: 0,
+                chunk_blake3: file_hash,
+                data: payload_bytes,
+            }),
+        };
+        write_frame(&mut file_uni, &chunk_env).await.unwrap();
+        let _ = file_uni.finish();
+
+        // Intentar enviar un stream de vídeo remoto sin sesión autorizada
+        let mut vid_uni = conn.open_uni().await.unwrap();
+        let fake_video = vec![0xABu8; 64];
+        let hdr = RemoteFrameHeader {
+            session_id: 99_123,
+            seq: 1,
+            timestamp_ms: 10,
+            width: 1280,
+            height: 720,
+            codec: VideoCodec::H264,
+            flags: REMOTE_FLAG_KEYFRAME,
+            payload_len: fake_video.len() as u32,
+        };
+        vid_uni.write_all(&hdr.encode_full()).await.unwrap();
+        vid_uni.write_all(&fake_video).await.unwrap();
+        let _ = vid_uni.finish();
+
+        let mut saw_forbidden = false;
+        let _ = tokio::time::timeout(Duration::from_millis(400), async {
+            while let Some(ev) = rx_srv.recv().await {
+                if matches!(
+                    ev,
+                    NetEvent::FileTransferCompleted { .. } | NetEvent::RemoteFrameReceived { .. }
+                ) {
+                    saw_forbidden = true;
+                    break;
+                }
+            }
+        })
+        .await;
+        assert!(
+            !saw_forbidden,
+            "Ni los chunks sin aceptar ni el vídeo sin sesión autorizada deben procesarse"
+        );
+        assert!(
+            !dl_dir.join("sin_permiso.txt").exists(),
+            "No debe escribirse el archivo rechazado"
+        );
+
+        let _ = h_srv.send_command(NetCommand::Shutdown).await;
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

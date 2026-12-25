@@ -1200,6 +1200,12 @@ pub enum RemoteSessionState {
         kind: RemoteRequestKind,
         expires_at: Instant,
     },
+    AcceptedWaitingStream {
+        session_id: u64,
+        peer_short_id: String,
+        peer_nick: String,
+        expires_at: Instant,
+    },
     SelectingSource {
         session_id: u64,
         peer_short_id: String,
@@ -1284,11 +1290,24 @@ impl RemoteSessionController {
             RemoteSessionState::Idle => None,
             RemoteSessionState::RequestingOutgoing { peer_short_id, .. }
             | RemoteSessionState::PendingIncoming { peer_short_id, .. }
+            | RemoteSessionState::AcceptedWaitingStream { peer_short_id, .. }
             | RemoteSessionState::SelectingSource { peer_short_id, .. }
             | RemoteSessionState::ActiveViewing { peer_short_id, .. }
             | RemoteSessionState::ActiveSharing { peer_short_id, .. } => {
                 Some(peer_short_id.as_str())
             }
+        }
+    }
+
+    pub fn active_session_id(&self) -> Option<u64> {
+        match &self.state {
+            RemoteSessionState::Idle => None,
+            RemoteSessionState::RequestingOutgoing { session_id, .. }
+            | RemoteSessionState::PendingIncoming { session_id, .. }
+            | RemoteSessionState::AcceptedWaitingStream { session_id, .. }
+            | RemoteSessionState::SelectingSource { session_id, .. }
+            | RemoteSessionState::ActiveViewing { session_id, .. }
+            | RemoteSessionState::ActiveSharing { session_id, .. } => Some(*session_id),
         }
     }
 
@@ -1403,12 +1422,22 @@ impl RemoteSessionController {
             self.state = RemoteSessionState::Idle;
             return Err("La solicitud de asistencia remota expiró.".to_string());
         }
-        if kind == RemoteRequestKind::AskToView {
-            self.state = RemoteSessionState::SelectingSource {
-                session_id: sid,
-                peer_short_id: pid.clone(),
-                peer_nick: pnick.clone(),
-            };
+        match kind {
+            RemoteRequestKind::AskToView => {
+                self.state = RemoteSessionState::SelectingSource {
+                    session_id: sid,
+                    peer_short_id: pid.clone(),
+                    peer_nick: pnick.clone(),
+                };
+            }
+            RemoteRequestKind::OfferToShare => {
+                self.state = RemoteSessionState::AcceptedWaitingStream {
+                    session_id: sid,
+                    peer_short_id: pid.clone(),
+                    peer_nick: pnick.clone(),
+                    expires_at: now + REMOTE_REQUEST_TTL,
+                };
+            }
         }
         Ok((pid, pnick, kind))
     }
@@ -1475,11 +1504,10 @@ impl RemoteSessionController {
                 kind: RemoteRequestKind::AskToView,
                 ..
             } if *sid == session_id => (*sid, peer_short_id.clone(), peer_nick.clone()),
-            RemoteSessionState::PendingIncoming {
+            RemoteSessionState::AcceptedWaitingStream {
                 session_id: sid,
                 peer_short_id,
                 peer_nick,
-                kind: RemoteRequestKind::OfferToShare,
                 ..
             } if *sid == session_id => (*sid, peer_short_id.clone(), peer_nick.clone()),
             _ => {
@@ -1512,6 +1540,12 @@ impl RemoteSessionController {
                 peer_nick,
                 expires_at,
                 ..
+            }
+            | RemoteSessionState::AcceptedWaitingStream {
+                session_id,
+                peer_short_id,
+                peer_nick,
+                expires_at,
             } if now >= *expires_at => {
                 Some((*session_id, peer_short_id.clone(), peer_nick.clone()))
             }
@@ -1532,6 +1566,11 @@ impl RemoteSessionController {
                 ..
             }
             | RemoteSessionState::PendingIncoming {
+                session_id,
+                peer_short_id,
+                ..
+            }
+            | RemoteSessionState::AcceptedWaitingStream {
                 session_id,
                 peer_short_id,
                 ..
@@ -1819,6 +1858,16 @@ mod tests {
                 t0,
             )
             .unwrap();
+            assert!(
+                ctrl.start_viewing(4, "Monitor 1".into(), "HEVC".into(), t0)
+                    .is_err(),
+                "No se debe visualizar antes de aceptar la oferta entrante"
+            );
+            ctrl.accept_incoming(4, t0).unwrap();
+            assert!(matches!(
+                ctrl.state(),
+                RemoteSessionState::AcceptedWaitingStream { session_id: 4, .. }
+            ));
             ctrl.start_viewing(4, "Monitor 1".into(), "HEVC".into(), t0)
                 .unwrap();
             assert!(matches!(
@@ -1831,6 +1880,40 @@ mod tests {
             assert!(ctrl.is_idle());
         }
         assert_eq!(format_duration_mmss(125), "02:05");
+    }
+
+    #[test]
+    fn start_viewing_requires_accepted_waiting_stream_or_ask_to_view() {
+        let t0 = Instant::now();
+        let mut ctrl = RemoteSessionController::new();
+        ctrl.receive_incoming(
+            true,
+            false,
+            11,
+            "p2",
+            "Beto",
+            RemoteRequestKind::OfferToShare,
+            t0,
+        )
+        .unwrap();
+        assert!(
+            ctrl.start_viewing(11, "Monitor".into(), "AV1".into(), t0)
+                .is_err()
+        );
+        assert!(matches!(
+            ctrl.state(),
+            RemoteSessionState::PendingIncoming { .. }
+        ));
+        let (_, _, kind) = ctrl.accept_incoming(11, t0).unwrap();
+        assert_eq!(kind, RemoteRequestKind::OfferToShare);
+        assert!(
+            ctrl.start_viewing(999, "Monitor".into(), "AV1".into(), t0)
+                .is_err()
+        );
+        ctrl.start_viewing(11, "Monitor".into(), "AV1".into(), t0)
+            .unwrap();
+        assert_eq!(ctrl.active_session_id(), Some(11));
+        assert_eq!(ctrl.active_peer_short_id(), Some("p2"));
     }
 
     #[test]
