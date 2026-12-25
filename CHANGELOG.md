@@ -5,7 +5,7 @@ El formato está basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1
 
 ## [No publicado]
 
-## [0.2.2] - 2026-12-24
+## [0.2.2] - 2026-12-25
 
 > **Actualización de endurecimiento y fiabilidad:** mantiene compatibilidad de red **v2 (`laneco/2`)** con nodos `0.2.1` y refuerza el consentimiento de transferencias y asistencia remota, la protección DoS, la estabilidad del transporte QUIC y la cadena de suministro CI/Release.
 
@@ -25,6 +25,11 @@ El formato está basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1
 ### Protección frente a abusos y DoS
 - **Límites en streams unidireccionales y vídeo remoto:** Semáforos de concurrencia global (`64`) y por par (`12`) para streams QUIC entrantes; los streams de vídeo remoto comprueban la sesión autorizada inmediatamente tras decodificar la cabecera de 34 bytes, antes de reservar memoria para el *payload*.
 - **Cuotas y comprobación de espacio en transferencias:** Tope de `10 GiB` por transferencia, máximo `8` ofertas pendientes por par (`64` globales) con TTL de `10 minutos`, y precomprobación en Windows de espacio libre con margen de seguridad (`64 MiB`) antes de aceptar y escribir chunks.
+
+### Corregido
+
+- **Sidebar derecha con redimensionado fluido en vivo:** el panel derecho se redimensiona de forma continua y fluida en vivo al cambiar el tamaño de la ventana.
+- **Sidebar derecha con ancho estable sin saltos:** al ensanchar la ventana, el panel derecho mantiene un ancho estable, sin saltos en su tamaño ni en la disposición de sus elementos internos.
 
 ### Cadena de suministro y compilación
 - **CI y Release reproducibles:** Se exige `--locked` en Clippy, tests, compilación y generación de licencias en GitHub Actions, se incorpora `cargo audit` en ambos flujos y se fija `taiki-e/install-action` por commit SHA completo (`v2.91.8`).
