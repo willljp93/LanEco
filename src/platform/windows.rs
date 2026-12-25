@@ -599,6 +599,7 @@ mod win32_impl {
     use super::{BackdropReport, WinSystemEvent, WindowPlacementSnapshot};
     use crate::core::config::{MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, MonitorRect};
     use anyhow::{Context, Result, anyhow};
+    use std::fs;
     use std::mem::size_of;
     use std::os::windows::process::CommandExt;
     use std::path::PathBuf;
@@ -2609,18 +2610,12 @@ mod win32_impl {
             .output();
     }
 
-    pub fn apply_zone_identifier_ads(path: &std::path::Path) {
+    pub fn apply_zone_identifier_ads(path: &std::path::Path) -> std::io::Result<()> {
         let canon = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
         let mut ads_os = canon.into_os_string();
         ads_os.push(":Zone.Identifier");
         let ads_path = std::path::PathBuf::from(ads_os);
-        if let Err(err) = fs::write(&ads_path, b"[ZoneTransfer]\r\nZoneId=3\r\n") {
-            tracing::debug!(
-                path = %path.display(),
-                error = %err,
-                "No se pudo escribir ADS Zone.Identifier (esperado fuera de NTFS)"
-            );
-        }
+        fs::write(&ads_path, b"[ZoneTransfer]\r\nZoneId=3\r\n")
     }
 
     pub fn available_disk_space_bytes(dir: &std::path::Path) -> Result<u64> {
@@ -3628,7 +3623,8 @@ mod win32_impl {
 mod win32_impl {
     use super::{BackdropReport, WinSystemEvent, WindowPlacementSnapshot};
     use crate::core::config::MonitorRect;
-    use anyhow::Result;
+    use anyhow::{Context, Result};
+    use std::fs;
     use std::sync::mpsc::Sender;
 
     pub struct SingleInstanceGuard;
@@ -3789,7 +3785,9 @@ mod win32_impl {
         Err(anyhow::anyhow!("DPAPI solo disponible en Windows"))
     }
     pub fn restrict_profile_dir_acl(_dir: &std::path::Path) {}
-    pub fn apply_zone_identifier_ads(_path: &std::path::Path) {}
+    pub fn apply_zone_identifier_ads(_path: &std::path::Path) -> std::io::Result<()> {
+        Ok(())
+    }
     pub fn available_disk_space_bytes(_dir: &std::path::Path) -> Result<u64> {
         Ok(u64::MAX)
     }

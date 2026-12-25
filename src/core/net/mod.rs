@@ -2797,7 +2797,7 @@ async fn run_peer_session(
                             continue;
                         }
                         let transfer_id = offer.transfer_id;
-                        let now = Instant::now();
+                        let now = std::time::Instant::now();
                         prune_expired_inbound_offers(&state, now).await;
 
                         let quota_exceeded = {
