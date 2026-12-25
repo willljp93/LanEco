@@ -1147,8 +1147,9 @@ export component MainWindow inherits Window {
 
             // Reservador derecho solo cuando el panel derecho está acoplado
             Rectangle {
-                width: (!root.right-is-overlay && root.right-docked-open) ? root.active-details-width : 0px;
-                animate width { duration: Theme.dur-med; easing: ease-out; }
+                property <float> open-progress: (!root.right-is-overlay && root.right-docked-open) ? 1.0 : 0.0;
+                animate open-progress { duration: Theme.dur-med; easing: ease-out; }
+                width: root.active-details-width * self.open-progress;
             }
         }
         }
@@ -1280,12 +1281,14 @@ export component MainWindow inherits Window {
 
         right-panel := TransferPanel {
             property <bool> target-open: root.right-is-overlay ? root.right-overlay-open : root.right-docked-open;
-            x: self.target-open ? (parent.width - self.width) : (parent.width + 8px);
+            property <float> slide-progress: self.target-open ? 0.0 : 1.0;
+            animate slide-progress { duration: Theme.dur-med; easing: ease-out; }
+            x: parent.width - self.width + (self.width + 8px) * self.slide-progress;
             y: root.right-is-overlay ? 60px : 0px;
             height: root.right-is-overlay ? Math.max(0px, parent.height - 60px) : parent.height;
             opacity: self.target-open ? 1.0 : 0.0;
             visible: self.opacity > 0.01;
-            animate x, opacity { duration: Theme.dur-med; easing: ease-out; }
+            animate opacity { duration: Theme.dur-med; easing: ease-out; }
             panel-width: root.active-details-width;
             overlay-mode: root.right-is-overlay;
             is-open: self.target-open || self.opacity > 0.01;
