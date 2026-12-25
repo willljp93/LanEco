@@ -48,6 +48,7 @@ use tracing::{debug, info, warn};
 
 const NUDGE_COOLDOWN_SECS: u64 = 10;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
+const HANDSHAKE_REJECT_FLUSH_TIMEOUT: Duration = Duration::from_millis(500);
 const CONTROL_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_CONCURRENT_INBOUND_HANDSHAKES: usize = 64;
 const MAX_CONCURRENT_UNI_STREAMS_GLOBAL: usize = 64;
@@ -2022,6 +2023,29 @@ async fn handle_inbound_connection_with_timeout(
     }
 }
 
+async fn send_reject_ack_and_flush(
+    state: &SharedState,
+    send: &mut SendStream,
+    tls_exporter: &[u8; 32],
+    reason: &str,
+) {
+    let ack = state
+        .build_ack(false, Some(reason.to_string()), tls_exporter)
+        .await;
+    let env = WireEnvelope {
+        protocol_version: PROTOCOL_VERSION,
+        msg_id: state.next_id(),
+        timestamp_unix_ms: now_unix_ms(),
+        payload: WirePayload::HandshakeAck(ack),
+    };
+    if write_frame(send, &env).await.is_ok() {
+        let _ = send.finish();
+        // Esperar el ACK de transporte de QUIC para HandshakeAck + FIN antes de
+        // emitir CONNECTION_CLOSE, evitando descartar el rechazo aún en vuelo.
+        let _ = tokio::time::timeout(HANDSHAKE_REJECT_FLUSH_TIMEOUT, send.stopped()).await;
+    }
+}
+
 async fn handle_inbound_connection_inner(
     state: &Arc<SharedState>,
     conn: &Connection,
@@ -2044,72 +2068,24 @@ async fn handle_inbound_connection_inner(
             "Versión de protocolo incompatible: v{} (se requiere v{PROTOCOL_VERSION})",
             hello_env.protocol_version
         );
-        let ack = state
-            .build_ack(false, Some(err_msg.clone()), &tls_exporter)
-            .await;
-        let _ = write_frame(
-            &mut send,
-            &WireEnvelope {
-                protocol_version: PROTOCOL_VERSION,
-                msg_id: state.next_id(),
-                timestamp_unix_ms: now_unix_ms(),
-                payload: WirePayload::HandshakeAck(ack),
-            },
-        )
-        .await;
+        send_reject_ack_and_flush(state, &mut send, &tls_exporter, &err_msg).await;
         return Err(anyhow!(err_msg));
     }
 
     if (hello.capabilities & CAP_BASE) == 0 {
-        let err_msg = "Capacidades base de protocolo v2 no soportadas".to_string();
-        let ack = state
-            .build_ack(false, Some(err_msg.clone()), &tls_exporter)
-            .await;
-        let _ = write_frame(
-            &mut send,
-            &WireEnvelope {
-                protocol_version: PROTOCOL_VERSION,
-                msg_id: state.next_id(),
-                timestamp_unix_ms: now_unix_ms(),
-                payload: WirePayload::HandshakeAck(ack),
-            },
-        )
-        .await;
+        let err_msg = "Capacidades base de protocolo v2 no soportadas";
+        send_reject_ack_and_flush(state, &mut send, &tls_exporter, err_msg).await;
         return Err(anyhow!(err_msg));
     }
 
     if hello.peer_id == state.identity.peer_id() {
-        let ack = state
-            .build_ack(false, Some("Mismo PeerId local".to_string()), &tls_exporter)
-            .await;
-        let _ = write_frame(
-            &mut send,
-            &WireEnvelope {
-                protocol_version: PROTOCOL_VERSION,
-                msg_id: state.next_id(),
-                timestamp_unix_ms: now_unix_ms(),
-                payload: WirePayload::HandshakeAck(ack),
-            },
-        )
-        .await;
+        send_reject_ack_and_flush(state, &mut send, &tls_exporter, "Mismo PeerId local").await;
         return Err(anyhow!("Ignorando auto-conexión por PeerId"));
     }
 
     if hello.tls_cert_blake3 != peer_cert_hash {
         let err_msg = "Certificado TLS real del cliente no coincide con HandshakeHello";
-        let ack = state
-            .build_ack(false, Some(err_msg.to_string()), &tls_exporter)
-            .await;
-        let _ = write_frame(
-            &mut send,
-            &WireEnvelope {
-                protocol_version: PROTOCOL_VERSION,
-                msg_id: state.next_id(),
-                timestamp_unix_ms: now_unix_ms(),
-                payload: WirePayload::HandshakeAck(ack),
-            },
-        )
-        .await;
+        send_reject_ack_and_flush(state, &mut send, &tls_exporter, err_msg).await;
         return Err(anyhow!(err_msg));
     }
 
@@ -2121,19 +2097,7 @@ async fn handle_inbound_connection_inner(
         &tls_exporter,
         &hello.ed25519_signature,
     ) {
-        let ack = state
-            .build_ack(false, Some(err.to_string()), &tls_exporter)
-            .await;
-        let _ = write_frame(
-            &mut send,
-            &WireEnvelope {
-                protocol_version: PROTOCOL_VERSION,
-                msg_id: state.next_id(),
-                timestamp_unix_ms: now_unix_ms(),
-                payload: WirePayload::HandshakeAck(ack),
-            },
-        )
-        .await;
+        send_reject_ack_and_flush(state, &mut send, &tls_exporter, &err.to_string()).await;
         return Err(err);
     }
 
@@ -2142,19 +2106,7 @@ async fn handle_inbound_connection_inner(
         evaluate_peer_trust(&priv_cfg, hello.peer_id, &hello.ed25519_pubkey)
     };
     if trust == TofuDecision::Blocked {
-        let ack = state
-            .build_ack(false, Some("Peer bloqueado".to_string()), &tls_exporter)
-            .await;
-        let _ = write_frame(
-            &mut send,
-            &WireEnvelope {
-                protocol_version: PROTOCOL_VERSION,
-                msg_id: state.next_id(),
-                timestamp_unix_ms: now_unix_ms(),
-                payload: WirePayload::HandshakeAck(ack),
-            },
-        )
-        .await;
+        send_reject_ack_and_flush(state, &mut send, &tls_exporter, "Peer bloqueado").await;
         return Err(anyhow!("Peer bloqueado"));
     }
 
@@ -2172,23 +2124,8 @@ async fn handle_inbound_connection_inner(
                 false,
             );
             if !should_accept {
-                let ack = state
-                    .build_ack(
-                        false,
-                        Some("Sesión ya existente".to_string()),
-                        &tls_exporter,
-                    )
+                send_reject_ack_and_flush(state, &mut send, &tls_exporter, "Sesión ya existente")
                     .await;
-                let _ = write_frame(
-                    &mut send,
-                    &WireEnvelope {
-                        protocol_version: PROTOCOL_VERSION,
-                        msg_id: state.next_id(),
-                        timestamp_unix_ms: now_unix_ms(),
-                        payload: WirePayload::HandshakeAck(ack),
-                    },
-                )
-                .await;
                 return Err(anyhow!("Sesión ya existente"));
             }
         }
@@ -4280,7 +4217,9 @@ mod tests {
             }),
         };
         write_frame(&mut sc_ver, &bad_ver_hello).await.unwrap();
-        let ack_ver = read_frame(&mut rc_ver).await.unwrap();
+        let ack_ver = read_frame(&mut rc_ver)
+            .await
+            .expect("debe recibir HandshakeAck de rechazo por versión incompatible");
         assert!(matches!(
             ack_ver.payload,
             WirePayload::HandshakeAck(ref a)
@@ -4288,6 +4227,14 @@ mod tests {
                     && a.reject_reason
                         .as_deref()
                         .is_some_and(|r| r.contains("incompatible"))
+        ));
+        let close_ver = tokio::time::timeout(Duration::from_secs(2), conn_ver.closed())
+            .await
+            .expect("el servidor debe cerrar la conexión incompatible");
+        assert!(matches!(
+            close_ver,
+            quinn::ConnectionError::ApplicationClosed(ref close)
+                if close.error_code == 1u32.into() && close.reason.as_ref() == b"handshake-rejected"
         ));
 
         // Caso 2: versión v2 válida pero sin CAP_BASE debe rechazarse también.
@@ -4319,7 +4266,9 @@ mod tests {
             }),
         };
         write_frame(&mut sc_cap, &bad_cap_hello).await.unwrap();
-        let ack_cap = read_frame(&mut rc_cap).await.unwrap();
+        let ack_cap = read_frame(&mut rc_cap)
+            .await
+            .expect("debe recibir HandshakeAck de rechazo por falta de CAP_BASE");
         assert!(matches!(
             ack_cap.payload,
             WirePayload::HandshakeAck(ref a)
@@ -4328,6 +4277,29 @@ mod tests {
                         .as_deref()
                         .is_some_and(|r| r.contains("Capacidades base"))
         ));
+        let close_cap = tokio::time::timeout(Duration::from_secs(2), conn_cap.closed())
+            .await
+            .expect("el servidor debe cerrar la conexión sin CAP_BASE");
+        assert!(matches!(
+            close_cap,
+            quinn::ConnectionError::ApplicationClosed(ref close)
+                if close.error_code == 1u32.into() && close.reason.as_ref() == b"handshake-rejected"
+        ));
+
+        let got_connected = tokio::time::timeout(Duration::from_millis(150), async {
+            while let Some(ev) = rx_srv.recv().await {
+                if matches!(ev, NetEvent::PeerConnected(_)) {
+                    return true;
+                }
+            }
+            false
+        })
+        .await
+        .unwrap_or(false);
+        assert!(
+            !got_connected,
+            "Ningún handshake rechazado debe establecer sesión"
+        );
 
         let _ = h_srv.send_command(NetCommand::Shutdown).await;
         let _ = std::fs::remove_dir_all(&tmp);
