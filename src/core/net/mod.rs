@@ -24,7 +24,7 @@ use crate::core::files::{
 use crate::core::protocol::{
     CAP_ALL, CAP_BASE, ChannelBody, ChatScope, MAX_FRAME_BYTES, PROTOCOL_VERSION, PeerId,
     PresenceStatus, VoiceSignalKind, WireEnvelope, WirePayload, decode_envelope_body,
-    encode_envelope,
+    decode_envelope_body_allow_version_mismatch, encode_envelope,
 };
 use crate::core::remote::{
     MAX_REMOTE_FRAME_BYTES, REMOTE_FRAME_HEADER_LEN, REMOTE_FRAME_MAGIC, RemoteControlPayload,
@@ -2034,7 +2034,7 @@ async fn handle_inbound_connection_inner(
         .await
         .context("No se pudo aceptar stream de control entrante")?;
 
-    let hello_env = read_frame(&mut recv).await?;
+    let hello_env = read_handshake_frame(&mut recv).await?;
     let WirePayload::HandshakeHello(hello) = hello_env.payload else {
         return Err(anyhow!("Primer frame entrante no es HandshakeHello"));
     };
@@ -3420,7 +3420,7 @@ pub(super) async fn write_frame(send: &mut SendStream, env: &WireEnvelope) -> Re
         .context("Error escribiendo bytes en stream QUIC")
 }
 
-pub(super) async fn read_frame(recv: &mut RecvStream) -> Result<WireEnvelope> {
+async fn read_frame_raw(recv: &mut RecvStream) -> Result<Vec<u8>> {
     let mut len_buf = [0u8; 4];
     recv.read_exact(&mut len_buf)
         .await
@@ -3433,6 +3433,16 @@ pub(super) async fn read_frame(recv: &mut RecvStream) -> Result<WireEnvelope> {
     recv.read_exact(&mut payload)
         .await
         .context("Error leyendo cuerpo de frame QUIC")?;
+    Ok(payload)
+}
+
+async fn read_handshake_frame(recv: &mut RecvStream) -> Result<WireEnvelope> {
+    let payload = read_frame_raw(recv).await?;
+    Ok(decode_envelope_body_allow_version_mismatch(&payload)?)
+}
+
+pub(super) async fn read_frame(recv: &mut RecvStream) -> Result<WireEnvelope> {
+    let payload = read_frame_raw(recv).await?;
     Ok(decode_envelope_body(&payload)?)
 }
 
@@ -4240,14 +4250,16 @@ mod tests {
         let mut cli_ep =
             Endpoint::client(SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0))).unwrap();
         cli_ep.set_default_client_config(cli_cfg);
-        let conn = cli_ep
+
+        // Caso 1: versión de protocolo incompatible debe devolver HandshakeAck rechazado.
+        let conn_ver = cli_ep
             .connect(srv_addr, "localhost")
             .unwrap()
             .await
             .unwrap();
-        let exporter = export_handshake_binding(&conn).unwrap();
-        let (mut sc, mut rc) = conn.open_bi().await.unwrap();
-        let bad_hello = WireEnvelope {
+        let exporter_ver = export_handshake_binding(&conn_ver).unwrap();
+        let (mut sc_ver, mut rc_ver) = conn_ver.open_bi().await.unwrap();
+        let bad_ver_hello = WireEnvelope {
             protocol_version: PROTOCOL_VERSION + 99,
             msg_id: 1,
             timestamp_unix_ms: now_unix_ms(),
@@ -4258,20 +4270,63 @@ mod tests {
                 ed25519_signature: cli_id.sign_tls_binding(
                     HandshakeRole::Client,
                     &cli_cert,
-                    &exporter,
+                    &exporter_ver,
                 ),
                 nickname: "OldClient".to_string(),
                 status: PresenceStatus::Available,
                 status_message: String::new(),
                 listening_quic_port: 49111,
+                capabilities: CAP_ALL,
+            }),
+        };
+        write_frame(&mut sc_ver, &bad_ver_hello).await.unwrap();
+        let ack_ver = read_frame(&mut rc_ver).await.unwrap();
+        assert!(matches!(
+            ack_ver.payload,
+            WirePayload::HandshakeAck(ref a)
+                if !a.accepted
+                    && a.reject_reason
+                        .as_deref()
+                        .is_some_and(|r| r.contains("incompatible"))
+        ));
+
+        // Caso 2: versión v2 válida pero sin CAP_BASE debe rechazarse también.
+        let conn_cap = cli_ep
+            .connect(srv_addr, "localhost")
+            .unwrap()
+            .await
+            .unwrap();
+        let exporter_cap = export_handshake_binding(&conn_cap).unwrap();
+        let (mut sc_cap, mut rc_cap) = conn_cap.open_bi().await.unwrap();
+        let bad_cap_hello = WireEnvelope {
+            protocol_version: PROTOCOL_VERSION,
+            msg_id: 2,
+            timestamp_unix_ms: now_unix_ms(),
+            payload: WirePayload::HandshakeHello(HandshakeHello {
+                peer_id: cli_id.peer_id(),
+                ed25519_pubkey: cli_id.public_key_bytes(),
+                tls_cert_blake3: cli_cert,
+                ed25519_signature: cli_id.sign_tls_binding(
+                    HandshakeRole::Client,
+                    &cli_cert,
+                    &exporter_cap,
+                ),
+                nickname: "NoBaseCap".to_string(),
+                status: PresenceStatus::Available,
+                status_message: String::new(),
+                listening_quic_port: 49112,
                 capabilities: 0,
             }),
         };
-        write_frame(&mut sc, &bad_hello).await.unwrap();
-        let ack = read_frame(&mut rc).await.unwrap();
+        write_frame(&mut sc_cap, &bad_cap_hello).await.unwrap();
+        let ack_cap = read_frame(&mut rc_cap).await.unwrap();
         assert!(matches!(
-            ack.payload,
-            WirePayload::HandshakeAck(ref a) if !a.accepted
+            ack_cap.payload,
+            WirePayload::HandshakeAck(ref a)
+                if !a.accepted
+                    && a.reject_reason
+                        .as_deref()
+                        .is_some_and(|r| r.contains("Capacidades base"))
         ));
 
         let _ = h_srv.send_command(NetCommand::Shutdown).await;
@@ -4302,8 +4357,6 @@ mod tests {
         })
         .await
         .unwrap();
-        tokio::time::sleep(Duration::from_millis(80)).await;
-
         ha.send_command(NetCommand::SetChannelTopic {
             channel: "#Priv".to_string(),
             topic: "Nuevo tema en claro".to_string(),
@@ -4311,14 +4364,22 @@ mod tests {
         .await
         .unwrap();
 
+        // Argon2id en compilación debug de CI puede tardar >400 ms; esperamos
+        // con holgura a que JoinChannel inserte la clave y SetChannelTopic emita el aviso.
         let mut warned = false;
-        let _ = tokio::time::timeout(Duration::from_millis(400), async {
+        let _ = tokio::time::timeout(Duration::from_secs(10), async {
             while let Some(ev) = rxa.recv().await {
-                if let NetEvent::ChannelSecurityWarning { channel, .. } = ev
-                    && channel == "#Priv"
-                {
-                    warned = true;
-                    break;
+                match ev {
+                    NetEvent::ChannelSecurityWarning { channel, .. } if channel == "#Priv" => {
+                        warned = true;
+                        break;
+                    }
+                    NetEvent::ChannelTopicChanged { channel, .. } if channel == "#Priv" => {
+                        panic!(
+                            "No debe emitirse ChannelTopicChanged en claro en un canal protegido"
+                        );
+                    }
+                    _ => {}
                 }
             }
         })

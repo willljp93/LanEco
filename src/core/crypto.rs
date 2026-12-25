@@ -94,8 +94,12 @@ impl NodeIdentity {
                             )
                         })?;
                     let mut raw_bytes = recovered.to_bytes();
-                    if write_protected_identity_file(&key_path, &raw_bytes, &protect).is_err() {
-                        let _ = write_atomic_bytes(&key_path, &raw_bytes);
+                    if write_protected_identity_file_with_backup(
+                        &key_path, &raw_bytes, &protect, false,
+                    )
+                    .is_err()
+                    {
+                        let _ = write_atomic_bytes_with_backup(&key_path, &raw_bytes, false);
                     }
                     raw_bytes.fill(0);
                     recovered
@@ -109,8 +113,10 @@ impl NodeIdentity {
             );
             let recovered = load_key_from_path(&backup_path, &protect, &unprotect)?;
             let mut raw_bytes = recovered.to_bytes();
-            if write_protected_identity_file(&key_path, &raw_bytes, &protect).is_err() {
-                let _ = write_atomic_bytes(&key_path, &raw_bytes);
+            if write_protected_identity_file_with_backup(&key_path, &raw_bytes, &protect, false)
+                .is_err()
+            {
+                let _ = write_atomic_bytes_with_backup(&key_path, &raw_bytes, false);
             }
             raw_bytes.fill(0);
             recovered
@@ -216,13 +222,13 @@ where
 }
 
 fn write_atomic_bytes(path: &Path, data: &[u8]) -> Result<()> {
+    write_atomic_bytes_with_backup(path, data, true)
+}
+
+fn write_atomic_bytes_with_backup(path: &Path, data: &[u8], update_backup: bool) -> Result<()> {
     let mut tmp_os = path.as_os_str().to_os_string();
     tmp_os.push(".tmp");
     let tmp = std::path::PathBuf::from(tmp_os);
-
-    let mut bak_os = path.as_os_str().to_os_string();
-    bak_os.push(".bak");
-    let backup = std::path::PathBuf::from(bak_os);
 
     {
         let mut f = OpenOptions::new()
@@ -238,7 +244,20 @@ fn write_atomic_bytes(path: &Path, data: &[u8]) -> Result<()> {
     }
 
     if path.exists() {
-        replace_file_with_backup(&tmp, path, &backup)?;
+        if update_backup {
+            let mut bak_os = path.as_os_str().to_os_string();
+            bak_os.push(".bak");
+            let backup = std::path::PathBuf::from(bak_os);
+            replace_file_with_backup(&tmp, path, &backup)?;
+        } else {
+            // Al recuperar desde `.bak`, reemplazamos usando un respaldo temporal
+            // para no sobrescribir nunca el `.bak` válido con el archivo corrupto.
+            let mut old_os = path.as_os_str().to_os_string();
+            old_os.push(".laneco.old");
+            let old_tmp = std::path::PathBuf::from(old_os);
+            replace_file_with_backup(&tmp, path, &old_tmp)?;
+            let _ = fs::remove_file(&old_tmp);
+        }
     } else {
         fs::rename(&tmp, path).with_context(|| format!("No se pudo guardar {:?}", path))?;
     }
@@ -249,11 +268,23 @@ fn write_protected_identity_file<Fp>(path: &Path, seed: &[u8; 32], protect: &Fp)
 where
     Fp: Fn(&[u8]) -> Result<Vec<u8>>,
 {
+    write_protected_identity_file_with_backup(path, seed, protect, true)
+}
+
+fn write_protected_identity_file_with_backup<Fp>(
+    path: &Path,
+    seed: &[u8; 32],
+    protect: &Fp,
+    update_backup: bool,
+) -> Result<()>
+where
+    Fp: Fn(&[u8]) -> Result<Vec<u8>>,
+{
     let blob = protect(seed)?;
     let mut encoded = Vec::with_capacity(DPAPI_KEY_MAGIC.len() + blob.len());
     encoded.extend_from_slice(DPAPI_KEY_MAGIC);
     encoded.extend_from_slice(&blob);
-    write_atomic_bytes(path, &encoded)
+    write_atomic_bytes_with_backup(path, &encoded, update_backup)
 }
 
 fn build_tls_binding_message(
@@ -857,12 +888,17 @@ mod tests {
         assert_eq!(migrated.peer_id(), expected_peer);
         assert!(dir.join("identity.key.bak").exists());
 
-        // Si el primario se corrompe, se recupera automáticamente desde .bak.
+        // Si el primario se corrompe, se recupera automáticamente desde .bak sin corromper .bak.
         fs::write(&key_path, b"corrupt").expect("corromper primario");
         let recovered =
             NodeIdentity::load_or_generate_with_dpapi(&dir, fake_protect, fake_unprotect)
                 .expect("recuperar desde backup");
         assert_eq!(recovered.peer_id(), expected_peer);
+        assert_eq!(
+            fs::read(dir.join("identity.key.bak")).expect("leer backup intacto"),
+            legacy.to_bytes(),
+            "la recuperación no debe sobrescribir identity.key.bak con bytes corruptos"
+        );
 
         // Si el primario desaparece, también se restaura desde .bak.
         fs::remove_file(&key_path).expect("borrar primario");

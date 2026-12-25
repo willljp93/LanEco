@@ -374,11 +374,18 @@ pub fn encode_envelope(envelope: &WireEnvelope) -> Result<Vec<u8>, ProtocolError
     Ok(framed)
 }
 
-pub fn decode_envelope_body(bytes: &[u8]) -> Result<WireEnvelope, ProtocolError> {
+pub fn decode_envelope_body_allow_version_mismatch(
+    bytes: &[u8],
+) -> Result<WireEnvelope, ProtocolError> {
     if bytes.len() > MAX_FRAME_BYTES {
         return Err(ProtocolError::FrameTooLarge { size: bytes.len() });
     }
     let envelope: WireEnvelope = postcard::from_bytes(bytes)?;
+    Ok(envelope)
+}
+
+pub fn decode_envelope_body(bytes: &[u8]) -> Result<WireEnvelope, ProtocolError> {
+    let envelope = decode_envelope_body_allow_version_mismatch(bytes)?;
     if envelope.protocol_version != PROTOCOL_VERSION {
         return Err(ProtocolError::UnsupportedVersion {
             found: envelope.protocol_version,
