@@ -505,7 +505,7 @@ export component MainWindow inherits Window {
     property <bool> effective-show-sidebar: root.left-is-overlay ? root.left-overlay-open : root.left-docked-open;
     property <bool> effective-show-details: root.right-is-overlay ? root.right-overlay-open : root.right-docked-open;
     property <length> active-sidebar-width: root.width < 580px ? 236px : 254px;
-    property <length> active-details-width: root.right-is-overlay ? Math.min(310px, Math.max(264px, root.width - 48px)) : (root.width < 1180px ? 272px : 300px);
+    property <length> active-details-width: Math.min(300px, Math.max(0px, root.width - 48px));
 
     changed show-settings => {
         DropdownState.close();

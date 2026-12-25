@@ -61,7 +61,7 @@ export component TransferPanel inherits Rectangle {
     }
 
     if root.is-open: VerticalLayout {
-        width: root.panel-width;
+        width: 100%;
         height: 100%;
         padding: Theme.space-3;
         padding-left: Theme.space-3 + 1px;
@@ -921,7 +921,7 @@ export component TransferPanel inherits Rectangle {
                 }
 
                 // Sección 2: Buzón de archivos publicados en la LAN
-                if root.width >= 290px: HorizontalLayout {
+                HorizontalLayout {
                     spacing: 6px;
                     Text {
                         text: "Buzón compartido (" + root.dropzone-items.length + ")";
@@ -932,22 +932,6 @@ export component TransferPanel inherits Rectangle {
                         overflow: elide;
                         horizontal-stretch: 1;
                         vertical-alignment: center;
-                    }
-                    Button {
-                        text: "+ Compartir archivo";
-                        enabled: root.enable-shared-dropzone;
-                        clicked => { root.dropzone-add-clicked(); }
-                    }
-                }
-                if root.width < 290px: VerticalLayout {
-                    spacing: 6px;
-                    Text {
-                        text: "Buzón compartido (" + root.dropzone-items.length + ")";
-                        color: Theme.text-muted;
-                        font-size: Theme.type-caption;
-                        font-weight: 700;
-                        min-width: 0px;
-                        overflow: elide;
                     }
                     Button {
                         text: "+ Compartir archivo";
