@@ -735,12 +735,10 @@ fn send_remote_clipboard_if_changed(
                 );
             }
         }
-        Some(Err(msg)) => {
-            if manual {
-                system_chat(ui, "Asistencia remota", msg.to_string());
-            }
+        Some(Err(msg)) if manual => {
+            system_chat(ui, "Asistencia remota", msg.to_string());
         }
-        None => {}
+        Some(Err(_)) | None => {}
     }
 }
 
@@ -823,28 +821,30 @@ fn handle_remote_switch_monitor(
     }
 }
 
-fn handle_remote_pointer_moved(
-    ui: &MainWindow,
-    remote: &Arc<Mutex<RemoteShared>>,
-    p2p: &core::net::P2pHandle,
-    rt: &tokio::runtime::Handle,
+struct RemotePointerCtx<'a> {
+    ui: &'a MainWindow,
+    remote: &'a Arc<Mutex<RemoteShared>>,
+    p2p: &'a core::net::P2pHandle,
+    rt: &'a tokio::runtime::Handle,
     px: f32,
     py: f32,
     view_w: f32,
     view_h: f32,
-) {
-    let fit_mode = ui.get_remote_viewer_fit();
-    let norm = remote.lock().ok().and_then(|rs| {
+}
+
+fn handle_remote_pointer_moved(ctx: RemotePointerCtx<'_>) {
+    let fit_mode = ctx.ui.get_remote_viewer_fit();
+    let norm = ctx.remote.lock().ok().and_then(|rs| {
         if !matches!(rs.ctrl.state(), RemoteSessionState::ActiveViewing { .. })
             || !rs.ctrl.active_permissions().allow_input
         {
             return None;
         }
         map_viewer_pointer_to_norm(
-            px,
-            py,
-            view_w,
-            view_h,
+            ctx.px,
+            ctx.py,
+            ctx.view_w,
+            ctx.view_h,
             rs.last_frame_w as f32,
             rs.last_frame_h as f32,
             fit_mode,
@@ -852,41 +852,30 @@ fn handle_remote_pointer_moved(
     });
     if let Some((x_norm, y_norm)) = norm {
         send_remote_input_events(
-            remote,
-            p2p,
-            rt,
+            ctx.remote,
+            ctx.p2p,
+            ctx.rt,
             [RemoteInputEvent::MouseMove { x_norm, y_norm }],
         );
     }
 }
 
-fn handle_remote_pointer_button(
-    ui: &MainWindow,
-    remote: &Arc<Mutex<RemoteShared>>,
-    p2p: &core::net::P2pHandle,
-    rt: &tokio::runtime::Handle,
-    btn_name: &str,
-    pressed: bool,
-    px: f32,
-    py: f32,
-    view_w: f32,
-    view_h: f32,
-) {
+fn handle_remote_pointer_button(ctx: RemotePointerCtx<'_>, btn_name: &str, pressed: bool) {
     let Some(button) = parse_viewer_mouse_button(btn_name) else {
         return;
     };
-    let fit_mode = ui.get_remote_viewer_fit();
-    let norm = remote.lock().ok().and_then(|rs| {
+    let fit_mode = ctx.ui.get_remote_viewer_fit();
+    let norm = ctx.remote.lock().ok().and_then(|rs| {
         if !matches!(rs.ctrl.state(), RemoteSessionState::ActiveViewing { .. })
             || !rs.ctrl.active_permissions().allow_input
         {
             return None;
         }
         map_viewer_pointer_to_norm(
-            px,
-            py,
-            view_w,
-            view_h,
+            ctx.px,
+            ctx.py,
+            ctx.view_w,
+            ctx.view_h,
             rs.last_frame_w as f32,
             rs.last_frame_h as f32,
             fit_mode,
@@ -894,9 +883,9 @@ fn handle_remote_pointer_button(
     });
     if let Some((x_norm, y_norm)) = norm {
         send_remote_input_events(
-            remote,
-            p2p,
-            rt,
+            ctx.remote,
+            ctx.p2p,
+            ctx.rt,
             [RemoteInputEvent::MouseButton {
                 button,
                 pressed,
@@ -11338,7 +11327,16 @@ fn run() -> Result<()> {
                     let rt_pm = rt_vw.clone();
                     win.on_pointer_moved(move |x, y, w, h| {
                         if let Some(ui) = ui_pm.upgrade() {
-                            handle_remote_pointer_moved(&ui, &r_pm, &p_pm, &rt_pm, x, y, w, h);
+                            handle_remote_pointer_moved(RemotePointerCtx {
+                                ui: &ui,
+                                remote: &r_pm,
+                                p2p: &p_pm,
+                                rt: &rt_pm,
+                                px: x,
+                                py: y,
+                                view_w: w,
+                                view_h: h,
+                            });
                         }
                     });
                 }
@@ -11350,7 +11348,18 @@ fn run() -> Result<()> {
                     win.on_pointer_button(move |btn, pressed, x, y, w, h| {
                         if let Some(ui) = ui_pb.upgrade() {
                             handle_remote_pointer_button(
-                                &ui, &r_pb, &p_pb, &rt_pb, &btn, pressed, x, y, w, h,
+                                RemotePointerCtx {
+                                    ui: &ui,
+                                    remote: &r_pb,
+                                    p2p: &p_pb,
+                                    rt: &rt_pb,
+                                    px: x,
+                                    py: y,
+                                    view_w: w,
+                                    view_h: h,
+                                },
+                                &btn,
+                                pressed,
                             );
                         }
                     });
@@ -12633,7 +12642,16 @@ fn run() -> Result<()> {
             let rt_r = rt.handle().clone();
             main_window.on_remote_pointer_moved(move |x, y, w, h| {
                 if let Some(ui) = ui_w.upgrade() {
-                    handle_remote_pointer_moved(&ui, &rem_r, &p2p_r, &rt_r, x, y, w, h);
+                    handle_remote_pointer_moved(RemotePointerCtx {
+                        ui: &ui,
+                        remote: &rem_r,
+                        p2p: &p2p_r,
+                        rt: &rt_r,
+                        px: x,
+                        py: y,
+                        view_w: w,
+                        view_h: h,
+                    });
                 }
             });
         }
@@ -12646,7 +12664,18 @@ fn run() -> Result<()> {
             main_window.on_remote_pointer_button(move |btn, pressed, x, y, w, h| {
                 if let Some(ui) = ui_w.upgrade() {
                     handle_remote_pointer_button(
-                        &ui, &rem_r, &p2p_r, &rt_r, &btn, pressed, x, y, w, h,
+                        RemotePointerCtx {
+                            ui: &ui,
+                            remote: &rem_r,
+                            p2p: &p2p_r,
+                            rt: &rt_r,
+                            px: x,
+                            py: y,
+                            view_w: w,
+                            view_h: h,
+                        },
+                        &btn,
+                        pressed,
                     );
                 }
             });
