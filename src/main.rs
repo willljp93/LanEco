@@ -18002,7 +18002,9 @@ mod ui_regression_tests {
         assert!(win_rs.contains("RevokeControlClicked"));
         assert!(win_rs.contains("PILL_CTRL_CORE_W"));
         assert!(remote_rs.contains("ClipboardSyncTracker"));
-        assert!(remote_rs.contains("blake3::hash"));
+        assert!(remote_rs.contains("blake3::Hasher"));
+        assert!(remote_rs.contains("hash_clipboard_text"));
+        assert!(remote_rs.contains("hash_clipboard_image"));
         assert!(!remote_rs.contains("SendInput"));
     }
 
