@@ -12,37 +12,175 @@ use tracing_subscriber::util::SubscriberInitExt;
 
 pub const DEBUG_LOG_FILE_NAME: &str = "laneco-debug.log";
 const PREV_DEBUG_LOG_FILE_NAME: &str = "laneco-debug.prev.log";
-const MAX_DEBUG_LOG_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_DEBUG_LOG_BYTES: u64 = 8 * 1024 * 1024;
+const DEBUG_LOG_KEEP_ARCHIVES: usize = 3;
+const MAX_DAILY_LOG_FILES: usize = 7;
 
 static DEBUG_LOG_PATH: OnceLock<PathBuf> = OnceLock::new();
-static DEBUG_LOG_FILE: OnceLock<Arc<Mutex<Option<File>>>> = OnceLock::new();
+static DEBUG_LOG_STATE: OnceLock<Arc<Mutex<RotatingDebugFile>>> = OnceLock::new();
 static PANIC_HOOK_INSTALLED: OnceLock<()> = OnceLock::new();
+
+struct RotatingDebugFile {
+    dir: PathBuf,
+    file: Option<File>,
+    bytes_written: u64,
+    max_bytes: u64,
+    keep_archives: usize,
+}
+
+impl RotatingDebugFile {
+    fn open(dir: &Path, max_bytes: u64, keep_archives: usize) -> (PathBuf, Self) {
+        let _ = std::fs::create_dir_all(dir);
+        let path = dir.join(DEBUG_LOG_FILE_NAME);
+        let current_len = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+        if current_len >= max_bytes {
+            rotate_debug_archives(dir, keep_archives);
+        }
+        let existing_len = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+        let file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .ok();
+        let _ = prune_old_daily_logs(dir, MAX_DAILY_LOG_FILES);
+        (
+            path,
+            Self {
+                dir: dir.to_path_buf(),
+                file,
+                bytes_written: existing_len,
+                max_bytes,
+                keep_archives,
+            },
+        )
+    }
+
+    fn write_bytes(&mut self, buf: &[u8]) -> std::io::Result<()> {
+        if self.bytes_written > 0
+            && self.bytes_written.saturating_add(buf.len() as u64) > self.max_bytes
+        {
+            self.rotate_now();
+        }
+        if self.file.is_none() {
+            let path = self.dir.join(DEBUG_LOG_FILE_NAME);
+            self.file = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&path)
+                .ok();
+            self.bytes_written = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+        }
+        if let Some(ref mut f) = self.file {
+            f.write_all(buf)?;
+            f.flush()?;
+            self.bytes_written = self.bytes_written.saturating_add(buf.len() as u64);
+        }
+        Ok(())
+    }
+
+    fn rotate_now(&mut self) {
+        if let Some(ref mut f) = self.file {
+            let _ = f.flush();
+        }
+        self.file = None;
+        rotate_debug_archives(&self.dir, self.keep_archives);
+        let _ = prune_old_daily_logs(&self.dir, MAX_DAILY_LOG_FILES);
+        let path = self.dir.join(DEBUG_LOG_FILE_NAME);
+        self.file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .ok();
+        self.bytes_written = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        if let Some(ref mut f) = self.file {
+            f.flush()?;
+        }
+        Ok(())
+    }
+}
+
+fn archive_log_path(dir: &Path, index: usize) -> PathBuf {
+    dir.join(format!("laneco-debug.{index}.log"))
+}
+
+fn rotate_debug_archives(dir: &Path, keep_archives: usize) {
+    let legacy_prev = dir.join(PREV_DEBUG_LOG_FILE_NAME);
+    if legacy_prev.exists() {
+        let _ = std::fs::remove_file(&legacy_prev);
+    }
+    if keep_archives == 0 {
+        let _ = std::fs::remove_file(dir.join(DEBUG_LOG_FILE_NAME));
+        return;
+    }
+    let oldest = archive_log_path(dir, keep_archives);
+    if oldest.exists() {
+        let _ = std::fs::remove_file(&oldest);
+    }
+    for idx in (1..keep_archives).rev() {
+        let src = archive_log_path(dir, idx);
+        let dst = archive_log_path(dir, idx + 1);
+        if src.exists() {
+            let _ = std::fs::remove_file(&dst);
+            let _ = std::fs::rename(&src, &dst);
+        }
+    }
+    let current = dir.join(DEBUG_LOG_FILE_NAME);
+    if current.exists() {
+        let first_archive = archive_log_path(dir, 1);
+        let _ = std::fs::remove_file(&first_archive);
+        let _ = std::fs::rename(&current, &first_archive);
+    }
+}
+
+pub fn prune_old_daily_logs(logs_dir: &Path, keep_max: usize) -> usize {
+    let Ok(entries) = std::fs::read_dir(logs_dir) else {
+        return 0;
+    };
+    let mut dated: Vec<(String, PathBuf)> = entries
+        .filter_map(|res| res.ok())
+        .filter_map(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with("laneco.log.") && entry.path().is_file() {
+                Some((name, entry.path()))
+            } else {
+                None
+            }
+        })
+        .collect();
+    // Nombres `laneco.log.YYYY-MM-DD`: orden descendente conserva los más recientes primero.
+    dated.sort_by(|a, b| b.0.cmp(&a.0));
+    let mut removed = 0usize;
+    for (_, path) in dated.into_iter().skip(keep_max) {
+        if std::fs::remove_file(path).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
 
 #[derive(Clone)]
 struct SyncFileWriter {
-    file: Arc<Mutex<Option<File>>>,
+    state: Arc<Mutex<RotatingDebugFile>>,
 }
 
 struct SyncFileGuard<'a> {
-    file: &'a Mutex<Option<File>>,
+    state: &'a Mutex<RotatingDebugFile>,
 }
 
 impl Write for SyncFileGuard<'_> {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        if let Ok(mut guard) = self.file.lock()
-            && let Some(ref mut f) = *guard
-        {
-            f.write_all(buf)?;
-            f.flush()?;
+        if let Ok(mut guard) = self.state.lock() {
+            guard.write_bytes(buf)?;
         }
         Ok(buf.len())
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
-        if let Ok(mut guard) = self.file.lock()
-            && let Some(ref mut f) = *guard
-        {
-            f.flush()?;
+        if let Ok(mut guard) = self.state.lock() {
+            guard.flush()?;
         }
         Ok(())
     }
@@ -52,7 +190,7 @@ impl<'a> MakeWriter<'a> for SyncFileWriter {
     type Writer = SyncFileGuard<'a>;
 
     fn make_writer(&'a self) -> Self::Writer {
-        SyncFileGuard { file: &self.file }
+        SyncFileGuard { state: &self.state }
     }
 }
 
@@ -87,31 +225,11 @@ pub fn format_utc_timestamp(unix_ms: u64) -> String {
     format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02}.{millis:03} UTC")
 }
 
-fn open_or_rotate_debug_file(logs_dir: &Path) -> (PathBuf, Option<File>) {
-    let _ = std::fs::create_dir_all(logs_dir);
-    let path = logs_dir.join(DEBUG_LOG_FILE_NAME);
-    if let Ok(meta) = std::fs::metadata(&path)
-        && meta.len() > MAX_DEBUG_LOG_BYTES
-    {
-        let prev = logs_dir.join(PREV_DEBUG_LOG_FILE_NAME);
-        let _ = std::fs::remove_file(&prev);
-        let _ = std::fs::rename(&path, prev);
-    }
-    let file = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&path)
-        .ok();
-    (path, file)
-}
-
 fn append_raw_block(block: &str) {
-    if let Some(shared) = DEBUG_LOG_FILE.get()
+    if let Some(shared) = DEBUG_LOG_STATE.get()
         && let Ok(mut guard) = shared.lock()
-        && let Some(ref mut f) = *guard
     {
-        let _ = f.write_all(block.as_bytes());
-        let _ = f.flush();
+        let _ = guard.write_bytes(block.as_bytes());
         return;
     }
 
@@ -159,10 +277,11 @@ pub fn install_panic_hook() {
 }
 
 pub fn init_debug_logging(logs_dir: &Path, with_console: bool) -> (WorkerGuard, PathBuf) {
-    let (debug_path, file_opt) = open_or_rotate_debug_file(logs_dir);
+    let (debug_path, rotating) =
+        RotatingDebugFile::open(logs_dir, MAX_DEBUG_LOG_BYTES, DEBUG_LOG_KEEP_ARCHIVES);
     let _ = DEBUG_LOG_PATH.set(debug_path.clone());
-    let shared_file = DEBUG_LOG_FILE
-        .get_or_init(|| Arc::new(Mutex::new(file_opt)))
+    let shared_state = DEBUG_LOG_STATE
+        .get_or_init(|| Arc::new(Mutex::new(rotating)))
         .clone();
 
     install_panic_hook();
@@ -182,7 +301,9 @@ pub fn init_debug_logging(logs_dir: &Path, with_console: bool) -> (WorkerGuard, 
         .with_writer(non_blocking_file)
         .with_ansi(false);
     let debug_layer = tracing_subscriber::fmt::layer()
-        .with_writer(SyncFileWriter { file: shared_file })
+        .with_writer(SyncFileWriter {
+            state: shared_state,
+        })
         .with_ansi(false);
 
     if with_console {
@@ -251,11 +372,10 @@ pub fn record_fatal_error(err: &anyhow::Error) -> Option<PathBuf> {
 }
 
 pub fn export_debug_log(src_path: &Path, dest_path: &Path) -> Result<u64> {
-    if let Some(shared) = DEBUG_LOG_FILE.get()
+    if let Some(shared) = DEBUG_LOG_STATE.get()
         && let Ok(mut guard) = shared.lock()
-        && let Some(ref mut f) = *guard
     {
-        let _ = f.flush();
+        let _ = guard.flush();
     }
     if !src_path.is_file() {
         return Err(anyhow!(
@@ -304,6 +424,43 @@ mod tests {
             std::fs::read_to_string(&dst).unwrap(),
             "linea 1\nERROR prueba\n"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn debug_log_rotates_live_by_size_and_caps_archives() {
+        let dir = std::env::temp_dir().join(format!("laneco_rot_test_{}", now_unix_ms()));
+        let (path, mut rot) = RotatingDebugFile::open(&dir, 64, 2);
+        for i in 0..8 {
+            let line = format!("evento-{i}-0123456789abcdef0123456789abcdef\n");
+            rot.write_bytes(line.as_bytes()).unwrap();
+        }
+        rot.flush().unwrap();
+        assert!(path.is_file());
+        assert!(archive_log_path(&dir, 1).is_file());
+        assert!(archive_log_path(&dir, 2).is_file());
+        assert!(!archive_log_path(&dir, 3).exists());
+        assert!(std::fs::metadata(&path).unwrap().len() <= 64);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn daily_log_pruner_keeps_latest_days() {
+        let dir = std::env::temp_dir().join(format!("laneco_prune_test_{}", now_unix_ms()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for day in 1..=10 {
+            let f = dir.join(format!("laneco.log.2026-12-{day:02}"));
+            std::fs::write(&f, b"log\n").unwrap();
+        }
+        let unrelated = dir.join("otro.txt");
+        std::fs::write(&unrelated, b"keep").unwrap();
+
+        let removed = prune_old_daily_logs(&dir, 4);
+        assert_eq!(removed, 6);
+        assert!(dir.join("laneco.log.2026-12-10").is_file());
+        assert!(dir.join("laneco.log.2026-12-07").is_file());
+        assert!(!dir.join("laneco.log.2026-12-06").exists());
+        assert!(unrelated.is_file());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

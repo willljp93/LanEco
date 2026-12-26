@@ -102,6 +102,7 @@ export component ChatView inherits Rectangle {
     callback attach-folder-clicked(string);
     callback attach-audio-clicked(string);
     callback paste-screenshot-clicked(string);
+    callback try-paste-clipboard-image(string) -> bool;
     callback start-voice-record();
     callback stop-voice-record();
     callback cancel-voice-record();
@@ -3410,6 +3411,14 @@ export component ChatView inherits Rectangle {
                                             root.show-mention-suggestions = false;
                                         }
                                         return EventResult.accept;
+                                    }
+                                    if ((event.modifiers.control && (event.text == "v" || event.text == "V" || event.text == "\u{0016}"))
+                                        || (event.modifiers.shift && event.text == Key.Insert)) {
+                                        if (root.try-paste-clipboard-image(root.private-target-id)) {
+                                            root.show-attach-menu = false;
+                                            return EventResult.accept;
+                                        }
+                                        return EventResult.reject;
                                     }
                                     return EventResult.reject;
                                 }

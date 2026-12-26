@@ -61,22 +61,23 @@ use platform::remote_input::{InputInjectOutcome, RemoteInputInjector};
 use platform::tray::{TrayAction, TrayController, TrayPeerEntry};
 use platform::windows::{
     LayeredPillEvent, LiveMicCapture, WinSystemEvent, apply_window_geometry_by_title,
-    attach_or_alloc_console, cancel_voice_recording, copy_text_to_clipboard,
-    enable_drag_drop_by_title, enumerate_monitor_work_areas, flash_taskbar_by_title,
-    focus_window_by_title, get_cursor_screen_pos, get_raw_window_rect_by_title,
-    get_window_placement_by_title, hide_layered_pill, idle_seconds, is_firewall_rule_present,
-    is_fullscreen_app_active, is_on_battery_saver, is_ptt_hotkey_pressed, is_windows_24h_time,
-    is_windows_dark_mode, is_windows_high_contrast, is_windows_reduced_motion,
+    attach_or_alloc_console, cancel_voice_recording, clipboard_has_image, copy_image_to_clipboard,
+    copy_text_to_clipboard, enable_drag_drop_by_title, enumerate_monitor_work_areas,
+    flash_taskbar_by_title, focus_window_by_title, get_cursor_screen_pos,
+    get_raw_window_rect_by_title, get_window_placement_by_title, hide_layered_pill, idle_seconds,
+    is_firewall_rule_present, is_fullscreen_app_active, is_on_battery_saver, is_ptt_hotkey_pressed,
+    is_windows_24h_time, is_windows_dark_mode, is_windows_high_contrast, is_windows_reduced_motion,
     is_windows_remote_session, is_windows_transparency_enabled, local_hour_24,
     local_utc_offset_secs, open_external_url, open_local_file, open_native_emoji_picker,
-    parse_hotkey_spec, position_and_round_pill_window, read_clipboard_text,
-    register_windows_toast_identity, request_firewall_rule_uac, resolve_profile_paths,
-    reveal_in_explorer, save_clipboard_image_to_temp, set_explorer_context_menu,
-    set_remote_control_brake_hotkey_active, set_remote_stop_hotkey_active,
-    set_window_appearance_by_title, set_window_icon_by_title, set_windows_startup,
-    shake_window_by_title, show_fatal_error_dialog, show_layered_pill, show_toast_notification,
-    start_system_event_listener, start_voice_recording, stop_and_save_voice_recording,
-    system_ram_mb, try_acquire_profile_mutex, update_layered_pill, windows_accent_color_rgb,
+    parse_hotkey_spec, position_and_round_pill_window, read_clipboard_image_rgba,
+    read_clipboard_text, register_windows_toast_identity, request_firewall_rule_uac,
+    resolve_profile_paths, reveal_in_explorer, save_clipboard_image_to_temp,
+    set_explorer_context_menu, set_remote_control_brake_hotkey_active,
+    set_remote_stop_hotkey_active, set_window_appearance_by_title, set_window_icon_by_title,
+    set_windows_startup, shake_window_by_title, show_fatal_error_dialog, show_layered_pill,
+    show_toast_notification, start_system_event_listener, start_voice_recording,
+    stop_and_save_voice_recording, system_ram_mb, try_acquire_profile_mutex, update_layered_pill,
+    windows_accent_color_rgb,
 };
 use rand::Rng;
 use rand::rand_core::UnwrapErr;
@@ -460,6 +461,47 @@ fn clear_remote_ui_and_hide(ui: &MainWindow, remote: &Arc<Mutex<RemoteShared>>) 
     }
 }
 
+#[derive(Default)]
+struct TransferIdRegistry {
+    next_ui_id: i32,
+    ui_to_wire: HashMap<i32, u64>,
+    wire_to_ui: HashMap<u64, i32>,
+}
+
+impl TransferIdRegistry {
+    fn alloc_ephemeral_ui_id(&mut self) -> i32 {
+        loop {
+            self.next_ui_id = self.next_ui_id.wrapping_add(1);
+            if self.next_ui_id <= 0 {
+                self.next_ui_id = 1;
+            }
+            if !self.ui_to_wire.contains_key(&self.next_ui_id) {
+                return self.next_ui_id;
+            }
+        }
+    }
+
+    fn register_or_get(&mut self, wire_id: u64) -> i32 {
+        if let Some(&ui_id) = self.wire_to_ui.get(&wire_id) {
+            return ui_id;
+        }
+        let ui_id = self.alloc_ephemeral_ui_id();
+        self.ui_to_wire.insert(ui_id, wire_id);
+        self.wire_to_ui.insert(wire_id, ui_id);
+        ui_id
+    }
+
+    fn resolve(&self, ui_id: i32) -> Option<u64> {
+        self.ui_to_wire.get(&ui_id).copied()
+    }
+
+    fn remove_ui(&mut self, ui_id: i32) -> Option<u64> {
+        let wire_id = self.ui_to_wire.remove(&ui_id)?;
+        self.wire_to_ui.remove(&wire_id);
+        Some(wire_id)
+    }
+}
+
 fn stop_remote_session_clean(
     ui: &MainWindow,
     remote: &Arc<Mutex<RemoteShared>>,
@@ -516,6 +558,13 @@ fn stop_remote_session_clean(
         } else {
             String::new()
         };
+        info!(
+            session_id = sid,
+            duration_secs = secs,
+            reason = %reason.chat_label(),
+            notify_peer,
+            "Sesión remota finalizada"
+        );
         system_chat(
             ui,
             "Asistencia remota",
@@ -550,6 +599,11 @@ fn revoke_remote_control_clean(
             let revoked = sid_opt.and_then(|sid| rs.ctrl.revoke_control(sid));
             let ok = !had_control_or_pending || revoked.is_some();
             if ok {
+                info!(
+                    session_id = ?sid_opt,
+                    reason = %reason_text,
+                    "Control remoto revocado en controlador de sesión"
+                );
                 Ok((
                     sid_opt.zip(tp_opt).filter(|_| revoked.is_some()),
                     rs.viewer_weak.clone(),
@@ -730,6 +784,7 @@ fn send_remote_clipboard_if_changed(
         .is_some_and(|rs| rs.ctrl.active_permissions().allow_clipboard);
     if !allowed {
         if manual {
+            info!("Envío manual de portapapeles remoto bloqueado: sin permiso activo");
             system_chat(
                 ui,
                 "Asistencia remota",
@@ -738,57 +793,132 @@ fn send_remote_clipboard_if_changed(
         }
         return;
     }
-    let text = match read_clipboard_text() {
-        Ok(t) => t,
+    let text_opt = read_clipboard_text().ok().filter(|t| !t.trim().is_empty());
+    if let Some(text) = text_opt {
+        let send_info = remote.lock().ok().and_then(|mut rs| {
+            if !rs.ctrl.active_permissions().allow_clipboard {
+                return None;
+            }
+            let sid = rs.ctrl.active_session_id()?;
+            let tp = rs.active_peer_id?;
+            match rs.clipboard_tracker.prepare_outgoing(&text) {
+                Ok(Some(clean)) => Some(Ok((sid, tp, clean))),
+                Ok(None) => None,
+                Err(msg) => Some(Err(msg)),
+            }
+        });
+        match send_info {
+            Some(Ok((sid, tp, clean))) => {
+                let bytes = clean.len();
+                let hc = p2p.clone();
+                rt.spawn(async move {
+                    let _ = hc
+                        .send_command(NetCommand::SendRemoteControl {
+                            target_peer: tp,
+                            payload: RemoteControlPayload::ClipboardSync {
+                                session_id: sid,
+                                text: clean,
+                            },
+                        })
+                        .await;
+                });
+                info!(
+                    session_id = sid,
+                    peer = %tp.short_hex(),
+                    bytes,
+                    manual,
+                    "Portapapeles de texto sincronizado al equipo remoto"
+                );
+                if manual {
+                    system_chat(
+                        ui,
+                        "Asistencia remota",
+                        "Portapapeles de texto enviado al equipo remoto.".to_string(),
+                    );
+                }
+            }
+            Some(Err(msg)) if manual => {
+                warn!(
+                    err = msg,
+                    "No se pudo preparar portapapeles de texto remoto"
+                );
+                system_chat(ui, "Asistencia remota", msg.to_string());
+            }
+            Some(Err(_)) | None => {}
+        }
+        return;
+    }
+
+    match read_clipboard_image_rgba() {
+        Ok(img) => {
+            let send_img = remote.lock().ok().and_then(|mut rs| {
+                if !rs.ctrl.active_permissions().allow_clipboard {
+                    return None;
+                }
+                let sid = rs.ctrl.active_session_id()?;
+                let tp = rs.active_peer_id?;
+                match rs
+                    .clipboard_tracker
+                    .prepare_outgoing_image(img.width, img.height, &img.rgba)
+                {
+                    Ok(Some((w, h, rle_rgba))) => Some(Ok((sid, tp, w, h, rle_rgba))),
+                    Ok(None) => None,
+                    Err(msg) => Some(Err(msg)),
+                }
+            });
+            match send_img {
+                Some(Ok((sid, tp, width, height, rle_rgba))) => {
+                    let wire_bytes = rle_rgba.len();
+                    let hc = p2p.clone();
+                    rt.spawn(async move {
+                        let _ = hc
+                            .send_command(NetCommand::SendRemoteControl {
+                                target_peer: tp,
+                                payload: RemoteControlPayload::ClipboardImageSync {
+                                    session_id: sid,
+                                    width,
+                                    height,
+                                    rle_rgba,
+                                },
+                            })
+                            .await;
+                    });
+                    info!(
+                        session_id = sid,
+                        peer = %tp.short_hex(),
+                        width,
+                        height,
+                        wire_bytes,
+                        manual,
+                        "Imagen del portapapeles sincronizada al equipo remoto"
+                    );
+                    if manual {
+                        system_chat(
+                            ui,
+                            "Asistencia remota",
+                            format!(
+                                "Imagen del portapapeles ({width}x{height}) enviada al equipo remoto."
+                            ),
+                        );
+                    }
+                }
+                Some(Err(msg)) if manual => {
+                    warn!(err = %msg, "No se pudo preparar imagen del portapapeles remoto");
+                    system_chat(ui, "Asistencia remota", msg);
+                }
+                Some(Err(_)) | None => {}
+            }
+        }
         Err(err) => {
             if manual {
+                warn!(error = %err, "Portapapeles local sin texto ni imagen para envío remoto");
                 system_chat(
                     ui,
                     "Asistencia remota",
-                    format!("No se pudo leer el portapapeles local: {err}"),
-                );
-            }
-            return;
-        }
-    };
-    let send_info = remote.lock().ok().and_then(|mut rs| {
-        if !rs.ctrl.active_permissions().allow_clipboard {
-            return None;
-        }
-        let sid = rs.ctrl.active_session_id()?;
-        let tp = rs.active_peer_id?;
-        match rs.clipboard_tracker.prepare_outgoing(&text) {
-            Ok(Some(clean)) => Some(Ok((sid, tp, clean))),
-            Ok(None) => None,
-            Err(msg) => Some(Err(msg)),
-        }
-    });
-    match send_info {
-        Some(Ok((sid, tp, clean))) => {
-            let hc = p2p.clone();
-            rt.spawn(async move {
-                let _ = hc
-                    .send_command(NetCommand::SendRemoteControl {
-                        target_peer: tp,
-                        payload: RemoteControlPayload::ClipboardSync {
-                            session_id: sid,
-                            text: clean,
-                        },
-                    })
-                    .await;
-            });
-            if manual {
-                system_chat(
-                    ui,
-                    "Asistencia remota",
-                    "Portapapeles de texto enviado al equipo remoto.".to_string(),
+                    format!("No hay texto ni imagen válidos en el portapapeles local: {err}"),
                 );
             }
         }
-        Some(Err(msg)) if manual => {
-            system_chat(ui, "Asistencia remota", msg.to_string());
-        }
-        Some(Err(_)) | None => {}
     }
 }
 
@@ -815,6 +945,11 @@ fn handle_remote_request_control(
             if let Some(w) = vw.and_then(|x| x.upgrade()) {
                 w.set_control_pending(true);
             }
+            info!(
+                session_id = sid,
+                peer = %tp.short_hex(),
+                "Solicitud de control remoto enviada desde el visor"
+            );
             let hc = p2p.clone();
             rt.spawn(async move {
                 let _ = hc
@@ -833,7 +968,10 @@ fn handle_remote_request_control(
                 "Solicitud de control remoto enviada. Esperando aceptación...".to_string(),
             );
         }
-        Some(Err(e)) => system_chat(ui, "Asistencia remota", e),
+        Some(Err(e)) => {
+            warn!(err = %e, "No se pudo solicitar control remoto");
+            system_chat(ui, "Asistencia remota", e);
+        }
         None => {}
     }
 }
@@ -3156,6 +3294,11 @@ fn dispatch_outbound_paths(
     };
 
     if targets.is_empty() && !target_short.is_empty() {
+        warn!(
+            target_short,
+            source = source_label,
+            "Envío de adjunto cancelado: el contacto no está conectado"
+        );
         system_chat(
             ui,
             source_label,
@@ -3163,6 +3306,13 @@ fn dispatch_outbound_paths(
         );
         return;
     }
+    info!(
+        source = source_label,
+        path_count = paths.len(),
+        target_count = targets.len(),
+        private_target = !target_short.is_empty(),
+        "Despachando archivo(s)/carpeta/imagen al chat y red P2P"
+    );
 
     let active_channel = ui.get_active_channel().to_string();
     let (scope, scope_type, scope_name) = if !target_short.is_empty() {
@@ -4749,6 +4899,8 @@ fn run() -> Result<()> {
     }));
     sync_remote_audit_to_ui(&main_window, &history);
     let explorer_state = Arc::new(Mutex::new(ExplorerQueueState::default()));
+    let transfer_ids: Arc<Mutex<TransferIdRegistry>> =
+        Arc::new(Mutex::new(TransferIdRegistry::default()));
     let remote_viewer_owner: Rc<RefCell<Option<Rc<RemoteViewerWindow>>>> =
         Rc::new(RefCell::new(None));
     let remote_pill_owner: Rc<RefCell<Option<Rc<RemoteSharePill>>>> = Rc::new(RefCell::new(None));
@@ -7817,6 +7969,10 @@ fn run() -> Result<()> {
         main_window.on_paste_screenshot_clicked(
             move |short_id| match save_clipboard_image_to_temp(&prof_dir) {
                 Ok(bmp_path) => {
+                    info!(
+                        private_target = !short_id.is_empty(),
+                        "Imagen del portapapeles adjuntada desde botón Pegar captura"
+                    );
                     if let Some(ui) = ui_weak.upgrade() {
                         dispatch_outbound_paths(
                             &ui,
@@ -7840,6 +7996,52 @@ fn run() -> Result<()> {
                 }
             },
         );
+    }
+
+    {
+        let h = p2p_handle.clone();
+        let rt_h = rt.handle().clone();
+        let dir_arc = peer_directory.clone();
+        let cfg_arc = shared_config.clone();
+        let hist_arc = history.clone();
+        let local_short_att = identity.peer_id().short_hex();
+        let prof_dir = paths.profile_dir.clone();
+        let ui_weak = main_window.as_weak();
+        main_window.on_try_paste_clipboard_image(move |short_id| {
+            if !clipboard_has_image() {
+                return false;
+            }
+            match save_clipboard_image_to_temp(&prof_dir) {
+                Ok(img_path) => {
+                    info!(
+                        private_target = !short_id.is_empty(),
+                        "Imagen del portapapeles pegada con Ctrl+V en barra de mensajes"
+                    );
+                    if let Some(ui) = ui_weak.upgrade() {
+                        dispatch_outbound_paths(
+                            &ui,
+                            &dir_arc,
+                            &cfg_arc,
+                            &hist_arc,
+                            &local_short_att,
+                            &h,
+                            &rt_h,
+                            short_id.as_str(),
+                            vec![img_path],
+                            "Portapapeles",
+                        );
+                    }
+                    true
+                }
+                Err(err) => {
+                    warn!(error = %err, "No se pudo guardar imagen del portapapeles con Ctrl+V");
+                    if let Some(ui) = ui_weak.upgrade() {
+                        system_chat(&ui, "Portapapeles", err.to_string());
+                    }
+                    false
+                }
+            }
+        });
     }
 
     {
@@ -9625,12 +9827,45 @@ fn run() -> Result<()> {
     {
         let h = p2p_handle.clone();
         let rt_h = rt.handle().clone();
+        let ui_weak = main_window.as_weak();
+        let tid_map = transfer_ids.clone();
         main_window.on_transfer_accept(move |id| {
+            let wire_id = tid_map.lock().ok().and_then(|r| r.resolve(id));
+            let Some(transfer_id) = wire_id else {
+                warn!(
+                    ui_id = id,
+                    "Botón Aceptar transferencia pulsado sin ID de red asociado"
+                );
+                return;
+            };
+            if let Some(ui) = ui_weak.upgrade()
+                && let Some(model) = ui
+                    .get_transfers()
+                    .as_any()
+                    .downcast_ref::<VecModel<TransferItem>>()
+            {
+                for i in 0..model.row_count() {
+                    if let Some(mut row) = model.row_data(i)
+                        && row.transfer_id == id
+                    {
+                        row.pending_decision = false;
+                        row.is_active = true;
+                        row.is_paused = false;
+                        row.status_text = "Aceptando...".into();
+                        model.set_row_data(i, row);
+                        break;
+                    }
+                }
+            }
+            info!(
+                ui_id = id,
+                transfer_id, "Botón Aceptar transferencia pulsado; enviando aceptación"
+            );
             let hc = h.clone();
             rt_h.spawn(async move {
                 let _ = hc
                     .send_command(NetCommand::RespondFileOffer {
-                        transfer_id: id as u64,
+                        transfer_id,
                         accept: true,
                         reject_reason: None,
                     })
@@ -9642,12 +9877,45 @@ fn run() -> Result<()> {
     {
         let h = p2p_handle.clone();
         let rt_h = rt.handle().clone();
+        let ui_weak = main_window.as_weak();
+        let tid_map = transfer_ids.clone();
         main_window.on_transfer_reject(move |id| {
+            let wire_id = tid_map.lock().ok().and_then(|r| r.resolve(id));
+            let Some(transfer_id) = wire_id else {
+                warn!(
+                    ui_id = id,
+                    "Botón Rechazar transferencia pulsado sin ID de red asociado"
+                );
+                return;
+            };
+            if let Some(ui) = ui_weak.upgrade()
+                && let Some(model) = ui
+                    .get_transfers()
+                    .as_any()
+                    .downcast_ref::<VecModel<TransferItem>>()
+            {
+                for i in 0..model.row_count() {
+                    if let Some(mut row) = model.row_data(i)
+                        && row.transfer_id == id
+                    {
+                        row.pending_decision = false;
+                        row.is_active = false;
+                        row.is_paused = false;
+                        row.status_text = "Rechazada por el usuario".into();
+                        model.set_row_data(i, row);
+                        break;
+                    }
+                }
+            }
+            info!(
+                ui_id = id,
+                transfer_id, "Botón Rechazar transferencia pulsado; enviando rechazo"
+            );
             let hc = h.clone();
             rt_h.spawn(async move {
                 let _ = hc
                     .send_command(NetCommand::RespondFileOffer {
-                        transfer_id: id as u64,
+                        transfer_id,
                         accept: false,
                         reject_reason: Some("Rechazado por usuario".to_string()),
                     })
@@ -9660,7 +9928,12 @@ fn run() -> Result<()> {
         let h = p2p_handle.clone();
         let rt_h = rt.handle().clone();
         let ui_weak = main_window.as_weak();
+        let tid_map = transfer_ids.clone();
         main_window.on_transfer_toggle_pause(move |id| {
+            let Some(transfer_id) = tid_map.lock().ok().and_then(|r| r.resolve(id)) else {
+                warn!(ui_id = id, "Botón Pausar/Reanudar sin ID de red asociado");
+                return;
+            };
             let mut next_paused = true;
             if let Some(ui) = ui_weak.upgrade()
                 && let Some(model) = ui
@@ -9684,11 +9957,17 @@ fn run() -> Result<()> {
                     }
                 }
             }
+            info!(
+                ui_id = id,
+                transfer_id,
+                paused = next_paused,
+                "Botón Pausar/Reanudar transferencia pulsado"
+            );
             let hc = h.clone();
             rt_h.spawn(async move {
                 let _ = hc
                     .send_command(NetCommand::PauseTransfer {
-                        transfer_id: id as u64,
+                        transfer_id,
                         paused: next_paused,
                     })
                     .await;
@@ -9699,13 +9978,42 @@ fn run() -> Result<()> {
     {
         let h = p2p_handle.clone();
         let rt_h = rt.handle().clone();
+        let ui_weak = main_window.as_weak();
+        let tid_map = transfer_ids.clone();
         main_window.on_transfer_cancel(move |id| {
+            let Some(transfer_id) = tid_map.lock().ok().and_then(|r| r.resolve(id)) else {
+                warn!(
+                    ui_id = id,
+                    "Botón Cancelar transferencia sin ID de red asociado"
+                );
+                return;
+            };
+            if let Some(ui) = ui_weak.upgrade()
+                && let Some(model) = ui
+                    .get_transfers()
+                    .as_any()
+                    .downcast_ref::<VecModel<TransferItem>>()
+            {
+                for i in 0..model.row_count() {
+                    if let Some(mut row) = model.row_data(i)
+                        && row.transfer_id == id
+                    {
+                        row.is_active = false;
+                        row.pending_decision = false;
+                        row.status_text = "Cancelando...".into();
+                        model.set_row_data(i, row);
+                        break;
+                    }
+                }
+            }
+            info!(
+                ui_id = id,
+                transfer_id, "Botón Cancelar transferencia pulsado"
+            );
             let hc = h.clone();
             rt_h.spawn(async move {
                 let _ = hc
-                    .send_command(NetCommand::CancelTransfer {
-                        transfer_id: id as u64,
-                    })
+                    .send_command(NetCommand::CancelTransfer { transfer_id })
                     .await;
             });
         });
@@ -9715,10 +10023,12 @@ fn run() -> Result<()> {
         let h = p2p_handle.clone();
         let rt_h = rt.handle().clone();
         let ui_weak = main_window.as_weak();
+        let tid_map = transfer_ids.clone();
         main_window.on_clear_transfers_clicked(move || {
             let Some(ui) = ui_weak.upgrade() else {
                 return;
             };
+            let mut cleared = 0usize;
             if let Some(model) = ui
                 .get_transfers()
                 .as_any()
@@ -9730,9 +10040,14 @@ fn run() -> Result<()> {
                     if let Some(row) = model.row_data(i)
                         && !row.is_active
                     {
-                        if row.pending_decision {
+                        let wire_opt = tid_map
+                            .lock()
+                            .ok()
+                            .and_then(|mut r| r.remove_ui(row.transfer_id));
+                        if row.pending_decision
+                            && let Some(tid) = wire_opt
+                        {
                             let hc = h.clone();
-                            let tid = row.transfer_id as u64;
                             rt_h.spawn(async move {
                                 let _ = hc
                                     .send_command(NetCommand::RespondFileOffer {
@@ -9746,9 +10061,11 @@ fn run() -> Result<()> {
                             });
                         }
                         model.remove(i);
+                        cleared += 1;
                     }
                 }
             }
+            info!(cleared, "Lista de transferencias inactivas limpiada");
         });
     }
 
@@ -9756,6 +10073,7 @@ fn run() -> Result<()> {
         let h = p2p_handle.clone();
         let rt_h = rt.handle().clone();
         let ui_weak = main_window.as_weak();
+        let tid_map = transfer_ids.clone();
         main_window.on_remove_transfer_clicked(move |id| {
             let Some(ui) = ui_weak.upgrade() else {
                 return;
@@ -9770,9 +10088,11 @@ fn run() -> Result<()> {
                         && row.transfer_id == id
                         && !row.is_active
                     {
-                        if row.pending_decision {
+                        let wire_opt = tid_map.lock().ok().and_then(|mut r| r.remove_ui(id));
+                        if row.pending_decision
+                            && let Some(tid) = wire_opt
+                        {
                             let hc = h.clone();
-                            let tid = id as u64;
                             rt_h.spawn(async move {
                                 let _ = hc
                                     .send_command(NetCommand::RespondFileOffer {
@@ -9786,6 +10106,12 @@ fn run() -> Result<()> {
                             });
                         }
                         model.remove(i);
+                        info!(
+                            ui_id = id,
+                            transfer_id = ?wire_opt,
+                            pending_decision = row.pending_decision,
+                            "Transferencia quitada de la lista"
+                        );
                         break;
                     }
                 }
@@ -11091,6 +11417,10 @@ fn run() -> Result<()> {
         let rt_h = rt.handle().clone();
         let ui_weak = main_window.as_weak();
         let cfg_clip = shared_config.clone();
+        let dir_clip = peer_directory.clone();
+        let hist_clip = history.clone();
+        let local_short_clip = identity.peer_id().short_hex();
+        let prof_dir_clip = paths.profile_dir.clone();
         let ts_clip = toast_seq.clone();
         main_window.on_share_clipboard_clicked(move || {
             let Some(ui) = ui_weak.upgrade() else {
@@ -11106,6 +11436,7 @@ fn run() -> Result<()> {
                 })
                 .unwrap_or((false, false));
             if !clip_on {
+                info!("Compartir portapapeles rechazado: opción desactivada en Ajustes");
                 show_ui_toast(
                     &ui,
                     &ts_clip,
@@ -11114,6 +11445,7 @@ fn run() -> Result<()> {
                 return;
             }
             if !has_trusted {
+                info!("Compartir portapapeles rechazado: sin contactos de confianza");
                 show_ui_toast(
                     &ui,
                     &ts_clip,
@@ -11122,25 +11454,72 @@ fn run() -> Result<()> {
                 return;
             }
             let text = read_clipboard_text().unwrap_or_default();
-            if text.trim().is_empty() {
-                show_ui_toast(&ui, &ts_clip, "No hay texto en el portapapeles local.");
+            if !text.trim().is_empty() {
+                let text_bytes = text.len();
+                ui.set_shared_clipboard_text(text.clone().into());
+                ui.set_shared_clipboard_sender("Tú".into());
+                ui.set_details_tab(2);
+                ui.set_show_details_panel(true);
+                show_ui_toast(
+                    &ui,
+                    &ts_clip,
+                    "Portapapeles enviado a tus contactos de confianza.",
+                );
+                info!(
+                    text_bytes,
+                    "Compartir portapapeles de texto iniciado desde barra de detalles"
+                );
+                let hc = h.clone();
+                rt_h.spawn(async move {
+                    let _ = hc
+                        .send_command(NetCommand::SendDropzoneClipboard { text })
+                        .await;
+                });
                 return;
             }
-            ui.set_shared_clipboard_text(text.clone().into());
-            ui.set_shared_clipboard_sender("Tú".into());
-            ui.set_details_tab(2);
-            ui.set_show_details_panel(true);
+
+            if clipboard_has_image() {
+                match save_clipboard_image_to_temp(&prof_dir_clip) {
+                    Ok(img_path) => {
+                        let priv_target = ui.get_private_target_id().to_string();
+                        info!(
+                            private_target = !priv_target.is_empty(),
+                            "Imagen del portapapeles compartida desde barra de detalles"
+                        );
+                        dispatch_outbound_paths(
+                            &ui,
+                            &dir_clip,
+                            &cfg_clip,
+                            &hist_clip,
+                            &local_short_clip,
+                            &h,
+                            &rt_h,
+                            &priv_target,
+                            vec![img_path],
+                            "Portapapeles",
+                        );
+                        ui.set_shared_clipboard_text("[Imagen enviada por chat]".into());
+                        ui.set_shared_clipboard_sender("Tú".into());
+                        show_ui_toast(&ui, &ts_clip, "Imagen del portapapeles enviada.");
+                    }
+                    Err(err) => {
+                        warn!(error = %err, "Error guardando imagen del portapapeles para compartir");
+                        show_ui_toast(
+                            &ui,
+                            &ts_clip,
+                            "No se pudo leer la imagen del portapapeles local.",
+                        );
+                    }
+                }
+                return;
+            }
+
+            info!("Compartir portapapeles: portapapeles local sin texto ni imagen");
             show_ui_toast(
                 &ui,
                 &ts_clip,
-                "Portapapeles enviado a tus contactos de confianza.",
+                "No hay texto ni imagen en el portapapeles local.",
             );
-            let hc = h.clone();
-            rt_h.spawn(async move {
-                let _ = hc
-                    .send_command(NetCommand::SendDropzoneClipboard { text })
-                    .await;
-            });
         });
     }
 
@@ -11184,6 +11563,7 @@ fn run() -> Result<()> {
     let rt_events = rt.handle().clone();
     let remote_events = remote_state.clone();
     let exp_events = explorer_state;
+    let transfer_ids_events = transfer_ids;
 
     // Asistencia remota (Fase 1: estrictamente solo ver, visor híbrido, Ctrl+Alt+Fin)
     {
@@ -11842,6 +12222,12 @@ fn run() -> Result<()> {
                 });
                 match accepted {
                     Some(Ok((sid, tp, pnick, kind))) => {
+                        info!(
+                            session_id = sid,
+                            peer = %tp.short_hex(),
+                            kind = ?kind,
+                            "Consentimiento de asistencia remota aceptado"
+                        );
                         let hc = p2p_r.clone();
                         let caps_send = local_caps;
                         rt_r.spawn(async move {
@@ -11871,7 +12257,10 @@ fn run() -> Result<()> {
                             );
                         }
                     }
-                    Some(Err(e)) => system_chat(&ui, "Asistencia remota", e),
+                    Some(Err(e)) => {
+                        warn!(err = %e, "Error aceptando consentimiento de asistencia remota");
+                        system_chat(&ui, "Asistencia remota", e);
+                    }
                     None => {}
                 }
             });
@@ -11894,6 +12283,11 @@ fn run() -> Result<()> {
                     res.map(|(sid, _, _)| (sid, tp))
                 });
                 if let Some((sid, Some(tp))) = info {
+                    info!(
+                        session_id = sid,
+                        peer = %tp.short_hex(),
+                        "Solicitud de asistencia remota rechazada por el usuario"
+                    );
                     let hc = p2p_r.clone();
                     rt_r.spawn(async move {
                         let _ = hc
@@ -12164,6 +12558,7 @@ fn run() -> Result<()> {
                                 pill.set_control_active(false);
                                 pill.set_pill_minimized(pill_min);
                                 let _ = pill.show();
+                                let _ = apply_pill_bounds_at(pill_x, pill_y, pill_min);
                                 slint::Timer::single_shot(Duration::from_millis(40), move || {
                                     let _ = apply_pill_bounds_at(pill_x, pill_y, pill_min);
                                 });
@@ -12420,6 +12815,11 @@ fn run() -> Result<()> {
                 if let Some(w) = vw.and_then(|x| x.upgrade()) {
                     w.set_quality_index(idx);
                 }
+                info!(
+                    quality = ?q,
+                    has_session = req.is_some(),
+                    "Calidad del visor remoto cambiada desde UI"
+                );
                 if let Some((sid, tp)) = req {
                     let hc = p2p_r.clone();
                     rt_r.spawn(async move {
@@ -12521,6 +12921,13 @@ fn run() -> Result<()> {
                         } else {
                             None
                         };
+                        info!(
+                            session_id = sid,
+                            peer = %tp.short_hex(),
+                            allow_input = gperms.allow_input,
+                            allow_clipboard = gperms.allow_clipboard,
+                            "Control remoto concedido por el usuario"
+                        );
                         rt_r.spawn(async move {
                             let _ = hc
                                 .send_command(NetCommand::SetAuthorizedRemoteInput(auth_input))
@@ -12545,7 +12952,10 @@ fn run() -> Result<()> {
                             ),
                         );
                     }
-                    Some(Err(e)) => system_chat(&ui, "Asistencia remota", e),
+                    Some(Err(e)) => {
+                        warn!(err = %e, "Error concediendo control remoto");
+                        system_chat(&ui, "Asistencia remota", e);
+                    }
                     None => {}
                 }
             });
@@ -12578,6 +12988,11 @@ fn run() -> Result<()> {
                     Some((sid, tp))
                 });
                 if let Some((sid, tp)) = info {
+                    info!(
+                        session_id = sid,
+                        peer = %tp.short_hex(),
+                        "Solicitud de control remoto rechazada; continúa en Solo ver"
+                    );
                     let hc = p2p_r.clone();
                     rt_r.spawn(async move {
                         let _ = hc
@@ -14438,6 +14853,7 @@ fn run() -> Result<()> {
             let remote_ui = remote_events.clone();
             let tray_ui = tray_events.clone();
             let exp_ui = exp_events.clone();
+            let tids_ui = transfer_ids_events.clone();
             let _ = slint::invoke_from_event_loop(move || {
                 let Some(ui) = ui_weak.upgrade() else {
                     return;
@@ -14463,11 +14879,17 @@ fn run() -> Result<()> {
                 }
                 match ev {
                     NetEvent::Listening { bind_addr } => {
-                        debug!(%bind_addr, "Servicio P2P escuchando en red local");
+                        info!(%bind_addr, "Servicio P2P escuchando en red local");
                         system_chat(&ui, "Sistema", "Conectado en red local".to_string());
                     }
                     NetEvent::PeerConnected(peer) => {
                         let short = peer.peer_id.short_hex();
+                        info!(
+                            peer = %short,
+                            addr = %peer.remote_addr,
+                            trust = %peer.trust.label(),
+                            "Par conectado"
+                        );
                         let visible = should_show_peer_in_online_list(peer.status);
                         if visible {
                             let cached_img = find_cached_peer_avatar(&prof_dir_ui, &short)
@@ -14677,7 +15099,7 @@ fn run() -> Result<()> {
                                 false,
                             );
                         }
-                        debug!(peer = %short, reason = %reason, "Contacto desconectado");
+                        info!(peer = %short, reason = %reason, "Contacto desconectado");
                         let label = disconnected_nick.as_deref().unwrap_or("Un contacto");
                         let mut seen = std::collections::HashSet::new();
                         seen.insert("#Main".to_string());
@@ -15071,6 +15493,20 @@ fn run() -> Result<()> {
                         is_folder,
                         auto_accepted,
                     } => {
+                        let ui_id = tids_ui
+                            .lock()
+                            .map(|mut r| r.register_or_get(transfer_id))
+                            .unwrap_or(0);
+                        info!(
+                            transfer_id,
+                            ui_id,
+                            from = %from_nick,
+                            file_count,
+                            total_bytes,
+                            is_folder,
+                            auto_accepted,
+                            "Oferta de transferencia entrante registrada en UI"
+                        );
                         let is_inline_media = auto_accepted
                             && !is_folder
                             && file_count == 1
@@ -15079,7 +15515,7 @@ fn run() -> Result<()> {
                         upsert_transfer(
                             &ui,
                             TransferItem {
-                                transfer_id: transfer_id as i32,
+                                transfer_id: ui_id,
                                 title: if is_folder || file_count > 1 {
                                     format!("{summary_name} ({file_count} arch.)").into()
                                 } else {
@@ -15115,12 +15551,16 @@ fn run() -> Result<()> {
                         total_bytes,
                         outbound,
                     } => {
+                        let ui_id = tids_ui
+                            .lock()
+                            .map(|mut r| r.register_or_get(transfer_id))
+                            .unwrap_or(0);
                         let pct = bytes_transferred
                             .saturating_mul(100)
                             .checked_div(total_bytes)
                             .unwrap_or(100)
                             .min(100) as i32;
-                        update_transfer_progress(&ui, transfer_id as i32, file_name, pct, outbound);
+                        update_transfer_progress(&ui, ui_id, file_name, pct, outbound);
                     }
                     NetEvent::PeerAvatarUpdated { .. } => {}
                     NetEvent::FileTransferCompleted {
@@ -15134,6 +15574,19 @@ fn run() -> Result<()> {
                         saved_path,
                         outbound,
                     } => {
+                        let ui_id = tids_ui
+                            .lock()
+                            .map(|mut r| r.register_or_get(transfer_id))
+                            .unwrap_or(0);
+                        info!(
+                            transfer_id,
+                            ui_id,
+                            peer = %peer_id.short_hex(),
+                            file_count,
+                            is_folder,
+                            outbound,
+                            "Transferencia mostrada como completada en UI"
+                        );
                         let saved_path_str = saved_path
                             .as_ref()
                             .map(|p| p.to_string_lossy().into_owned())
@@ -15141,7 +15594,7 @@ fn run() -> Result<()> {
                         upsert_transfer(
                             &ui,
                             TransferItem {
-                                transfer_id: transfer_id as i32,
+                                transfer_id: ui_id,
                                 title: summary_name.clone().into(),
                                 progress_percent: 100,
                                 status_text: if outbound {
@@ -15238,11 +15691,35 @@ fn run() -> Result<()> {
                         transfer_id,
                         reason,
                     } => {
+                        let ui_id = tids_ui
+                            .lock()
+                            .map(|mut r| {
+                                if transfer_id == 0 {
+                                    r.alloc_ephemeral_ui_id()
+                                } else {
+                                    r.register_or_get(transfer_id)
+                                }
+                            })
+                            .unwrap_or(0);
+                        warn!(transfer_id, ui_id, reason = %reason, "Transferencia fallida");
+                        let preserved_title = ui
+                            .get_transfers()
+                            .as_any()
+                            .downcast_ref::<VecModel<TransferItem>>()
+                            .and_then(|model| {
+                                (0..model.row_count()).find_map(|i| {
+                                    model
+                                        .row_data(i)
+                                        .filter(|row| row.transfer_id == ui_id)
+                                        .map(|row| row.title)
+                                })
+                            })
+                            .unwrap_or_else(|| format!("Transferencia #{ui_id}").into());
                         upsert_transfer(
                             &ui,
                             TransferItem {
-                                transfer_id: transfer_id as i32,
-                                title: format!("Transferencia #{transfer_id}").into(),
+                                transfer_id: ui_id,
+                                title: preserved_title,
                                 progress_percent: 0,
                                 status_text: reason.into(),
                                 saved_path: "".into(),
@@ -16291,10 +16768,11 @@ fn run() -> Result<()> {
                                     );
                                     let next_level = rs.adaptive.level();
                                     if next_level != prev_level {
-                                        debug!(
+                                        info!(
                                             session_id,
                                             prev_level,
                                             next_level,
+                                            is_hw,
                                             decoded_fps,
                                             decode_ms_avg,
                                             queue_len,
@@ -16670,11 +17148,74 @@ fn run() -> Result<()> {
                                     if let Err(err) = copy_text_to_clipboard(&clean) {
                                         warn!(error = %err, "No se pudo aplicar portapapeles remoto");
                                     } else {
-                                        debug!(
+                                        info!(
                                             session_id,
                                             peer = %short,
                                             bytes = clean.len(),
-                                            "Portapapeles remoto aplicado con anti-bucle BLAKE3"
+                                            "Portapapeles remoto de texto aplicado"
+                                        );
+                                    }
+                                }
+                            }
+                            RemoteControlPayload::ClipboardImageSync {
+                                session_id,
+                                width,
+                                height,
+                                rle_rgba,
+                            } => {
+                                let wire_bytes = rle_rgba.len();
+                                let accepted = remote_ui.lock().ok().and_then(|mut rs| {
+                                    if !remote_matches_peer_and_session(&rs, from_peer, session_id)
+                                        || rs
+                                            .ctrl
+                                            .authorize_clipboard_image_sync(
+                                                &short,
+                                                session_id,
+                                                width,
+                                                height,
+                                                &rle_rgba,
+                                            )
+                                            .is_err()
+                                    {
+                                        warn!(
+                                            session_id,
+                                            peer = %short,
+                                            width,
+                                            height,
+                                            wire_bytes,
+                                            "Sincronización de imagen en portapapeles remoto rechazada"
+                                        );
+                                        return None;
+                                    }
+                                    match rs.clipboard_tracker.accept_incoming_image(
+                                        width,
+                                        height,
+                                        &rle_rgba,
+                                    ) {
+                                        Ok(Some(res)) => Some(res),
+                                        Ok(None) => None,
+                                        Err(msg) => {
+                                            warn!(
+                                                session_id,
+                                                peer = %short,
+                                                err = %msg,
+                                                "Imagen de portapapeles remoto inválida"
+                                            );
+                                            None
+                                        }
+                                    }
+                                });
+                                if let Some((w, h, rgba)) = accepted {
+                                    if let Err(err) = copy_image_to_clipboard(w, h, &rgba) {
+                                        warn!(error = %err, "No se pudo aplicar imagen remota en portapapeles");
+                                    } else {
+                                        info!(
+                                            session_id,
+                                            peer = %short,
+                                            width = w,
+                                            height = h,
+                                            wire_bytes,
+                                            "Imagen de portapapeles remoto aplicada con anti-bucle BLAKE3"
                                         );
                                     }
                                 }
@@ -17773,5 +18314,26 @@ mod ui_regression_tests {
         assert!(main_rs.contains("snapshot::run_snapshots(snapshot_dir)"));
         assert!(ci_yml.contains("--snapshot"));
         assert!(ci_yml.contains("laneco-ui-snapshots"));
+    }
+
+    #[test]
+    fn transfer_id_registry_maps_full_64bit_wire_ids_losslessly() {
+        let mut reg = TransferIdRegistry::default();
+        let hi_a: u64 = (0x7FFF_1234_u64 << 32) | 10;
+        let hi_b: u64 = (0x0001_ABCD_u64 << 32) | 10;
+        // Sin este registro, `as i32` colisionaría en 10 y truncaría los bits altos.
+        assert_eq!(hi_a as i32, hi_b as i32);
+
+        let ui_a = reg.register_or_get(hi_a);
+        let ui_b = reg.register_or_get(hi_b);
+        assert_ne!(ui_a, ui_b);
+        assert!(ui_a > 0 && ui_b > 0);
+        assert_eq!(reg.register_or_get(hi_a), ui_a);
+        assert_eq!(reg.resolve(ui_a), Some(hi_a));
+        assert_eq!(reg.resolve(ui_b), Some(hi_b));
+
+        assert_eq!(reg.remove_ui(ui_a), Some(hi_a));
+        assert_eq!(reg.resolve(ui_a), None);
+        assert_eq!(reg.resolve(ui_b), Some(hi_b));
     }
 }

@@ -315,7 +315,7 @@ fn reset_snapshot_state(ui: &MainWindow, theme: SnapshotTheme) {
     ui.set_remote_blocked_summary("Ninguno".into());
     ui.set_remote_codec_note("AV1 HW disponible · respaldo HEVC / H.264".into());
     ui.set_performance_profile_status("Automático".into());
-    ui.set_app_build_label("LanEco v0.2.3 · snapshot (demo)".into());
+    ui.set_app_build_label("LanEco v0.2.4 · snapshot (demo)".into());
     ui.set_chat_font_px(14.0);
     ui.set_layout_style(1);
     ui.set_show_avatars_in_chat(true);
@@ -369,7 +369,7 @@ fn reset_snapshot_state(ui: &MainWindow, theme: SnapshotTheme) {
     ui.set_channel_topic("Coordinación general del equipo (datos ficticios)".into());
     ui.set_private_target_id("".into());
     ui.set_private_target_nick("".into());
-    ui.set_pinned_banner_text("Reunión semanal hoy a las 16:00 · Revisión de versión 0.2.3".into());
+    ui.set_pinned_banner_text("Reunión semanal hoy a las 16:00 · Revisión de versión 0.2.4".into());
     ui.set_pinned_banner_count(1);
 
     ui.set_settings(build_demo_settings(theme));

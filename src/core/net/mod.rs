@@ -1284,19 +1284,28 @@ impl P2pEngine {
                                 });
                             }
                             NetCommand::RespondFileOffer { transfer_id, accept, reject_reason } => {
-                                handle_file_offer_response(
+                                let handled = handle_file_offer_response(
                                     &state,
                                     transfer_id,
                                     accept,
                                     reject_reason,
                                 )
                                 .await;
+                                info!(
+                                    transfer_id,
+                                    accept,
+                                    handled,
+                                    "Comando RespondFileOffer procesado"
+                                );
                             }
                             NetCommand::PauseTransfer { transfer_id, paused } => {
                                 if let Some(ctrl) =
                                     state.transfer_controls.read().await.get(&transfer_id)
                                 {
                                     ctrl.set_paused(paused);
+                                    info!(transfer_id, paused, "Estado de pausa de transferencia actualizado");
+                                } else {
+                                    warn!(transfer_id, paused, "PauseTransfer sobre transferencia inexistente o finalizada");
                                 }
                             }
                             NetCommand::CancelTransfer { transfer_id } => {
@@ -1304,6 +1313,9 @@ impl P2pEngine {
                                     state.transfer_controls.read().await.get(&transfer_id)
                                 {
                                     ctrl.cancel();
+                                    info!(transfer_id, "Transferencia cancelada por comando");
+                                } else {
+                                    warn!(transfer_id, "CancelTransfer sobre transferencia inexistente o finalizada");
                                 }
                             }
                             NetCommand::UpdatePresence { nickname, status, status_message } => {
@@ -1575,6 +1587,7 @@ impl P2pEngine {
                                 send_to_peer(&state, target_peer, env).await;
                             }
                             NetCommand::SendDropzoneClipboard { text } => {
+                                let text_bytes = text.len();
                                 let env = WireEnvelope {
                                     protocol_version: PROTOCOL_VERSION,
                                     msg_id: state.next_id(),
@@ -1591,6 +1604,11 @@ impl P2pEngine {
                                         .map(|p| p.outbound_tx.clone())
                                         .collect()
                                 };
+                                info!(
+                                    text_bytes,
+                                    trusted_count = trusted_senders.len(),
+                                    "Enviando portapapeles de texto compartido a contactos de confianza"
+                                );
                                 for tx in trusted_senders {
                                     try_send_envelope(&tx, env.clone(), "DropzoneClipboard");
                                 }

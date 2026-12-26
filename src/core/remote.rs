@@ -46,6 +46,12 @@ pub const REMOTE_FLAG_RAW_FALLBACK: u8 = 1 << 3;
 
 /// Tamaño máximo permitido para sincronizar texto plano UTF-8 del portapapeles (64 KiB).
 pub const MAX_CLIPBOARD_SYNC_BYTES: usize = 64 * 1024;
+/// Tamaño máximo comprimido en red para sincronizar una imagen del portapapeles (2 MiB).
+pub const MAX_CLIPBOARD_IMAGE_WIRE_BYTES: usize = 2 * 1024 * 1024;
+/// Dimensión máxima admitida por lado para sincronizar una imagen de portapapeles.
+pub const MAX_CLIPBOARD_IMAGE_DIM: u32 = 4096;
+/// Tamaño máximo descomprimido (RGBA 32bpp) permitido para portapapeles remoto (16 MiB).
+pub const MAX_CLIPBOARD_IMAGE_RGBA_BYTES: usize = 16 * 1024 * 1024;
 
 /// Número máximo de eventos de entrada permitidos en un único lote de red.
 pub const MAX_INPUT_BATCH_EVENTS: usize = 64;
@@ -573,16 +579,19 @@ pub fn format_remote_telemetry_suffix(
     parts.join(" · ")
 }
 
-const ADAPTIVE_STARTUP_GRACE: Duration = Duration::from_millis(1500);
-const ADAPTIVE_DEGRADE_COOLDOWN: Duration = Duration::from_millis(800);
-const ADAPTIVE_RECOVER_COOLDOWN: Duration = Duration::from_millis(1000);
-const ADAPTIVE_DEGRADE_STREAK: u8 = 2;
-const ADAPTIVE_RECOVER_STREAK: u8 = 2;
+const ADAPTIVE_STARTUP_GRACE: Duration = Duration::from_secs(4);
+const ADAPTIVE_DEGRADE_COOLDOWN: Duration = Duration::from_secs(6);
+const ADAPTIVE_RECOVER_COOLDOWN: Duration = Duration::from_secs(15);
+const ADAPTIVE_DEGRADE_SUSTAIN: Duration = Duration::from_secs(4);
+const ADAPTIVE_RECOVER_SUSTAIN: Duration = Duration::from_secs(10);
+const ADAPTIVE_DEGRADE_STREAK: u8 = 3;
+const ADAPTIVE_RECOVER_STREAK: u8 = 5;
 const ADAPTIVE_STATIC_FPS_THRESHOLD: u32 = 10;
 const ADAPTIVE_HW_ACTIVE_FPS_LOW: u32 = 45;
+const ADAPTIVE_DROPPED_DELTA_PRESSURE: u64 = 3;
 // `decode_ms_avg` viaja en décimas de milisegundo para mantener compatibilidad en red.
-const ADAPTIVE_SW_DECODE_CONGESTED_TENTHS: u32 = 280; // 28.0 ms
-const ADAPTIVE_HW_DECODE_CONGESTED_TENTHS: u32 = 220; // 22.0 ms
+const ADAPTIVE_SW_DECODE_CONGESTED_TENTHS: u32 = 300; // 30.0 ms
+const ADAPTIVE_HW_DECODE_CONGESTED_TENTHS: u32 = 240; // 24.0 ms
 const ADAPTIVE_DECODE_HEALTHY_TENTHS: u32 = 120; // 12.0 ms
 
 /// Muestra real enviada por el visor para el controlador adaptativo de vídeo.
@@ -596,13 +605,16 @@ pub struct AdaptiveFeedback {
     pub rtt_ms: u32,
 }
 
-/// Controlador adaptativo en lazo cerrado: prioriza fluidez y baja latencia en SW y ≥60 fps en HW.
+/// Controlador adaptativo con histéresis real: sostiene 60 fps bajando primero bitrate (sin
+/// reiniciar codificador/decodificador), luego resolución, y solo baja FPS como último recurso.
 #[derive(Debug, Clone)]
 pub struct AdaptiveVideoController {
     level: u8,
     started_at: Instant,
     last_adjust: Instant,
     last_dropped_total: Option<u64>,
+    bad_since: Option<Instant>,
+    good_since: Option<Instant>,
     bad_streak: u8,
     good_streak: u8,
 }
@@ -620,6 +632,8 @@ impl AdaptiveVideoController {
             started_at: now,
             last_adjust: now,
             last_dropped_total: None,
+            bad_since: None,
+            good_since: None,
             bad_streak: 0,
             good_streak: 0,
         }
@@ -630,7 +644,7 @@ impl AdaptiveVideoController {
     }
 
     /// Ajusta el escalón de degradación (0 = óptimo, 6 = mínima carga) según feedback real.
-    /// Distingue pantalla quieta (DXGI no emite si no hay cambios) de congestión real.
+    /// Exige condición sostenida varios segundos + enfriamiento amplio para evitar oscilaciones.
     pub fn apply_feedback(&mut self, fb: AdaptiveFeedback, now: Instant) {
         let dropped_delta = match self.last_dropped_total {
             Some(prev) => fb.dropped_total.saturating_sub(prev),
@@ -639,14 +653,19 @@ impl AdaptiveVideoController {
         self.last_dropped_total = Some(fb.dropped_total);
 
         if now.duration_since(self.started_at) < ADAPTIVE_STARTUP_GRACE {
+            self.bad_since = None;
+            self.good_since = None;
             self.bad_streak = 0;
             self.good_streak = 0;
             return;
         }
 
-        let has_backpressure = fb.queue_len >= 2 || fb.rtt_ms >= 90 || dropped_delta > 0;
+        let has_backpressure = fb.queue_len >= 2
+            || fb.rtt_ms >= 90
+            || dropped_delta >= ADAPTIVE_DROPPED_DELTA_PRESSURE;
         let static_screen = fb.decoded_fps <= ADAPTIVE_STATIC_FPS_THRESHOLD && !has_backpressure;
         if static_screen {
+            self.bad_since = None;
             self.bad_streak = 0;
             return;
         }
@@ -654,13 +673,15 @@ impl AdaptiveVideoController {
         let decode_pressure = if fb.is_hw_pair {
             fb.decode_ms_avg_tenths >= ADAPTIVE_HW_DECODE_CONGESTED_TENTHS
                 && (fb.queue_len >= 1
-                    || dropped_delta > 0
+                    || dropped_delta >= ADAPTIVE_DROPPED_DELTA_PRESSURE
                     || fb.decoded_fps < ADAPTIVE_HW_ACTIVE_FPS_LOW)
         } else {
             fb.decode_ms_avg_tenths >= ADAPTIVE_SW_DECODE_CONGESTED_TENTHS
         };
-        let congested =
-            fb.queue_len >= 3 || fb.rtt_ms >= 90 || dropped_delta > 0 || decode_pressure;
+        let congested = fb.queue_len >= 3
+            || fb.rtt_ms >= 90
+            || dropped_delta >= ADAPTIVE_DROPPED_DELTA_PRESSURE
+            || decode_pressure;
         let healthy = fb.queue_len <= 1
             && fb.rtt_ms <= 35
             && dropped_delta == 0
@@ -668,35 +689,46 @@ impl AdaptiveVideoController {
 
         let elapsed = now.duration_since(self.last_adjust);
         if congested {
+            self.good_since = None;
             self.good_streak = 0;
-            if elapsed < ADAPTIVE_DEGRADE_COOLDOWN {
-                return;
-            }
+            let since = *self.bad_since.get_or_insert(now);
             self.bad_streak = self.bad_streak.saturating_add(1);
-            if self.bad_streak >= ADAPTIVE_DEGRADE_STREAK && self.level < 6 {
+            if elapsed >= ADAPTIVE_DEGRADE_COOLDOWN
+                && now.duration_since(since) >= ADAPTIVE_DEGRADE_SUSTAIN
+                && self.bad_streak >= ADAPTIVE_DEGRADE_STREAK
+                && self.level < 6
+            {
                 self.level += 1;
+                self.bad_since = None;
                 self.bad_streak = 0;
                 self.last_adjust = now;
             }
         } else if healthy {
+            self.bad_since = None;
             self.bad_streak = 0;
-            if elapsed < ADAPTIVE_RECOVER_COOLDOWN {
-                return;
-            }
+            let since = *self.good_since.get_or_insert(now);
             self.good_streak = self.good_streak.saturating_add(1);
-            if self.good_streak >= ADAPTIVE_RECOVER_STREAK && self.level > 0 {
+            if elapsed >= ADAPTIVE_RECOVER_COOLDOWN
+                && now.duration_since(since) >= ADAPTIVE_RECOVER_SUSTAIN
+                && self.good_streak >= ADAPTIVE_RECOVER_STREAK
+                && self.level > 0
+            {
                 self.level -= 1;
+                self.good_since = None;
                 self.good_streak = 0;
                 self.last_adjust = now;
             }
         } else {
+            self.bad_since = None;
+            self.good_since = None;
             self.bad_streak = 0;
             self.good_streak = 0;
         }
     }
 
-    /// Aplica el escalón actual a `(w, h, fps, kbps)` bajando resolución y bitrate antes que FPS.
-    /// Escalera de FPS: `60 -> 30 -> 20 -> 15` (solo baja FPS tras agotar los escalones de resolución).
+    /// Aplica el escalón actual a `(w, h, fps, kbps)`.
+    /// Nivel 1 baja **solo bitrate** (sin reiniciar codificador/decodificador); niveles 2–4
+    /// reducen resolución manteniendo 60 fps en HW; niveles 5–6 bajan FPS como último recurso.
     pub fn scale_limits(
         &self,
         base_w: u32,
@@ -708,19 +740,19 @@ impl AdaptiveVideoController {
         let [fps_60, fps_30, fps_20, fps_15] = ALLOWED_FPS_LADDER;
         let (res_mul, fps_cap, br_mul) = match (self.level, is_hw_pair) {
             (0, true) => (1.00f32, base_fps.clamp(fps_15, fps_60), 1.00f32),
-            (1, true) => (0.85, base_fps.min(fps_60), 0.75),
-            (2, true) => (0.72, base_fps.min(fps_60), 0.55),
-            (3, true) => (0.55, base_fps.min(fps_60), 0.40),
-            (4, true) => (0.50, base_fps.min(fps_30), 0.30),
-            (5, true) => (0.45, base_fps.min(fps_20), 0.24),
-            (_, true) => (0.40, base_fps.min(fps_15), 0.18),
-            (0, false) => (1.00, base_fps.min(fps_30), 1.00),
-            (1, false) => (0.75, base_fps.min(fps_30), 0.70),
-            (2, false) => (0.62, base_fps.min(fps_20), 0.50),
-            (3, false) => (0.50, base_fps.min(fps_15), 0.38),
-            (4, false) => (0.50, base_fps.min(fps_15), 0.32),
-            (5, false) => (0.45, base_fps.min(fps_15), 0.26),
-            (_, false) => (0.40, base_fps.min(fps_15), 0.22),
+            (1, true) => (1.00, base_fps.min(fps_60), 0.72),
+            (2, true) => (0.85, base_fps.min(fps_60), 0.55),
+            (3, true) => (0.72, base_fps.min(fps_60), 0.42),
+            (4, true) => (0.58, base_fps.min(fps_60), 0.32),
+            (5, true) => (0.50, base_fps.min(fps_30), 0.24),
+            (_, true) => (0.42, base_fps.min(fps_15), 0.18),
+            (0, false) => (1.00, base_fps.min(fps_60), 1.00),
+            (1, false) => (1.00, base_fps.min(fps_60), 0.72),
+            (2, false) => (0.80, base_fps.min(fps_60), 0.55),
+            (3, false) => (0.68, base_fps.min(fps_30), 0.42),
+            (4, false) => (0.56, base_fps.min(fps_30), 0.32),
+            (5, false) => (0.48, base_fps.min(fps_20), 0.24),
+            (_, false) => (0.42, base_fps.min(fps_15), 0.18),
         };
         let out_w = (((base_w as f32) * res_mul).round() as u32 & !1).max(480);
         let out_h = (((base_h as f32) * res_mul).round() as u32 & !1).max(270);
@@ -1029,6 +1061,13 @@ pub enum RemoteControlPayload {
         session_id: u64,
         monitor_count: u8,
         active_index: u8,
+    },
+    /// Sincronización de imagen del portapapeles codificada en RLE RGBA sin pérdida (requiere permiso explícito).
+    ClipboardImageSync {
+        session_id: u64,
+        width: u32,
+        height: u32,
+        rle_rgba: Vec<u8>,
     },
 }
 
@@ -2378,6 +2417,70 @@ impl RemoteSessionController {
             ),
         }
     }
+
+    /// Autoriza sincronización de imagen del portapapeles validando permiso activo, dimensiones y límite de red.
+    pub fn authorize_clipboard_image_sync(
+        &self,
+        expected_peer_short: &str,
+        session_id: u64,
+        width: u32,
+        height: u32,
+        wire_bytes: &[u8],
+    ) -> Result<(), String> {
+        self.authorize_clipboard_image_sync_at(
+            expected_peer_short,
+            session_id,
+            width,
+            height,
+            wire_bytes,
+            Instant::now(),
+        )
+    }
+
+    /// Variante con reloj explícito para validar sincronización de imagen del portapapeles remoto.
+    pub fn authorize_clipboard_image_sync_at(
+        &self,
+        expected_peer_short: &str,
+        session_id: u64,
+        width: u32,
+        height: u32,
+        wire_bytes: &[u8],
+        now: Instant,
+    ) -> Result<(), String> {
+        let Some(rgba_len) = expected_rgba_len(width, height) else {
+            return Err("Dimensiones inválidas para imagen de portapapeles remoto.".to_string());
+        };
+        if rgba_len > MAX_CLIPBOARD_IMAGE_RGBA_BYTES {
+            return Err("La imagen del portapapeles supera el límite de 16 MiB.".to_string());
+        }
+        if wire_bytes.is_empty() || wire_bytes.len() > MAX_CLIPBOARD_IMAGE_WIRE_BYTES {
+            return Err("La imagen del portapapeles supera el límite de 2 MiB en red.".to_string());
+        }
+        match &self.state {
+            RemoteSessionState::ActiveSharing {
+                session_id: sid,
+                peer_short_id,
+                control: RemoteControlState::Active { perms, expires_at },
+                ..
+            }
+            | RemoteSessionState::ActiveViewing {
+                session_id: sid,
+                peer_short_id,
+                control: RemoteControlState::Active { perms, expires_at },
+                ..
+            } if *sid == session_id
+                && now < *expires_at
+                && peer_short_id.eq_ignore_ascii_case(expected_peer_short)
+                && perms.allow_clipboard =>
+            {
+                Ok(())
+            }
+            _ => Err(
+                "Imagen de portapapeles remoto rechazada: no se concedió permiso para sincronizarlo."
+                    .to_string(),
+            ),
+        }
+    }
 }
 
 /// Resultado explícito de insertar un frame en la ranura de último frame.
@@ -2807,14 +2910,138 @@ impl RemoteInputCoalescer {
 
 /// Calcula el hash BLAKE3 del texto del portapapeles para evitar bucles de eco bidireccionales.
 pub fn hash_clipboard_text(text: &str) -> [u8; 32] {
-    *blake3::hash(text.as_bytes()).as_bytes()
+    let mut h = blake3::Hasher::new();
+    h.update(b"TXT:");
+    h.update(text.as_bytes());
+    *h.finalize().as_bytes()
 }
 
-/// Controlador anti-bucle para sincronización bidireccional segura de texto UTF-8 del portapapeles.
+/// Calcula el hash BLAKE3 de una imagen RGBA del portapapeles para anti-bucle bidireccional.
+pub fn hash_clipboard_image(width: u32, height: u32, rgba: &[u8]) -> [u8; 32] {
+    let mut h = blake3::Hasher::new();
+    h.update(b"IMG:");
+    h.update(&width.to_le_bytes());
+    h.update(&height.to_le_bytes());
+    h.update(rgba);
+    *h.finalize().as_bytes()
+}
+
+fn expected_rgba_len(width: u32, height: u32) -> Option<usize> {
+    if width == 0
+        || height == 0
+        || width > MAX_CLIPBOARD_IMAGE_DIM
+        || height > MAX_CLIPBOARD_IMAGE_DIM
+    {
+        return None;
+    }
+    (width as usize)
+        .checked_mul(height as usize)?
+        .checked_mul(4)
+}
+
+/// Comprime píxeles RGBA 32bpp con PackBits sin pérdida por píxel y valida el tope de red.
+pub fn encode_clipboard_rgba_rle(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, String> {
+    let expected = expected_rgba_len(width, height)
+        .ok_or_else(|| "Dimensiones de imagen de portapapeles fuera de rango.".to_string())?;
+    if expected > MAX_CLIPBOARD_IMAGE_RGBA_BYTES || rgba.len() != expected {
+        return Err("La imagen del portapapeles supera el límite de 16 MiB.".to_string());
+    }
+    let pixels = expected / 4;
+    let mut out = Vec::with_capacity((expected / 4).min(MAX_CLIPBOARD_IMAGE_WIRE_BYTES));
+    let mut i = 0usize;
+    while i < pixels {
+        let px_off = i * 4;
+        let px = &rgba[px_off..px_off + 4];
+        let mut run = 1usize;
+        while run < 129 && i + run < pixels {
+            let next_off = (i + run) * 4;
+            if &rgba[next_off..next_off + 4] == px {
+                run += 1;
+            } else {
+                break;
+            }
+        }
+        if run >= 2 {
+            out.push((128 + (run - 2)) as u8);
+            out.extend_from_slice(px);
+            i += run;
+        } else {
+            let lit_start = i;
+            let mut lit = 1usize;
+            i += 1;
+            while lit < 128 && i < pixels {
+                if i + 1 < pixels {
+                    let a = &rgba[i * 4..i * 4 + 4];
+                    let b = &rgba[(i + 1) * 4..(i + 1) * 4 + 4];
+                    if a == b {
+                        break;
+                    }
+                }
+                lit += 1;
+                i += 1;
+            }
+            out.push((lit - 1) as u8);
+            out.extend_from_slice(&rgba[lit_start * 4..(lit_start + lit) * 4]);
+        }
+        if out.len() > MAX_CLIPBOARD_IMAGE_WIRE_BYTES {
+            return Err("La imagen del portapapeles comprimida supera 2 MiB.".to_string());
+        }
+    }
+    Ok(out)
+}
+
+/// Decodifica una imagen PackBits RGBA RLE comprobando cotas exactas sin asignaciones desbordadas.
+pub fn decode_clipboard_rgba_rle(
+    width: u32,
+    height: u32,
+    rle_rgba: &[u8],
+) -> Result<Vec<u8>, String> {
+    let expected = expected_rgba_len(width, height)
+        .ok_or_else(|| "Dimensiones de imagen de portapapeles inválidas.".to_string())?;
+    if expected > MAX_CLIPBOARD_IMAGE_RGBA_BYTES {
+        return Err("La imagen del portapapeles supera el límite de 16 MiB.".to_string());
+    }
+    if rle_rgba.is_empty() || rle_rgba.len() > MAX_CLIPBOARD_IMAGE_WIRE_BYTES {
+        return Err("Carga RLE de portapapeles fuera de rango.".to_string());
+    }
+    let mut out = Vec::with_capacity(expected);
+    let mut idx = 0usize;
+    while idx < rle_rgba.len() {
+        let tag = rle_rgba[idx];
+        idx += 1;
+        if tag < 128 {
+            let count_px = usize::from(tag) + 1;
+            let byte_len = count_px * 4;
+            if idx + byte_len > rle_rgba.len() || out.len() + byte_len > expected {
+                return Err("Imagen RLE corrupta o truncada (literal).".to_string());
+            }
+            out.extend_from_slice(&rle_rgba[idx..idx + byte_len]);
+            idx += byte_len;
+        } else {
+            let count_px = usize::from(tag - 128) + 2;
+            if idx + 4 > rle_rgba.len() || out.len() + count_px * 4 > expected {
+                return Err("Imagen RLE corrupta o truncada (repetición).".to_string());
+            }
+            let px = &rle_rgba[idx..idx + 4];
+            idx += 4;
+            for _ in 0..count_px {
+                out.extend_from_slice(px);
+            }
+        }
+    }
+    if out.len() != expected {
+        return Err("Longitud final de imagen RLE no coincide con width*height.".to_string());
+    }
+    Ok(out)
+}
+
+/// Controlador anti-bucle para sincronización bidireccional segura de texto e imagen del portapapeles.
 #[derive(Debug, Default)]
 pub struct ClipboardSyncTracker {
     last_sent_hash: Option<[u8; 32]>,
     last_applied_hash: Option<[u8; 32]>,
+    last_sent_image_hash: Option<[u8; 32]>,
+    last_applied_image_hash: Option<[u8; 32]>,
 }
 
 impl ClipboardSyncTracker {
@@ -2825,6 +3052,8 @@ impl ClipboardSyncTracker {
     pub fn reset(&mut self) {
         self.last_sent_hash = None;
         self.last_applied_hash = None;
+        self.last_sent_image_hash = None;
+        self.last_applied_image_hash = None;
     }
 
     /// Valida un texto local antes de enviarlo al par. Devuelve `Ok(None)` si está vacío o ya
@@ -2859,6 +3088,44 @@ impl ClipboardSyncTracker {
         }
         self.last_applied_hash = Some(hash);
         Ok(Some(text.to_string()))
+    }
+
+    /// Comprime y filtra por anti-bucle BLAKE3 una imagen RGBA local antes de enviarla al par.
+    pub fn prepare_outgoing_image(
+        &mut self,
+        width: u32,
+        height: u32,
+        rgba: &[u8],
+    ) -> Result<Option<(u32, u32, Vec<u8>)>, String> {
+        let Some(expected) = expected_rgba_len(width, height) else {
+            return Err("Dimensiones de imagen inválidas para portapapeles.".to_string());
+        };
+        if rgba.len() != expected || expected > MAX_CLIPBOARD_IMAGE_RGBA_BYTES {
+            return Err("La imagen del portapapeles supera el límite de 16 MiB.".to_string());
+        }
+        let hash = hash_clipboard_image(width, height, rgba);
+        if self.last_applied_image_hash == Some(hash) || self.last_sent_image_hash == Some(hash) {
+            return Ok(None);
+        }
+        let rle = encode_clipboard_rgba_rle(width, height, rgba)?;
+        self.last_sent_image_hash = Some(hash);
+        Ok(Some((width, height, rle)))
+    }
+
+    /// Decodifica y filtra por anti-bucle BLAKE3 una imagen remota antes de copiarla al portapapeles.
+    pub fn accept_incoming_image(
+        &mut self,
+        width: u32,
+        height: u32,
+        rle_rgba: &[u8],
+    ) -> Result<Option<(u32, u32, Vec<u8>)>, String> {
+        let rgba = decode_clipboard_rgba_rle(width, height, rle_rgba)?;
+        let hash = hash_clipboard_image(width, height, &rgba);
+        if self.last_applied_image_hash == Some(hash) || self.last_sent_image_hash == Some(hash) {
+            return Ok(None);
+        }
+        self.last_applied_image_hash = Some(hash);
+        Ok(Some((width, height, rgba)))
     }
 }
 
@@ -3434,7 +3701,7 @@ mod tests {
             );
         }
         assert_eq!(ctrl.level(), 0);
-        // Congestión real requiere 2 muestras seguidas tras el periodo de gracia.
+        // Congestión real requiere condición sostenida (>= 4 s) y >= 3 muestras tras la gracia (4 s).
         let sw_bad = AdaptiveFeedback {
             is_hw_pair: false,
             decoded_fps: 20,
@@ -3445,59 +3712,53 @@ mod tests {
         };
         ctrl.apply_feedback(sw_bad, t0 + Duration::from_secs(9));
         assert_eq!(ctrl.level(), 0);
-        ctrl.apply_feedback(sw_bad, t0 + Duration::from_secs(10));
+        ctrl.apply_feedback(sw_bad, t0 + Duration::from_secs(11));
+        assert_eq!(ctrl.level(), 0);
+        ctrl.apply_feedback(sw_bad, t0 + Duration::from_secs(13));
         assert_eq!(ctrl.level(), 1);
-        let (w, h, fps, kbps) = ctrl.scale_limits(1280, 720, 30, 1_800, false);
-        assert!(w < 1280 && h < 720);
-        assert_eq!(fps, 30);
-        assert!(kbps < 1_800);
-        // En HW/HW se conservan 60 fps en niveles 0, 1 y 2 bajando resolución y bitrate primero.
+        // Nivel 1 baja SOLO bitrate (misma resolución, sin reiniciar codificador/decodificador).
+        let (w1, h1, fps1, kbps1) = ctrl.scale_limits(1280, 720, 30, 1_800, false);
+        assert_eq!((w1, h1, fps1), (1280, 720, 30));
+        assert!(kbps1 < 1_800);
+        // En HW/HW se conservan 60 fps en niveles 0..=4 bajando primero bitrate y luego resolución.
         let mut hw = AdaptiveVideoController::new(t0);
-        let mut t = t0 + Duration::from_secs(2);
-        for _ in 0..4 {
-            hw.apply_feedback(
-                AdaptiveFeedback {
-                    is_hw_pair: true,
-                    decoded_fps: 35,
-                    decode_ms_avg_tenths: 260,
-                    queue_len: 2,
-                    dropped_total: 0,
-                    rtt_ms: 10,
-                },
-                t,
-            );
-            t += Duration::from_secs(1);
+        let mut t = t0 + Duration::from_secs(6);
+        let hw_bad = AdaptiveFeedback {
+            is_hw_pair: true,
+            decoded_fps: 35,
+            decode_ms_avg_tenths: 260,
+            queue_len: 2,
+            dropped_total: 0,
+            rtt_ms: 10,
+        };
+        for _ in 0..2 {
+            for _ in 0..3 {
+                hw.apply_feedback(hw_bad, t);
+                t += Duration::from_secs(2);
+            }
+            t += Duration::from_secs(6);
         }
         assert_eq!(hw.level(), 2);
         let (hw_w, hw_h, hw_fps, hw_kbps) = hw.scale_limits(1366, 768, 60, 6_000, true);
         assert!(hw_w < 1366 && hw_h < 768);
         assert_eq!(hw_fps, 60);
         assert!(hw_kbps < 6_000);
-        // Recuperación tras 2 muestras sanas seguidas (con enfriamiento >= 1.0 s).
-        hw.apply_feedback(
-            AdaptiveFeedback {
-                is_hw_pair: true,
-                decoded_fps: 60,
-                decode_ms_avg_tenths: 80,
-                queue_len: 0,
-                dropped_total: 0,
-                rtt_ms: 10,
-            },
-            t,
-        );
-        t += Duration::from_millis(1_100);
+        // Recuperación exige sostener >= 10 s y enfriamiento >= 15 s desde el último ajuste.
+        let hw_good = AdaptiveFeedback {
+            is_hw_pair: true,
+            decoded_fps: 60,
+            decode_ms_avg_tenths: 80,
+            queue_len: 0,
+            dropped_total: 0,
+            rtt_ms: 10,
+        };
+        for _ in 0..4 {
+            hw.apply_feedback(hw_good, t);
+            t += Duration::from_secs(2);
+        }
         assert_eq!(hw.level(), 2);
-        hw.apply_feedback(
-            AdaptiveFeedback {
-                is_hw_pair: true,
-                decoded_fps: 60,
-                decode_ms_avg_tenths: 80,
-                queue_len: 0,
-                dropped_total: 0,
-                rtt_ms: 10,
-            },
-            t,
-        );
+        t += Duration::from_secs(6);
+        hw.apply_feedback(hw_good, t);
         assert_eq!(hw.level(), 1);
     }
 
@@ -3966,6 +4227,50 @@ mod tests {
             clip_a.prepare_outgoing("hola laneco").unwrap().as_deref(),
             Some("hola laneco")
         );
+
+        // Imagen RGBA en portapapeles remoto: compresión RLE + anti-bucle + límite de tamaño.
+        let mut rgba = vec![0u8; 32 * 32 * 4];
+        for (idx, px) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            *px = if idx < 512 {
+                [12, 34, 56, 255]
+            } else {
+                [(idx % 251) as u8, 200, 10, 255]
+            };
+        }
+        let (iw, ih, rle) = clip_a
+            .prepare_outgoing_image(32, 32, &rgba)
+            .unwrap()
+            .expect("primera imagen");
+        assert!(rle.len() < rgba.len());
+        assert!(
+            clip_a
+                .prepare_outgoing_image(32, 32, &rgba)
+                .unwrap()
+                .is_none()
+        );
+        let (dw, dh, decoded) = clip_b
+            .accept_incoming_image(iw, ih, &rle)
+            .unwrap()
+            .expect("decodificada en par");
+        assert_eq!((dw, dh), (32, 32));
+        assert_eq!(decoded, rgba);
+        // Reenviar la imagen recibida desde B hacia A debe ser bloqueado por anti-bucle.
+        assert!(
+            clip_b
+                .prepare_outgoing_image(32, 32, &decoded)
+                .unwrap()
+                .is_none()
+        );
+        // Serde del payload ClipboardImageSync.
+        let img_payload = RemoteControlPayload::ClipboardImageSync {
+            session_id: 99,
+            width: 32,
+            height: 32,
+            rle_rgba: rle,
+        };
+        let enc = postcard::to_allocvec(&img_payload).expect("encode img payload");
+        let dec: RemoteControlPayload = postcard::from_bytes(&enc).expect("decode img payload");
+        assert_eq!(dec, img_payload);
     }
 
     #[test]
@@ -4123,7 +4428,7 @@ mod tests {
     }
 
     #[test]
-    fn adaptive_ladder_preserves_60fps_then_30_20_15() {
+    fn adaptive_ladder_preserves_60fps_then_30_15() {
         let t0 = Instant::now();
         let mut hw = AdaptiveVideoController::new(t0);
         let bad = AdaptiveFeedback {
@@ -4136,19 +4441,24 @@ mod tests {
         };
         let mut observed_hw = Vec::new();
         observed_hw.push(hw.scale_limits(1920, 1080, 60, 8_000, true));
-        let mut t = t0 + Duration::from_secs(5);
+        let mut t = t0 + Duration::from_secs(6);
         for _ in 0..6 {
             for _ in 0..ADAPTIVE_DEGRADE_STREAK {
                 hw.apply_feedback(bad, t);
-                t += Duration::from_secs(3);
+                t += Duration::from_secs(2);
             }
+            t += Duration::from_secs(6);
             observed_hw.push(hw.scale_limits(1920, 1080, 60, 8_000, true));
         }
         assert_eq!(hw.level(), 6);
         let fps_seq: Vec<u32> = observed_hw.iter().map(|x| x.2).collect();
-        assert_eq!(fps_seq, vec![60, 60, 60, 60, 30, 20, 15]);
-        assert!(observed_hw[3].0 < observed_hw[0].0);
-        assert!(observed_hw[3].3 < observed_hw[0].3);
+        assert_eq!(fps_seq, vec![60, 60, 60, 60, 60, 30, 15]);
+        // Nivel 1 baja solo bitrate sin tocar resolución (sin reinicio).
+        assert_eq!(observed_hw[1].0, observed_hw[0].0);
+        assert_eq!(observed_hw[1].1, observed_hw[0].1);
+        assert!(observed_hw[1].3 < observed_hw[0].3);
+        assert!(observed_hw[4].0 < observed_hw[0].0);
+        assert!(observed_hw[4].3 < observed_hw[0].3);
         for fps in fps_seq {
             assert!(ALLOWED_FPS_LADDER.contains(&fps));
         }
@@ -4157,6 +4467,35 @@ mod tests {
             format_remote_telemetry_suffix(12, 45, 2),
             "RTT 12 ms · dec 4.5 ms · adapt N2"
         );
+    }
+
+    #[test]
+    fn adaptive_hysteresis_prevents_rapid_oscillation() {
+        let t0 = Instant::now();
+        let mut ctrl = AdaptiveVideoController::new(t0);
+        let bad = AdaptiveFeedback {
+            is_hw_pair: true,
+            decoded_fps: 38,
+            decode_ms_avg_tenths: 260,
+            queue_len: 3,
+            dropped_total: 0,
+            rtt_ms: 110,
+        };
+        let good = AdaptiveFeedback {
+            is_hw_pair: true,
+            decoded_fps: 60,
+            decode_ms_avg_tenths: 70,
+            queue_len: 0,
+            dropped_total: 0,
+            rtt_ms: 10,
+        };
+        // Alternar muestras malas/buenas cada segundo nunca debe cambiar de escalón.
+        let mut t = t0 + Duration::from_secs(6);
+        for i in 0..30 {
+            ctrl.apply_feedback(if i % 2 == 0 { bad } else { good }, t);
+            t += Duration::from_secs(1);
+            assert_eq!(ctrl.level(), 0);
+        }
     }
 
     #[test]

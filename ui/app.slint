@@ -149,7 +149,7 @@ export component MainWindow inherits Window {
     in-out property <string> config-warning-banner: "";
     in property <string> performance-profile-status: "Automático";
     in property <bool> draft-is-exact-command: false;
-    in property <string> app-build-label: "LanEco v0.2.3 · local (dev)";
+    in property <string> app-build-label: "LanEco v0.2.4 · local (dev)";
     in property <[SlashCommandItem]> slash-suggestions: [];
     in-out property <[ExplorerPeerItem]> explorer-peers: [];
     in-out property <bool> explorer-has-selection: false;
@@ -259,6 +259,7 @@ export component MainWindow inherits Window {
     callback attach-folder-clicked(string);
     callback attach-audio-clicked(string);
     callback paste-screenshot-clicked(string);
+    callback try-paste-clipboard-image(string) -> bool;
     callback start-voice-record();
     callback stop-voice-record();
     callback cancel-voice-record();
@@ -1088,6 +1089,7 @@ export component MainWindow inherits Window {
                 attach-folder-clicked(pid) => { root.attach-folder-clicked(pid); }
                 attach-audio-clicked(pid) => { root.attach-audio-clicked(pid); }
                 paste-screenshot-clicked(pid) => { root.paste-screenshot-clicked(pid); }
+                try-paste-clipboard-image(pid) => { return root.try-paste-clipboard-image(pid); }
                 start-voice-record => { root.start-voice-record(); }
                 stop-voice-record => { root.stop-voice-record(); }
                 cancel-voice-record => { root.cancel-voice-record(); }

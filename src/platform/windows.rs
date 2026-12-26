@@ -389,56 +389,138 @@ pub fn resolve_profile_paths(force_portable: bool, profile: &str) -> Result<Prof
     })
 }
 
-pub fn save_clipboard_image_to_temp(profile_dir: &Path) -> Result<PathBuf> {
+#[derive(Debug, Clone)]
+pub struct ClipboardImageRgba {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+const MAX_LOCAL_CLIPBOARD_IMAGE_DIM: u32 = 8192;
+const MAX_LOCAL_CLIPBOARD_RGBA_BYTES: usize = 64 * 1024 * 1024;
+
+pub fn read_clipboard_image_rgba() -> Result<ClipboardImageRgba> {
     let mut clipboard =
         arboard::Clipboard::new().context("No se pudo acceder al portapapeles de Windows")?;
     let img = clipboard
         .get_image()
         .context("No hay ninguna captura/imagen en el portapapeles")?;
-
-    let w = img.width as u32;
-    let h = img.height as u32;
-    let row_bytes = (w * 3).div_ceil(4) * 4;
-    let pixel_data_size = row_bytes * h;
-    let file_size = 54 + pixel_data_size;
-
-    let mut bmp = Vec::with_capacity(file_size as usize);
-    bmp.extend_from_slice(b"BM");
-    bmp.extend_from_slice(&file_size.to_le_bytes());
-    bmp.extend_from_slice(&0u32.to_le_bytes());
-    bmp.extend_from_slice(&54u32.to_le_bytes());
-    bmp.extend_from_slice(&40u32.to_le_bytes());
-    bmp.extend_from_slice(&(w as i32).to_le_bytes());
-    bmp.extend_from_slice(&(h as i32).to_le_bytes());
-    bmp.extend_from_slice(&1u16.to_le_bytes());
-    bmp.extend_from_slice(&24u16.to_le_bytes());
-    bmp.extend_from_slice(&0u32.to_le_bytes());
-    bmp.extend_from_slice(&pixel_data_size.to_le_bytes());
-    bmp.extend_from_slice(&2835i32.to_le_bytes());
-    bmp.extend_from_slice(&2835i32.to_le_bytes());
-    bmp.extend_from_slice(&0u32.to_le_bytes());
-    bmp.extend_from_slice(&0u32.to_le_bytes());
-
-    let src = img.bytes.as_ref();
-    let pad = (row_bytes - w * 3) as usize;
-    for y in (0..h as usize).rev() {
-        for x in 0..w as usize {
-            let idx = (y * (w as usize) + x) * 4;
-            let r = src.get(idx).copied().unwrap_or(0);
-            let g = src.get(idx + 1).copied().unwrap_or(0);
-            let b = src.get(idx + 2).copied().unwrap_or(0);
-            bmp.extend_from_slice(&[b, g, r]);
-        }
-        bmp.resize(bmp.len() + pad, 0);
+    let w = u32::try_from(img.width).unwrap_or(0);
+    let h = u32::try_from(img.height).unwrap_or(0);
+    let expected = (w as usize)
+        .checked_mul(h as usize)
+        .and_then(|n| n.checked_mul(4))
+        .unwrap_or(0);
+    if w == 0
+        || h == 0
+        || w > MAX_LOCAL_CLIPBOARD_IMAGE_DIM
+        || h > MAX_LOCAL_CLIPBOARD_IMAGE_DIM
+        || expected == 0
+        || expected > MAX_LOCAL_CLIPBOARD_RGBA_BYTES
+        || img.bytes.len() < expected
+    {
+        return Err(anyhow!(
+            "Imagen del portapapeles con dimensiones inválidas ({}x{})",
+            img.width,
+            img.height
+        ));
     }
+    Ok(ClipboardImageRgba {
+        width: w,
+        height: h,
+        rgba: img.bytes[..expected].to_vec(),
+    })
+}
 
+pub fn copy_image_to_clipboard(width: u32, height: u32, rgba: &[u8]) -> Result<()> {
+    let expected = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|n| n.checked_mul(4))
+        .ok_or_else(|| anyhow!("Dimensiones inválidas para copiar imagen"))?;
+    if width == 0
+        || height == 0
+        || width > MAX_LOCAL_CLIPBOARD_IMAGE_DIM
+        || height > MAX_LOCAL_CLIPBOARD_IMAGE_DIM
+        || rgba.len() != expected
+    {
+        return Err(anyhow!("Búfer RGBA inválido al escribir en portapapeles"));
+    }
+    let mut clipboard =
+        arboard::Clipboard::new().context("No se pudo acceder al portapapeles de Windows")?;
+    clipboard
+        .set_image(arboard::ImageData {
+            width: width as usize,
+            height: height as usize,
+            bytes: std::borrow::Cow::Borrowed(rgba),
+        })
+        .context("No se pudo copiar imagen al portapapeles")
+}
+
+pub fn clipboard_has_image() -> bool {
+    read_clipboard_image_rgba().is_ok() || win32_impl::read_clipboard_png_raw().is_some()
+}
+
+pub fn save_clipboard_image_to_temp(profile_dir: &Path) -> Result<PathBuf> {
     let ts = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
+        .map(|d| d.as_millis())
         .unwrap_or(0);
-    let out_path = profile_dir.join(format!("captura_{ts}.bmp"));
-    fs::write(&out_path, bmp)?;
-    Ok(out_path)
+
+    if let Ok(img) = read_clipboard_image_rgba() {
+        let w = img.width;
+        let h = img.height;
+        let row_bytes = (w * 3).div_ceil(4) * 4;
+        let pixel_data_size = row_bytes
+            .checked_mul(h)
+            .ok_or_else(|| anyhow!("Tamaño de imagen excede límite BMP"))?;
+        let file_size = 54u32
+            .checked_add(pixel_data_size)
+            .ok_or_else(|| anyhow!("Archivo BMP excede límite de 32 bits"))?;
+
+        let mut bmp = Vec::with_capacity(file_size as usize);
+        bmp.extend_from_slice(b"BM");
+        bmp.extend_from_slice(&file_size.to_le_bytes());
+        bmp.extend_from_slice(&0u32.to_le_bytes());
+        bmp.extend_from_slice(&54u32.to_le_bytes());
+        bmp.extend_from_slice(&40u32.to_le_bytes());
+        bmp.extend_from_slice(&(w as i32).to_le_bytes());
+        bmp.extend_from_slice(&(h as i32).to_le_bytes());
+        bmp.extend_from_slice(&1u16.to_le_bytes());
+        bmp.extend_from_slice(&24u16.to_le_bytes());
+        bmp.extend_from_slice(&0u32.to_le_bytes());
+        bmp.extend_from_slice(&pixel_data_size.to_le_bytes());
+        bmp.extend_from_slice(&2835i32.to_le_bytes());
+        bmp.extend_from_slice(&2835i32.to_le_bytes());
+        bmp.extend_from_slice(&0u32.to_le_bytes());
+        bmp.extend_from_slice(&0u32.to_le_bytes());
+
+        let src = img.rgba.as_slice();
+        let pad = (row_bytes - w * 3) as usize;
+        for y in (0..h as usize).rev() {
+            for x in 0..w as usize {
+                let idx = (y * (w as usize) + x) * 4;
+                let r = src.get(idx).copied().unwrap_or(0);
+                let g = src.get(idx + 1).copied().unwrap_or(0);
+                let b = src.get(idx + 2).copied().unwrap_or(0);
+                bmp.extend_from_slice(&[b, g, r]);
+            }
+            bmp.resize(bmp.len() + pad, 0);
+        }
+
+        let out_path = profile_dir.join(format!("captura_{ts}.bmp"));
+        fs::write(&out_path, bmp)?;
+        return Ok(out_path);
+    }
+
+    if let Some(png_bytes) = win32_impl::read_clipboard_png_raw() {
+        let out_path = profile_dir.join(format!("captura_{ts}.png"));
+        fs::write(&out_path, png_bytes)?;
+        return Ok(out_path);
+    }
+
+    Err(anyhow!(
+        "No hay ninguna imagen (CF_DIB/CF_BITMAP/PNG) en el portapapeles"
+    ))
 }
 
 pub fn copy_text_to_clipboard(text: &str) -> Result<()> {
@@ -1582,7 +1664,63 @@ mod win32_impl {
         }
     }
 
-    /// Posiciona, oculta de Taskbar/Alt+Tab y recorta la píldora flotante siempre encima.
+    const WDA_MONITOR_FLAG: u32 = 0x0000_0001;
+    const WDA_EXCLUDEFROMCAPTURE_FLAG: u32 = 0x0000_0011;
+
+    /// Excluye un HWND de nivel superior de capturas DXGI/BitBlt/WGC manteniendo su visibilidad local.
+    /// Usa `WDA_EXCLUDEFROMCAPTURE` (Windows 10 2004+ / 11) con respaldo a `WDA_MONITOR` si el build no lo soporta.
+    pub(crate) fn exclude_hwnd_from_capture(hwnd: HWND, label: &str) -> bool {
+        if hwnd.0.is_null() {
+            return false;
+        }
+        type SetWindowDisplayAffinityFn = unsafe extern "system" fn(HWND, u32) -> BOOL;
+        static FN_CACHE: OnceLock<Option<SetWindowDisplayAffinityFn>> = OnceLock::new();
+        let Some(set_affinity) = FN_CACHE.get_or_init(|| unsafe {
+            let user32 = GetModuleHandleW(w!("user32.dll")).ok()?;
+            let proc_addr = GetProcAddress(user32, s!("SetWindowDisplayAffinity"))?;
+            Some(std::mem::transmute::<
+                unsafe extern "system" fn() -> isize,
+                SetWindowDisplayAffinityFn,
+            >(proc_addr))
+        }) else {
+            tracing::warn!(
+                window = label,
+                "SetWindowDisplayAffinity no disponible en user32.dll; el overlay podría aparecer en captura"
+            );
+            return false;
+        };
+        let ok = unsafe { set_affinity(hwnd, WDA_EXCLUDEFROMCAPTURE_FLAG) }.as_bool();
+        if ok {
+            tracing::info!(
+                window = label,
+                affinity = "WDA_EXCLUDEFROMCAPTURE",
+                "Overlay excluido de la captura de pantalla"
+            );
+            return true;
+        }
+        let err_excl = unsafe { GetLastError() };
+        let ok_mon = unsafe { set_affinity(hwnd, WDA_MONITOR_FLAG) }.as_bool();
+        if ok_mon {
+            tracing::warn!(
+                window = label,
+                error_code = err_excl.0,
+                affinity = "WDA_MONITOR",
+                "WDA_EXCLUDEFROMCAPTURE falló; aplicado respaldo WDA_MONITOR"
+            );
+            true
+        } else {
+            let err_mon = unsafe { GetLastError() };
+            tracing::warn!(
+                window = label,
+                error_exclude = err_excl.0,
+                error_monitor = err_mon.0,
+                "No se pudo excluir el overlay de la captura de pantalla"
+            );
+            false
+        }
+    }
+
+    /// Posiciona, oculta de Taskbar/Alt+Tab, excluye de captura DXGI y recorta la píldora flotante siempre encima.
     pub fn position_and_round_pill_window(
         window_title: &str,
         x: i32,
@@ -1622,6 +1760,105 @@ mod win32_impl {
             if !rgn.is_invalid() && SetWindowRgn(hwnd, Some(rgn), true) == 0 {
                 let _ = DeleteObject(rgn.into());
             }
+        }
+        let _ = exclude_hwnd_from_capture(hwnd, window_title);
+    }
+
+    /// Lee el formato registrado `"PNG"` del portapapeles Win32 cuando el origen no publicó CF_DIB.
+    pub(crate) fn read_clipboard_png_raw() -> Option<Vec<u8>> {
+        type RegisterClipboardFormatWFn = unsafe extern "system" fn(PCWSTR) -> u32;
+        type IsClipboardFormatAvailableFn = unsafe extern "system" fn(u32) -> BOOL;
+        type OpenClipboardFn = unsafe extern "system" fn(HWND) -> BOOL;
+        type CloseClipboardFn = unsafe extern "system" fn() -> BOOL;
+        type GetClipboardDataFn = unsafe extern "system" fn(u32) -> *mut core::ffi::c_void;
+        type GlobalLockFn = unsafe extern "system" fn(*mut core::ffi::c_void) -> *const u8;
+        type GlobalUnlockFn = unsafe extern "system" fn(*mut core::ffi::c_void) -> BOOL;
+        type GlobalSizeFn = unsafe extern "system" fn(*mut core::ffi::c_void) -> usize;
+
+        struct ClipApis {
+            register_fmt: RegisterClipboardFormatWFn,
+            is_avail: IsClipboardFormatAvailableFn,
+            open: OpenClipboardFn,
+            close: CloseClipboardFn,
+            get_data: GetClipboardDataFn,
+            g_lock: GlobalLockFn,
+            g_unlock: GlobalUnlockFn,
+            g_size: GlobalSizeFn,
+        }
+        static APIS: OnceLock<Option<ClipApis>> = OnceLock::new();
+        let apis = APIS
+            .get_or_init(|| unsafe {
+                let u32_mod = GetModuleHandleW(w!("user32.dll")).ok()?;
+                let k32_mod = GetModuleHandleW(w!("kernel32.dll")).ok()?;
+                Some(ClipApis {
+                    register_fmt: std::mem::transmute::<
+                        unsafe extern "system" fn() -> isize,
+                        RegisterClipboardFormatWFn,
+                    >(GetProcAddress(
+                        u32_mod,
+                        s!("RegisterClipboardFormatW"),
+                    )?),
+                    is_avail: std::mem::transmute::<
+                        unsafe extern "system" fn() -> isize,
+                        IsClipboardFormatAvailableFn,
+                    >(GetProcAddress(
+                        u32_mod,
+                        s!("IsClipboardFormatAvailable"),
+                    )?),
+                    open: std::mem::transmute::<
+                        unsafe extern "system" fn() -> isize,
+                        OpenClipboardFn,
+                    >(GetProcAddress(u32_mod, s!("OpenClipboard"))?),
+                    close: std::mem::transmute::<
+                        unsafe extern "system" fn() -> isize,
+                        CloseClipboardFn,
+                    >(GetProcAddress(u32_mod, s!("CloseClipboard"))?),
+                    get_data: std::mem::transmute::<
+                        unsafe extern "system" fn() -> isize,
+                        GetClipboardDataFn,
+                    >(GetProcAddress(u32_mod, s!("GetClipboardData"))?),
+                    g_lock: std::mem::transmute::<unsafe extern "system" fn() -> isize, GlobalLockFn>(
+                        GetProcAddress(k32_mod, s!("GlobalLock"))?,
+                    ),
+                    g_unlock: std::mem::transmute::<
+                        unsafe extern "system" fn() -> isize,
+                        GlobalUnlockFn,
+                    >(GetProcAddress(k32_mod, s!("GlobalUnlock"))?),
+                    g_size: std::mem::transmute::<unsafe extern "system" fn() -> isize, GlobalSizeFn>(
+                        GetProcAddress(k32_mod, s!("GlobalSize"))?,
+                    ),
+                })
+            })
+            .as_ref()?;
+
+        const MAX_CLIP_PNG_BYTES: usize = 16 * 1024 * 1024;
+        const PNG_SIG: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+
+        unsafe {
+            let fmt = (apis.register_fmt)(w!("PNG"));
+            if fmt == 0 || !(apis.is_avail)(fmt).as_bool() {
+                return None;
+            }
+            if !(apis.open)(HWND::default()).as_bool() {
+                return None;
+            }
+            let mut out = None;
+            let handle = (apis.get_data)(fmt);
+            if !handle.is_null() {
+                let sz = (apis.g_size)(handle);
+                if (PNG_SIG.len()..=MAX_CLIP_PNG_BYTES).contains(&sz) {
+                    let ptr = (apis.g_lock)(handle);
+                    if !ptr.is_null() {
+                        let slice = std::slice::from_raw_parts(ptr, sz);
+                        if slice.starts_with(&PNG_SIG) {
+                            out = Some(slice.to_vec());
+                        }
+                        let _ = (apis.g_unlock)(handle);
+                    }
+                }
+            }
+            let _ = (apis.close)();
+            out
         }
     }
 
@@ -3678,6 +3915,7 @@ mod win32_impl {
                             return;
                         }
                     };
+                    let _ = super::exclude_hwnd_from_capture(hwnd, "LanEcoLayeredPill");
                     if let Ok(mut s) = state().lock() {
                         s.hwnd_raw = hwnd.0 as isize;
                     }
@@ -3935,6 +4173,9 @@ mod win32_impl {
         _h: u32,
         _corner_radius: u32,
     ) {
+    }
+    pub(crate) fn read_clipboard_png_raw() -> Option<Vec<u8>> {
+        None
     }
     pub fn set_window_appearance_by_title(
         _title: &str,

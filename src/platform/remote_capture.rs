@@ -462,13 +462,65 @@ mod impl_os {
     const CODECAPI_LOW_LATENCY: GUID = GUID::from_u128(0x9d3ecd55_89e8_490a_970a_0c9548d5a56e);
     const CODECAPI_FORCE_KEY_FRAME: GUID = GUID::from_u128(0x398c1b98_8353_475a_9ef2_8f265d260345);
     const CODECAPI_GOP_SIZE: GUID = GUID::from_u128(0x95f31b26_95a4_41aa_9303_246a7fc6eef1);
+    const CODECAPI_REALTIME: GUID = GUID::from_u128(0x143a0ff6_a131_43da_b81e_98fbb8ec378e);
     // GUIDs estándar de <mfapi.h> (definidos explícitamente para compatibilidad con windows 0.101).
     const MF_LOW_LATENCY: GUID = GUID::from_u128(0x9c27891a_ed7a_40e1_88e8_b22727a024ee);
     const MF_SA_D3D11_AWARE: GUID = GUID::from_u128(0x206b4fc8_fcf9_4c51_afe3_9764369e33a0);
+    const MFT_TRANSFORM_CLSID_ATTR: GUID = GUID::from_u128(0x6821c42b_65a4_4e82_99bc_9a88205ecd0c);
     // GUIDs estándar FOURCC para YUV420 planar en decodificadores MF.
     const MF_SUBTYPE_IYUV: GUID = GUID::from_u128(0x56555949_0000_0010_8000_00aa00389b71);
     const MF_SUBTYPE_I420: GUID = GUID::from_u128(0x30323449_0000_0010_8000_00aa00389b71);
+    const RPC_E_CHANGED_MODE_HR: u32 = 0x8001_0106;
     static CODEC_PROBE_LOGGED: OnceLock<()> = OnceLock::new();
+    static CACHED_CODEC_CAPS: OnceLock<CodecCaps> = OnceLock::new();
+    static FAILED_MFTS: OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> =
+        OnceLock::new();
+    static COM_STA_WARNED: OnceLock<()> = OnceLock::new();
+
+    fn failed_mfts() -> &'static std::sync::Mutex<std::collections::HashSet<String>> {
+        FAILED_MFTS.get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()))
+    }
+
+    fn mft_cache_key(
+        is_encoder: bool,
+        codec: VideoCodec,
+        is_hw: bool,
+        name: &str,
+        clsid: &str,
+    ) -> String {
+        format!(
+            "{}|{}|{}|{}|{clsid}",
+            if is_encoder { "enc" } else { "dec" },
+            codec.label(),
+            if is_hw { "hw" } else { "sw" },
+            name
+        )
+    }
+
+    fn is_mft_blacklisted(key: &str) -> bool {
+        failed_mfts()
+            .lock()
+            .map(|s| s.contains(key))
+            .unwrap_or(false)
+    }
+
+    fn mark_mft_failed(key: String, reason: &str) {
+        if let Ok(mut s) = failed_mfts().lock()
+            && s.insert(key.clone())
+        {
+            warn!(
+                mft_key = %key,
+                reason,
+                "MFT marcado en caché negativa para no reintentarlo en cada cambio de resolución/sesión"
+            );
+        }
+    }
+
+    fn mft_clsid_string(act: &IMFActivate) -> String {
+        unsafe { act.GetGUID(&MFT_TRANSFORM_CLSID_ATTR) }
+            .map(|g| format!("{g:?}"))
+            .unwrap_or_else(|_| "sin-clsid".to_string())
+    }
 
     struct MfGuard {
         com_inited: bool,
@@ -480,7 +532,21 @@ mod impl_os {
             // SAFETY: Inicialización estándar COM + Media Foundation por hilo.
             let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
             let com_inited = hr.is_ok();
-            let mf_inited = unsafe { MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET) }.is_ok();
+            if hr.0 as u32 == RPC_E_CHANGED_MODE_HR && COM_STA_WARNED.set(()).is_ok() {
+                warn!(
+                    hresult = %format!("0x{:08X}", hr.0 as u32),
+                    "Hilo ya inicializado en modo COM STA; algunos MFT hardware (p. ej. Intel Quick Sync) pueden devolver 0x80004005"
+                );
+            }
+            let mf_res = unsafe { MFStartup(MF_VERSION, MFSTARTUP_NOSOCKET) };
+            let mf_inited = mf_res.is_ok();
+            if let Err(e) = mf_res {
+                warn!(
+                    hresult = %format!("0x{:08X}", e.code().0 as u32),
+                    error = %e,
+                    "MFStartup falló en el hilo actual"
+                );
+            }
             Self {
                 com_inited,
                 mf_inited,
@@ -731,6 +797,11 @@ mod impl_os {
         let mut details = Vec::new();
         for act in &acts {
             let name = mft_friendly_name(act);
+            let clsid = mft_clsid_string(act);
+            let is_async = unsafe { act.GetUINT32(&MF_TRANSFORM_ASYNC) }.unwrap_or(0) != 0;
+            if is_async {
+                let _ = unsafe { act.SetUINT32(&MF_TRANSFORM_ASYNC_UNLOCK, 1) };
+            }
             match unsafe { act.ActivateObject::<IMFTransform>() } {
                 Ok(mft) => {
                     let probe_res = probe_test_configure_mft(&mft, subtype, is_encoder);
@@ -741,17 +812,21 @@ mod impl_os {
                     let _ = unsafe { act.ShutdownObject() };
                     match probe_res {
                         Ok(()) => {
-                            details.push(format!("{name} (init OK)"));
+                            details.push(format!("{name} [{clsid}] (init OK)"));
                             return (true, details.join(", "));
                         }
                         Err(reason) => {
-                            details.push(format!("{name} ({reason})"));
+                            details.push(format!("{name} [{clsid}] ({reason})"));
                         }
                     }
                 }
                 Err(e) => {
                     let hr = e.code().0 as u32;
-                    details.push(format!("{name} (ActivateObject 0x{hr:08X}: {e})"));
+                    let key = mft_cache_key(is_encoder, codec, hw, &name, &clsid);
+                    mark_mft_failed(key, &format!("probe ActivateObject 0x{hr:08X}"));
+                    details.push(format!(
+                        "{name} [{clsid}] (async={is_async}, ActivateObject 0x{hr:08X}: {e})"
+                    ));
                 }
             }
         }
@@ -979,62 +1054,71 @@ mod impl_os {
     }
 
     /// Sondeo real de MFTs hardware y software vía `MFTEnumEx` y activación comprobada.
+    /// Cachea el resultado en memoria durante todo el proceso para no re-probar HEVC sin licencia
+    /// ni MFTs hardware fallidos en cada nueva sesión.
     pub fn detect_local_codec_caps(
         manual_override: CodecPreference,
         accel_pref: AccelPreference,
     ) -> CodecCaps {
-        let _guard = MfGuard::init();
-        let adapter_name = detect_primary_adapter_name();
-        let should_log = CODEC_PROBE_LOGGED.set(()).is_ok();
+        let mut caps = CACHED_CODEC_CAPS
+            .get_or_init(|| {
+                let _guard = MfGuard::init();
+                let adapter_name = detect_primary_adapter_name();
+                let should_log = CODEC_PROBE_LOGGED.set(()).is_ok();
 
-        let probe_entry = |codec: VideoCodec, max_w: u32, max_h: u32, max_fps: u32| {
-            let g = codec_guid(codec);
-            let (hw_enc, hw_enc_msg) =
-                probe_mft_kind(codec, MFT_CATEGORY_VIDEO_ENCODER, g, true, true);
-            let (hw_dec, hw_dec_msg) =
-                probe_mft_kind(codec, MFT_CATEGORY_VIDEO_DECODER, g, false, true);
-            let (sw_enc, sw_enc_msg) = if codec == VideoCodec::Av1 {
-                (false, "AV1 solo hardware".to_string())
-            } else {
-                probe_mft_kind(codec, MFT_CATEGORY_VIDEO_ENCODER, g, true, false)
-            };
-            let (sw_dec, sw_dec_msg) =
-                probe_mft_kind(codec, MFT_CATEGORY_VIDEO_DECODER, g, false, false);
-            if should_log {
-                info!(
-                    adapter = %adapter_name,
-                    codec = %codec.label(),
-                    hw_enc,
-                    hw_enc_detail = %hw_enc_msg,
-                    hw_dec,
-                    hw_dec_detail = %hw_dec_msg,
-                    sw_enc,
-                    sw_enc_detail = %sw_enc_msg,
-                    sw_dec,
-                    sw_dec_detail = %sw_dec_msg,
-                    "Capacidades Media Foundation detectadas"
-                );
-            }
-            CodecCapEntry {
-                hw_enc,
-                hw_dec,
-                sw_enc,
-                sw_dec,
-                max_width: max_w,
-                max_height: max_h,
-                max_fps,
-            }
-        };
+                let probe_entry = |codec: VideoCodec, max_w: u32, max_h: u32, max_fps: u32| {
+                    let g = codec_guid(codec);
+                    let (hw_enc, hw_enc_msg) =
+                        probe_mft_kind(codec, MFT_CATEGORY_VIDEO_ENCODER, g, true, true);
+                    let (hw_dec, hw_dec_msg) =
+                        probe_mft_kind(codec, MFT_CATEGORY_VIDEO_DECODER, g, false, true);
+                    let (sw_enc, sw_enc_msg) = if codec == VideoCodec::Av1 {
+                        (false, "AV1 solo hardware".to_string())
+                    } else {
+                        probe_mft_kind(codec, MFT_CATEGORY_VIDEO_ENCODER, g, true, false)
+                    };
+                    let (sw_dec, sw_dec_msg) =
+                        probe_mft_kind(codec, MFT_CATEGORY_VIDEO_DECODER, g, false, false);
+                    if should_log {
+                        info!(
+                            adapter = %adapter_name,
+                            codec = %codec.label(),
+                            hw_enc,
+                            hw_enc_detail = %hw_enc_msg,
+                            hw_dec,
+                            hw_dec_detail = %hw_dec_msg,
+                            sw_enc,
+                            sw_enc_detail = %sw_enc_msg,
+                            sw_dec,
+                            sw_dec_detail = %sw_dec_msg,
+                            "Capacidades Media Foundation detectadas (cacheadas para la sesión del proceso)"
+                        );
+                    }
+                    CodecCapEntry {
+                        hw_enc,
+                        hw_dec,
+                        sw_enc,
+                        sw_dec,
+                        max_width: max_w,
+                        max_height: max_h,
+                        max_fps,
+                    }
+                };
 
-        CodecCaps {
-            av1: probe_entry(VideoCodec::Av1, 3840, 2160, 60),
-            hevc: probe_entry(VideoCodec::Hevc, 3840, 2160, 60),
-            h264: probe_entry(VideoCodec::H264, 1920, 1080, 60),
-            adapter_name,
-            hdr_active: false,
-            manual_override,
-            accel_pref,
-        }
+                CodecCaps {
+                    av1: probe_entry(VideoCodec::Av1, 3840, 2160, 60),
+                    hevc: probe_entry(VideoCodec::Hevc, 3840, 2160, 60),
+                    h264: probe_entry(VideoCodec::H264, 1920, 1080, 60),
+                    adapter_name,
+                    hdr_active: false,
+                    manual_override: CodecPreference::Auto,
+                    accel_pref: AccelPreference::Auto,
+                }
+            })
+            .clone();
+        caps.manual_override = manual_override;
+        caps.accel_pref = accel_pref;
+        caps
     }
 
     const NV12_POOL_LEN: usize = 3;
@@ -2040,15 +2124,33 @@ mod impl_os {
             };
 
             let mut attempts: Vec<(bool, IMFActivate)> = Vec::new();
+            let mut seen_clsids: std::collections::HashSet<String> =
+                std::collections::HashSet::new();
             if prefer_hw {
                 let hw_flags = (MFT_ENUM_FLAG_HARDWARE.0
-                    | MFT_ENUM_FLAG_SYNCMFT.0
                     | MFT_ENUM_FLAG_ASYNCMFT.0
                     | MFT_ENUM_FLAG_SORTANDFILTER.0) as u32;
                 for act in
                     enum_mft_activates(MFT_CATEGORY_VIDEO_ENCODER, hw_flags, None, Some(&out_info))
                 {
-                    attempts.push((true, act));
+                    let clsid = mft_clsid_string(&act);
+                    if seen_clsids.insert(format!("hw|{clsid}")) {
+                        attempts.push((true, act));
+                    }
+                }
+                let hw_sync_flags = (MFT_ENUM_FLAG_HARDWARE.0
+                    | MFT_ENUM_FLAG_SYNCMFT.0
+                    | MFT_ENUM_FLAG_SORTANDFILTER.0) as u32;
+                for act in enum_mft_activates(
+                    MFT_CATEGORY_VIDEO_ENCODER,
+                    hw_sync_flags,
+                    None,
+                    Some(&out_info),
+                ) {
+                    let clsid = mft_clsid_string(&act);
+                    if seen_clsids.insert(format!("hw|{clsid}")) {
+                        attempts.push((true, act));
+                    }
                 }
             }
             let sw_flags = (MFT_ENUM_FLAG_SYNCMFT.0
@@ -2057,12 +2159,27 @@ mod impl_os {
             for act in
                 enum_mft_activates(MFT_CATEGORY_VIDEO_ENCODER, sw_flags, None, Some(&out_info))
             {
-                attempts.push((false, act));
+                let clsid = mft_clsid_string(&act);
+                if seen_clsids.insert(format!("sw|{clsid}")) {
+                    attempts.push((false, act));
+                }
             }
 
             let mut last_err = anyhow!("No se encontraron MFTs de codificación para {:?}", codec);
             for (is_hw, activate) in attempts {
                 let name = mft_friendly_name(&activate);
+                let clsid = mft_clsid_string(&activate);
+                let key = mft_cache_key(true, codec, is_hw, &name, &clsid);
+                if is_mft_blacklisted(&key) {
+                    debug!(
+                        codec = %codec.label(),
+                        mft = %name,
+                        clsid = %clsid,
+                        hw = is_hw,
+                        "Omitiendo MFT de codificación en caché negativa"
+                    );
+                    continue;
+                }
                 match Self::try_activate(
                     &activate,
                     codec,
@@ -2077,6 +2194,7 @@ mod impl_os {
                         info!(
                             codec = %codec.label(),
                             mft = %name,
+                            clsid = %clsid,
                             hw = is_hw,
                             d3d11_zero_copy = enc.d3d11_aware,
                             width = w,
@@ -2089,16 +2207,19 @@ mod impl_os {
                         return Ok(enc);
                     }
                     Err(e) => {
+                        let reason = e.to_string();
                         warn!(
                             codec = %codec.label(),
                             mft = %name,
+                            clsid = %clsid,
                             hw = is_hw,
                             width = w,
                             height = h,
                             fps,
-                            error = %e,
+                            error = %reason,
                             "Intento de codificador Media Foundation falló"
                         );
+                        mark_mft_failed(key, &reason);
                         last_err = e;
                     }
                 }
@@ -2118,8 +2239,18 @@ mod impl_os {
             dxgi_manager: Option<&IMFDXGIDeviceManager>,
         ) -> Result<Self> {
             let act_async = unsafe { activate.GetUINT32(&MF_TRANSFORM_ASYNC) }.unwrap_or(0) != 0;
-            let mft: IMFTransform = unsafe { activate.ActivateObject() }
-                .map_err(|e| anyhow!("ActivateObject 0x{:08X}: {e}", e.code().0 as u32))?;
+            if act_async {
+                // Algunos MFT hardware (p. ej. Intel Quick Sync) exigen desbloquear el modo asíncrono antes de ActivateObject.
+                let _ = unsafe { activate.SetUINT32(&MF_TRANSFORM_ASYNC_UNLOCK, 1) };
+            }
+            let act_d3d11 = unsafe { activate.GetUINT32(&MF_SA_D3D11_AWARE) }.unwrap_or(0) != 0;
+            let mft: IMFTransform = unsafe { activate.ActivateObject() }.map_err(|e| {
+                anyhow!(
+                    "ActivateObject 0x{:08X} (async={act_async}, act_d3d11={act_d3d11}, has_dm={}): {e}",
+                    e.code().0 as u32,
+                    dxgi_manager.is_some()
+                )
+            })?;
             let mft_attrs = unsafe { mft.GetAttributes() }.ok();
             let mft_async = mft_attrs
                 .as_ref()
@@ -2257,10 +2388,13 @@ mod impl_os {
                     let _ = capi.SetValue(&CODECAPI_RATE_CONTROL_MODE, &VARIANT::from(0u32));
                     let _ = capi.SetValue(&CODECAPI_MEAN_BITRATE, &VARIANT::from(bps));
                     let _ = capi.SetValue(&CODECAPI_LOW_LATENCY, &VARIANT::from(true));
-                    let _ = capi.SetValue(
-                        &CODECAPI_GOP_SIZE,
-                        &VARIANT::from(fps.saturating_mul(5).max(60)),
-                    );
+                    let _ = capi.SetValue(&CODECAPI_REALTIME, &VARIANT::from(true));
+                    let gop = if is_hw {
+                        fps.saturating_mul(5).max(60)
+                    } else {
+                        fps.saturating_mul(2).max(30)
+                    };
+                    let _ = capi.SetValue(&CODECAPI_GOP_SIZE, &VARIANT::from(gop));
                 }
             }
 
@@ -2532,11 +2666,17 @@ mod impl_os {
             let mut last_err = anyhow!("No se encontró decodificador MF para {:?}", codec);
             for (is_hw, act) in attempts {
                 let name = mft_friendly_name(&act);
+                let clsid = mft_clsid_string(&act);
+                let key = mft_cache_key(false, codec, is_hw, &name, &clsid);
+                if is_mft_blacklisted(&key) {
+                    continue;
+                }
                 match Self::try_activate(&act, codec, is_hw, w, h) {
                     Ok(mut dec) => {
                         info!(
                             codec = %codec.label(),
                             mft = %name,
+                            clsid = %clsid,
                             hw = is_hw,
                             width = dec.width,
                             height = dec.height,
@@ -2546,15 +2686,18 @@ mod impl_os {
                         return Ok(dec);
                     }
                     Err(e) => {
+                        let reason = e.to_string();
                         warn!(
                             codec = %codec.label(),
                             mft = %name,
+                            clsid = %clsid,
                             hw = is_hw,
                             width = w,
                             height = h,
-                            error = %e,
+                            error = %reason,
                             "Intento de decodificador Media Foundation falló"
                         );
+                        mark_mft_failed(key, &reason);
                         last_err = e;
                     }
                 }
@@ -2949,7 +3092,28 @@ mod impl_os {
                 cur_kbps,
                 dm,
             ) {
-                Ok(enc) => Some(enc),
+                Ok(enc) => {
+                    if active_prefer_hw && !enc.is_hw {
+                        warn!(
+                            codec = %active_codec.label(),
+                            "Codificador HW no disponible; usando software honestamente (encode_hw=false)"
+                        );
+                        active_prefer_hw = false;
+                        negotiated.encode_hw = false;
+                        let notice = format!(
+                            "{} HW no disponible; usando codificador por software.",
+                            active_codec.label()
+                        );
+                        let mut sw_neg = negotiated.clone();
+                        sw_neg.fallback_notice = Some(notice.clone());
+                        pending_codec_switch = Some((sw_neg, notice));
+                        stall_tracker.force_software_h264(
+                            "Codificador HW no disponible; usando software".to_string(),
+                            Instant::now(),
+                        );
+                    }
+                    Some(enc)
+                }
                 Err(e) => {
                     let (orig_codec, orig_hw) = (active_codec, active_prefer_hw);
                     last_error = e.to_string();
@@ -3293,6 +3457,21 @@ mod impl_os {
                     dm,
                 ) {
                     Ok(enc) => {
+                        if self.active_prefer_hw && !enc.is_hw {
+                            self.active_prefer_hw = false;
+                            self.negotiated.encode_hw = false;
+                            let notice = format!(
+                                "{} HW no disponible; usando codificador por software.",
+                                self.active_codec.label()
+                            );
+                            let mut sw_neg = self.negotiated.clone();
+                            sw_neg.fallback_notice = Some(notice.clone());
+                            self.pending_codec_switch = Some((sw_neg, notice));
+                            warn!(
+                                codec = %self.active_codec.label(),
+                                "Reinicio de codificador cayó a software; actualizado encode_hw=false"
+                            );
+                        }
                         self.encoder = Some(enc);
                     }
                     Err(e) => {

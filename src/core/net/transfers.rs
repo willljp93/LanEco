@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncSeekExt, SeekFrom};
-use tracing::{debug, warn};
+use tracing::{debug, info, warn};
 
 const PROGRESS_MIN_INTERVAL: Duration = Duration::from_millis(125);
 pub(super) const MAX_PENDING_OFFERS_PER_PEER: usize = 8;
@@ -173,6 +173,14 @@ pub(super) async fn initiate_file_offer(
             entries,
         }),
     };
+    info!(
+        transfer_id,
+        peer = %target_peer.short_hex(),
+        file_count,
+        is_folder,
+        total_bytes,
+        "Oferta de transferencia saliente enviada"
+    );
     send_to_peer(&state, target_peer, env).await;
     Ok(())
 }
@@ -186,6 +194,11 @@ pub(super) async fn handle_file_offer_response(
     let (peer_id, total_bytes) = {
         let guard = state.inbound_transfers.read().await;
         let Some(entry) = guard.get(&transfer_id) else {
+            warn!(
+                transfer_id,
+                accept,
+                "Respuesta a oferta descartada: transfer_id no encontrado en ofertas entrantes"
+            );
             return false;
         };
         (entry.peer_id, entry.offer.total_bytes)
@@ -202,6 +215,12 @@ pub(super) async fn handle_file_offer_response(
             state.inbound_transfers.write().await.remove(&transfer_id);
             state.transfer_controls.write().await.remove(&transfer_id);
             let reason = err.to_string();
+            warn!(
+                transfer_id,
+                peer = %peer_id.short_hex(),
+                error = %reason,
+                "Transferencia entrante rechazada por espacio insuficiente"
+            );
             let env = WireEnvelope {
                 protocol_version: PROTOCOL_VERSION,
                 msg_id: state.next_id(),
@@ -225,9 +244,19 @@ pub(super) async fn handle_file_offer_response(
             if let Some(entry) = guard.get_mut(&transfer_id) {
                 entry.accepted = true;
             } else {
+                warn!(
+                    transfer_id,
+                    "Oferta entrante desapareció antes de enviar FileAccept"
+                );
                 return false;
             }
         }
+        info!(
+            transfer_id,
+            peer = %peer_id.short_hex(),
+            total_bytes,
+            "Oferta de transferencia entrante aceptada; enviando FileAccept"
+        );
         let env = WireEnvelope {
             protocol_version: PROTOCOL_VERSION,
             msg_id: state.next_id(),
@@ -243,6 +272,11 @@ pub(super) async fn handle_file_offer_response(
     } else {
         state.inbound_transfers.write().await.remove(&transfer_id);
         state.transfer_controls.write().await.remove(&transfer_id);
+        info!(
+            transfer_id,
+            peer = %peer_id.short_hex(),
+            "Oferta de transferencia entrante rechazada; enviando FileReject"
+        );
         let env = WireEnvelope {
             protocol_version: PROTOCOL_VERSION,
             msg_id: state.next_id(),
@@ -253,7 +287,7 @@ pub(super) async fn handle_file_offer_response(
             },
         };
         send_to_peer(state, peer_id, env).await;
-        false
+        true
     }
 }
 
@@ -512,6 +546,14 @@ pub(super) async fn run_outbound_file_stream(
         .get(&transfer.peer_id)
         .map(|p| p.info.nickname.clone())
         .unwrap_or_else(|| transfer.peer_id.short_hex());
+    info!(
+        transfer_id,
+        peer = %transfer.peer_id.short_hex(),
+        file_count = transfer.file_count,
+        is_folder = transfer.is_folder,
+        total_bytes = transfer.total_bytes,
+        "Transferencia saliente completada y verificada"
+    );
     state
         .emit(NetEvent::FileTransferCompleted {
             transfer_id,
@@ -852,6 +894,13 @@ async fn run_inbound_file_stream_inner(
                 state.inbound_transfers.write().await.remove(&transfer_id);
                 state.transfer_controls.write().await.remove(&transfer_id);
                 *active_transfer_id = None;
+                info!(
+                    transfer_id,
+                    peer = %peer_id.short_hex(),
+                    file_count,
+                    is_folder,
+                    "Transferencia entrante completada y verificada"
+                );
                 state
                     .emit(NetEvent::FileTransferCompleted {
                         transfer_id,

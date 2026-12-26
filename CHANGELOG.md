@@ -3,6 +3,22 @@
 Todos los cambios notables de **LanEco** se documentan en este archivo.
 El formato está basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y este proyecto sigue [Versionado Semántico](https://semver.org/lang/es/).
 
+## [0.2.4] - 2026-12-26
+
+> **Correcciones tras pruebas reales PC↔Lenovo en control remoto, portapapeles, transferencias y diagnóstico:** mantiene compatibilidad de red **v2 (`laneco/2`)** con nodos `0.2.1+` bajo licencia MIT limpia.
+
+### Añadido
+- **Portapapeles con imagen, `Ctrl+V` en chat y sincronización remota:** detección de imágenes (`CF_DIB`/`CF_DIBV5`/`CF_BITMAP` y formato nativo `"PNG"`), pegado directo con `Ctrl+V` / `Shift+Insert` en el cuadro de mensajes, envío desde *Compartir portapapeles* cuando el portapapeles contiene una imagen, y nuevo payload remoto `ClipboardImageSync` con codificación PackBits RGBA sin pérdidas (tope `2 MiB` en cable / `4096×4096`) y anti-bucle BLAKE3.
+- **Trazas de depuración completas con rotación automática:** registro `info`/`warn`/`error` para acciones clave de interfaz (aceptar/rechazar/pausar/cancelar/quitar transferencias, envíos, portapapeles sin texto sensible, solicitudes y concesiones de control remoto, conexión/desconexión de pares, calidad y ajustes adaptativos), rotación en vivo de `laneco-debug.log` por tamaño (`8 MiB` × 3 archivos históricos) y poda automática de logs diarios (`laneco.log.*`, últimos 7 días).
+
+### Corregido
+- **Píldora de control excluida de la captura DXGI:** tanto la ventana flotante nativa (`LanEcoLayeredPill`) como su respaldo Slint aplican `SetWindowDisplayAffinity(..., WDA_EXCLUDEFROMCAPTURE)` con respaldo `WDA_MONITOR`, manteniéndose visibles en el equipo compartido sin aparecer dentro del vídeo transmitido al visor.
+- **Control adaptativo estable priorizando 60 fps:** histéresis real con periodo de gracia inicial (`4 s`), confirmación sostenida (`4 s` / racha `3` para bajar; `10 s` / racha `5` para recuperar) y enfriamientos (`6 s` al degradar, `15 s` al subir); reduce primero el *bitrate* en vivo mediante `ICodecAPI` sin reiniciar el codificador ni el decodificador, escala resolución manteniendo `60 fps` cuando el códec es HW y solo recorta FPS (`30 -> 15`) como último recurso.
+- **Intel Quick Sync MFT (`0x80004005`) y caché negativa de códecs:** desbloqueo explícito de `MF_TRANSFORM_ASYNC_UNLOCK` sobre `IMFActivate` antes de `ActivateObject()`, registro de atributos D3D11/async y CLSID para diagnóstico, lista negativa por sesión de MFTs/licencias fallidas (QSV/HEVC) para no reintentar cada cambio de resolución o sesión, y anuncio honesto como **SW** cuando el codificador HW cae a software.
+- **Botones Aceptar y Rechazar en transferencias entrantes:** nuevo `TransferIdRegistry` bidireccional de 64 bits (`u64 <-> i32`) en la UI para evitar la pérdida de los 32 bits altos al convertir IDs a Slint, actualización inmediata de estado en la fila al pulsar Aceptar/Rechazar/Cancelar y prueba unitaria de regresión.
+
+---
+
 ## [0.2.3] - 2026-12-26
 
 > **Actualización de auditoría de seguridad, control remoto y estabilidad:** mantiene compatibilidad de red **v2 (`laneco/2`)** con nodos `0.2.1+` y endurece la validación de entrada remota, el consentimiento al cambiar de monitor, la captura/vídeo, los canales protegidos, las cuotas de transferencia y la píldora flotante.
