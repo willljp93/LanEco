@@ -802,7 +802,7 @@ fn make_demo_desktop_image(width: u32, height: u32, dark: bool) -> Image {
                 }
                 // Líneas simuladas de contenido dentro de la ventana
                 let in_line_x = (150..760).contains(&x);
-                let in_sidebar = (130..290).contains(&x) && y >= 116 && y < 432;
+                let in_sidebar = (130..290).contains(&x) && (116..432).contains(&y);
                 if in_sidebar {
                     if dark {
                         r = 34.0;
