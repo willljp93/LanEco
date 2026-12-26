@@ -38,6 +38,10 @@ pub struct CliArgs {
     #[arg(long)]
     pub minimized: bool,
 
+    /// Renderiza capturas PNG de la interfaz con datos ficticios sin abrir ventanas ni red
+    #[arg(long, value_name = "CARPETA")]
+    pub snapshot: Option<PathBuf>,
+
     /// Envía archivos o carpetas seleccionados a un contacto conectado
     #[arg(long = "send-files", value_name = "RUTA", num_args = 1..)]
     pub send_files: Vec<PathBuf>,
@@ -90,5 +94,12 @@ mod tests {
         assert_eq!(paths[0], PathBuf::from("C:\\Temp\\a.txt"));
         assert_eq!(paths[1], PathBuf::from("C:\\Temp\\b.txt"));
         assert_eq!(paths[2], PathBuf::from("C:\\Temp\\carpeta"));
+    }
+
+    #[test]
+    fn parses_snapshot_directory_flag() {
+        let args = CliArgs::try_parse_from(["laneco", "--snapshot", "ui-snapshots"])
+            .expect("parse snapshot args");
+        assert_eq!(args.snapshot, Some(PathBuf::from("ui-snapshots")));
     }
 }

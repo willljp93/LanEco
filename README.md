@@ -96,6 +96,7 @@ El valor `Hash` (sin distinguir mayúsculas/minúsculas) debe coincidir exactame
 | `--portable` | Guarda todos los datos junto al ejecutable (también activo si existe `portable.flag`). |
 | `--console` | Abre o adjunta consola de depuración en Windows para ver trazas en vivo. |
 | `--minimized` | Inicia minimizado en la bandeja del sistema. |
+| `--snapshot <CARPETA>` | Renderiza capturas PNG de las vistas principales (oscuro y claro) con el renderizador por software de Slint y datos ficticios, sin abrir ventanas reales ni usar red/perfil. En CI se publican como el artefacto `laneco-ui-snapshots`. |
 
 ---
 

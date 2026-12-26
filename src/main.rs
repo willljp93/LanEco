@@ -4,6 +4,7 @@ mod cli;
 mod core;
 mod message_codec;
 mod platform;
+mod snapshot;
 
 use anyhow::{Context, Result};
 use clap::Parser;
@@ -4358,6 +4359,9 @@ fn run() -> Result<()> {
     let args = CliArgs::parse();
     if args.console {
         attach_or_alloc_console();
+    }
+    if let Some(snapshot_dir) = args.snapshot.as_deref() {
+        return snapshot::run_snapshots(snapshot_dir);
     }
 
     let paths = resolve_profile_paths(args.portable, &args.profile)?;
@@ -16870,7 +16874,9 @@ fn main() {
         let log_path = record_fatal_error(&err);
         let msg = format!("{err:#}");
         eprintln!("Error fatal en LanEco: {msg}");
-        show_fatal_error_dialog(&msg, log_path.as_deref());
+        if !std::env::args_os().any(|a| a == "--snapshot") {
+            show_fatal_error_dialog(&msg, log_path.as_deref());
+        }
         std::process::exit(1);
     }
 }
@@ -17745,5 +17751,27 @@ mod ui_regression_tests {
         assert!(chat_slint.contains("Cancelar solicitud"));
         assert!(app_slint.contains("label: \"Monitor\""));
         assert!(chat_slint.contains("label: \"Monitor\""));
+    }
+
+    #[test]
+    fn snapshot_mode_invariants() {
+        let cli_rs = include_str!("cli.rs");
+        let snap_rs = include_str!("snapshot.rs");
+        let main_rs = include_str!("main.rs");
+        let ci_yml = include_str!("../.github/workflows/ci.yml");
+
+        assert!(cli_rs.contains("pub snapshot: Option<PathBuf>"));
+        assert!(snap_rs.contains("MinimalSoftwareWindow"));
+        assert!(snap_rs.contains("set_platform"));
+        assert!(snap_rs.contains("chat_{suffix}.png"));
+        assert!(snap_rs.contains("asistencia_solo_ver_{suffix}.png"));
+        assert!(snap_rs.contains("control_total_pildora_{suffix}.png"));
+        assert!(snap_rs.contains("ajustes_{suffix}.png"));
+        assert!(snap_rs.contains("modal_consentimiento_control_{suffix}.png"));
+        assert!(snap_rs.contains("modal_cambio_monitor_{suffix}.png"));
+        assert!(snap_rs.contains("modal_selector_fuente_{suffix}.png"));
+        assert!(main_rs.contains("snapshot::run_snapshots(snapshot_dir)"));
+        assert!(ci_yml.contains("--snapshot"));
+        assert!(ci_yml.contains("laneco-ui-snapshots"));
     }
 }

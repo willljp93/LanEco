@@ -61,6 +61,27 @@ jobs:
       - name: Build release binary
         run: cargo build --release --locked
 
+      - name: Capture UI snapshots (headless)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path ui-snapshots | Out-Null
+          $proc = Start-Process -FilePath "target/release/laneco.exe" -ArgumentList @("--snapshot", "ui-snapshots") -NoNewWindow -PassThru -Wait
+          if ($proc.ExitCode -ne 0) {
+            throw "laneco.exe --snapshot failed with exit code $($proc.ExitCode)"
+          }
+          $pngs = Get-ChildItem "ui-snapshots" -Filter "*.png"
+          if ($pngs.Count -lt 14) {
+            throw "Expected at least 14 UI snapshot PNG files, got $($pngs.Count)."
+          }
+          Write-Host "Generated $($pngs.Count) UI snapshots."
+
+      - name: Upload UI snapshots artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: laneco-ui-snapshots
+          path: ui-snapshots/
+          retention-days: 14
+
       - name: Install cargo-about and cargo-audit
         uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
         with:
