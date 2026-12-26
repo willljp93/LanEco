@@ -17425,10 +17425,11 @@ fn main() {
 #[cfg(test)]
 mod ui_regression_tests {
     use super::{
-        EXPLORER_IPC_FILE, PEER_NOTICE_COOLDOWN_SECS, PeerNoticeTracker, author_color_rgb,
-        compute_accent_variants, enqueue_explorer_paths, format_day_label, format_explorer_summary,
-        format_full_datetime_from_ms, format_local_time_from_ms, parse_full_ts_day_and_minutes,
-        read_ipc_descriptor, recompute_message_groups, write_ipc_descriptor,
+        EXPLORER_IPC_FILE, PEER_NOTICE_COOLDOWN_SECS, PeerNoticeTracker, TransferIdRegistry,
+        author_color_rgb, compute_accent_variants, enqueue_explorer_paths, format_day_label,
+        format_explorer_summary, format_full_datetime_from_ms, format_local_time_from_ms,
+        parse_full_ts_day_and_minutes, read_ipc_descriptor, recompute_message_groups,
+        write_ipc_descriptor,
     };
     use crate::core::config::TimeFormat;
     use slint::Model;

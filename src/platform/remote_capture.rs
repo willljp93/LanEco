@@ -11,7 +11,7 @@ use anyhow::{Result, anyhow};
 #[cfg(windows)]
 use std::time::Instant;
 #[cfg(windows)]
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 /// Resultado de codificar un frame listo para envío por QUIC.
 pub struct EncodedRemoteFrame {
