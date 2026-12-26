@@ -148,7 +148,7 @@ export component MainWindow inherits Window {
     in-out property <string> config-warning-banner: "";
     in property <string> performance-profile-status: "Automático";
     in property <bool> draft-is-exact-command: false;
-    in property <string> app-build-label: "LanEco v0.2.2 · local (dev)";
+    in property <string> app-build-label: "LanEco v0.2.3 · local (dev)";
     in property <[SlashCommandItem]> slash-suggestions: [];
     in-out property <[ExplorerPeerItem]> explorer-peers: [];
     in-out property <bool> explorer-has-selection: false;
@@ -218,6 +218,9 @@ export component MainWindow inherits Window {
     in-out property <bool> remote-input-captured: false;
     in property <string> remote-control-banner: "";
     in property <bool> remote-multi-monitor: false;
+    in-out property <bool> remote-monitor-switch-consent-visible: false;
+    in property <string> remote-monitor-switch-consent-peer: "";
+    in property <string> remote-monitor-switch-consent-monitor: "";
 
     callback send-input(string);
     callback typing-edited(string);
@@ -329,6 +332,8 @@ export component MainWindow inherits Window {
     callback remote-revoke-control-clicked();
     callback remote-request-control-clicked();
     callback remote-switch-monitor-clicked();
+    callback remote-accept-monitor-switch-clicked();
+    callback remote-reject-monitor-switch-clicked();
     callback remote-send-clipboard-clicked();
     callback remote-toggle-clipboard-auto-clicked(bool);
     callback remote-send-combo-clicked(string);
@@ -631,6 +636,9 @@ export component MainWindow inherits Window {
         width: 100%;
         height: 100%;
         capture-key-pressed(ev) => {
+            if (root.remote-active && root.remote-control-active && root.remote-input-captured) {
+                return EventResult.reject;
+            }
             if (ev.modifiers.control && (ev.text == "k" || ev.text == "K")) {
                 if (!root.show-settings) {
                     root.show-global-search = !root.show-global-search;
@@ -727,6 +735,10 @@ export component MainWindow inherits Window {
                 }
                 if (root.remote-control-consent-visible) {
                     root.remote-reject-control-clicked();
+                    return EventResult.accept;
+                }
+                if (root.remote-monitor-switch-consent-visible) {
+                    root.remote-reject-monitor-switch-clicked();
                     return EventResult.accept;
                 }
                 if (root.remote-picker-visible) {
@@ -5885,6 +5897,106 @@ export component MainWindow inherits Window {
         }
     }
 
+    // Modal de consentimiento explícito para cambiar el monitor compartido
+    if root.remote-monitor-switch-consent-visible: Rectangle {
+        width: 100%;
+        height: 100%;
+        background: Theme.modal-scrim;
+        TouchArea {}
+        Rectangle {
+            width: Math.min(440px, root.width - 28px);
+            height: rms-col.preferred-height + 36px;
+            x: (root.width - self.width) / 2;
+            y: (root.height - self.height) / 2;
+            border-radius: Theme.radius-lg;
+            background: Theme.surface-elevated;
+            border-width: 1px;
+            border-color: Theme.is-dark ? #F59E0B.transparentize(0.45) : #D97706.transparentize(0.45);
+            drop-shadow-color: Theme.glass-shadow;
+            drop-shadow-blur: 24px;
+            drop-shadow-offset-y: 6px;
+            TouchArea {}
+            rms-col := VerticalLayout {
+                padding: 18px;
+                spacing: 14px;
+                HorizontalLayout {
+                    spacing: 10px;
+                    VerticalLayout {
+                        alignment: center;
+                        FluentIcon {
+                            width: 20px;
+                            height: 20px;
+                            icon-name: "monitor";
+                            icon-color: Theme.is-dark ? #FCD34D : #B45309;
+                        }
+                    }
+                    VerticalLayout {
+                        spacing: 3px;
+                        Text {
+                            text: "Cambio de monitor solicitado";
+                            color: Theme.text-primary;
+                            font-size: 15px;
+                            font-weight: 700;
+                        }
+                        Text {
+                            text: (root.remote-monitor-switch-consent-peer != "" ? root.remote-monitor-switch-consent-peer : "Tu contacto")
+                                + " quiere pasar a ver "
+                                + (root.remote-monitor-switch-consent-monitor != "" ? root.remote-monitor-switch-consent-monitor : "otro monitor")
+                                + ".";
+                            color: Theme.text-secondary;
+                            font-size: Theme.type-body;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 10px;
+                    Rectangle { horizontal-stretch: 1; }
+                    Rectangle {
+                        height: 36px;
+                        min-width: 112px;
+                        border-radius: Theme.radius-md;
+                        background: rms-rej-ta.pressed ? Theme.surface-pressed :
+                            rms-rej-ta.has-hover ? Theme.bg-hover : Theme.bg-surface-alt;
+                        border-width: 1px;
+                        border-color: Theme.border-strong;
+                        Text {
+                            text: "Rechazar";
+                            color: Theme.text-primary;
+                            font-size: 13px;
+                            font-weight: 600;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                        rms-rej-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.remote-reject-monitor-switch-clicked(); }
+                        }
+                    }
+                    Rectangle {
+                        height: 36px;
+                        min-width: 148px;
+                        border-radius: Theme.radius-md;
+                        background: rms-acc-ta.pressed ? #92400E :
+                            rms-acc-ta.has-hover ? #B45309 : (Theme.is-dark ? #D97706 : #B45309);
+                        Text {
+                            text: "Permitir cambio";
+                            color: #FFFFFF;
+                            font-size: 13px;
+                            font-weight: 700;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                        rms-acc-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.remote-accept-monitor-switch-clicked(); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     // Selector de contactos para «Enviar con LanEco» desde el Explorador de Windows
     if root.explorer-send-visible: Rectangle {
         width: 100%;
@@ -6788,7 +6900,7 @@ export component RemoteViewerWindow inherits Window {
         height: 100%;
 
         key-pressed(event) => {
-            if (event.text == Key.Escape) {
+            if (event.text == Key.Escape && !(root.control-active && root.input-captured)) {
                 if (root.is-fullscreen) {
                     root.toggle-fullscreen-requested();
                 } else {
@@ -6857,11 +6969,18 @@ export component RemoteViewerWindow inherits Window {
                         spacing: 6px;
                         alignment: center;
                         if !root.control-active: ViewerToolButton {
-                            icon-name: "shield";
-                            label: root.control-pending ? "Esperando…" : "Solicitar control";
-                            tooltip: "Pedir permiso para controlar ratón y teclado";
-                            enabled: !root.control-pending;
-                            clicked => { root.request-control-requested(); }
+                            icon-name: root.control-pending ? "close" : "shield";
+                            label: root.control-pending ? "Cancelar solicitud" : "Solicitar control";
+                            tooltip: root.control-pending
+                                ? "Cancelar la solicitud de control pendiente"
+                                : "Pedir permiso para controlar ratón y teclado";
+                            clicked => {
+                                if (root.control-pending) {
+                                    root.revoke-control-requested();
+                                } else {
+                                    root.request-control-requested();
+                                }
+                            }
                             hover-changed(s, t, x, y) => { root.update-tip(s, t, x, y + 36px); }
                         }
                         if root.control-active: ViewerToolButton {
@@ -7254,7 +7373,8 @@ export component RemoteViewerWindow inherits Window {
                         }
                         if root.multi-monitor: ViewerToolButton {
                             icon-name: "monitor";
-                            tooltip: "Cambiar al siguiente monitor remoto";
+                            label: "Monitor";
+                            tooltip: "Solicitar cambiar al siguiente monitor remoto";
                             clicked => { root.switch-monitor-requested(); }
                             hover-changed(s, t, x, y) => { root.update-tip(s, t, x, y - 34px); }
                         }
@@ -7682,7 +7802,7 @@ export component RemoteSharePill inherits Window {
     title: "Compartiendo pantalla";
     always-on-top: true;
     no-frame: true;
-    width: root.pill-minimized ? 48px : (root.control-active ? 548px : 420px);
+    width: root.pill-minimized ? 48px : (root.control-active ? 568px : 420px);
     height: root.pill-minimized ? 48px : 52px;
     background: transparent;
 
@@ -7782,7 +7902,7 @@ export component RemoteSharePill inherits Window {
 
     // Modo expandido: píldora acrílica única con todo dentro, sin desbordes ni recortes
     if !root.pill-minimized: expanded-rect := Rectangle {
-        width: root.control-active ? 548px : 420px;
+        width: root.control-active ? 568px : 420px;
         height: 52px;
         border-radius: 26px;
         clip: true;

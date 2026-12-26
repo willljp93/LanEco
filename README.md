@@ -25,13 +25,13 @@
 - **Buzón compartido y Portapapeles TOFU:** Pestaña *Buzón* para publicar/descargar archivos en la LAN y compartir portapapeles de forma segura solo con pares verificados.
 - **Transferencias verificadas con BLAKE3 y seguridad en Windows:** Envío y recepción de archivos individuales o carpetas completas con control de pausa, cancelación, límite de ancho de banda, aceptación explícita (`AutoAccept` restringido a pares `VerifiedPinned` sin ejecutables peligrosos) y marcado **`Zone.Identifier`** en descargas.
 - **Asistencia y control remoto (Fase 2, licencia MIT):**
-  - Inicia siempre en **Solo ver**; pasar a control total (ratón, rueda, teclado y portapapeles opcional) exige una **segunda aceptación explícita**, con auditoría persistente en SQLite (`Ajustes > Asistencia remota`) y bloqueo opcional por contacto.
-  - **Atajos y frenos inmediatos:** `Ctrl+Alt` suelta el foco de captura en el visor, `Ctrl+Alt+Shift+L` frena el control al instante en el equipo compartido (volviendo a *Solo ver*) y `Ctrl+Alt+Fin` desconecta la sesión completa.
-  - **Indicadores permanentes:** píldora flotante siempre encima diferenciada entre *Solo ver* y **control activo** (ámbar, con botones **Detener control** y **Desconectar**), más indicador **Controlando** y barra de estado/telemetría en el visor integrado o separado.
-  - **Compatibilidad Windows 10/11 (multi-monitor, DPI y UAC):** inyección Win32 por `SendInput` (`KEYEVENTF_SCANCODE`) con coordenadas de escritorio virtual y conciencia DPI Per-Monitor v2; en modo usuario estándar detecta escritorio seguro/ventanas elevadas (UIPI/UAC) mostrando un aviso claro sin elevar privilegios ni bloquear el sistema.
-  - **Portapapeles seguro:** sincronización bidireccional de texto plano UTF-8 (`≤ 64 KiB`, manual o mediante toggle opcional solo si se concedió permiso) con protección anti-bucle por hash **BLAKE3** y bloqueo de atajos críticos de sesión.
-  - **Pantalla completa real** (solo imagen, sin barras ni bordes) con un **notch superior** centrado que aparece al pasar el cursor por el borde superior y ofrece **Detener control** (cuando aplica), **Desconectar**, **Salir de pantalla completa** y **Volver a integrar**. También se sale con la tecla `Esc`.
-  - **Transporte y vídeo adaptativo:** canal QUIC prioritario dedicado para entrada (`LNRI`/`LNRCI`) con `MouseMove` coalescido a ~120 Hz y eventos fiables para clics/teclas; negociación `AV1 > HEVC > H.264` (**AV1** solo con codificador HW), filtrado DXGI `GetFrameDirtyRects` en capturas recortadas y escalera adaptativa `60 -> 30 -> 20 -> 15` que reduce resolución y bitrate antes de bajar FPS.
+  - Inicia siempre en **Solo ver**; pasar a control total (ratón, rueda, teclado y portapapeles opcional) o **cambiar el monitor compartido** exige **aceptación explícita** en el equipo anfitrión (si el monitor elegido desaparece, la operación falla con aviso sin compartir otro en silencio), con auditoría persistente en SQLite (`Ajustes > Asistencia remota`) y bloqueo opcional por contacto.
+  - **Atajos y frenos inmediatos:** `Ctrl+Alt` suelta el foco de captura en el visor, `Ctrl+Alt+Shift+L` frena el control al instante en el equipo compartido con enclavamiento (*latch*) hasta nueva concesión (volviendo a *Solo ver* y liberando teclas retenidas) y `Ctrl+Alt+Fin` desconecta la sesión completa. Al capturar entrada en modo control, `Esc`, `Ctrl+F` y `Ctrl+K` llegan al equipo remoto.
+  - **Indicadores permanentes:** píldora flotante siempre encima diferenciada entre *Solo ver* y **control activo** (ámbar, ancho ampliado con botones **Detener control** y **Desconectar** y revocación atómica: si falla, mantiene la alerta sin mostrar *Solo ver*), más indicador **Controlando** y barra de estado/telemetría en el visor integrado o separado.
+  - **Compatibilidad Windows 10/11 (multi-monitor, DPI y UAC):** inyección Win32 por `SendInput` (`KEYEVENTF_SCANCODE`) con validación de coherencia `scancode`/`virtual_key`/`extended`, bloqueo de atajos críticos independiente del orden de pulsación y verificación de UAC/alcance dentro de cada lote; captura con pool NV12 sincronizado, primer fotograma garantizado en pantalla quieta y respaldo GDI de escritorio completo para ventanas entre monitores.
+  - **Portapapeles seguro:** sincronización bidireccional de texto plano UTF-8 (`≤ 64 KiB`, solo si se solicitó explícitamente y mientras la concesión siga vigente, con caducidad de 30 min) con protección anti-bucle por hash **BLAKE3**.
+  - **Pantalla completa real** (solo imagen, sin barras ni bordes) con un **notch superior** centrado que aparece al pasar el cursor por el borde superior y ofrece **Detener control** (cuando aplica), **Desconectar**, **Salir de pantalla completa** y **Volver a integrar**. También se sale con la tecla `Esc` (cuando no se está capturando entrada en control remoto).
+  - **Transporte y vídeo adaptativo:** canal QUIC prioritario dedicado para entrada (`LNRI`/`LNRCI`) con `MouseMove` coalescido a ~120 Hz, compuerta de autorización también en el canal de control y eventos fiables para clics/teclas; negociación `AV1 > HEVC > H.264` (**AV1** solo con codificador HW), filtrado DXGI `GetFrameDirtyRects` en capturas recortadas y escalera adaptativa `60 -> 30 -> 20 -> 15` (también en modo manual) acotada estrictamente a los topes negociados.
 - **Menú contextual «Enviar con LanEco»:** Integración con el Explorador de Windows (disponible desde la instalación sin permisos de administrador, configurable en *Ajustes > General*) para enviar archivos o carpetas seleccionadas —incluida multiselección— reutilizando la instancia abierta de LanEco.
 - **Diseño nativo Windows 11 (Fluent 2 + Expressive):**
   - Interfaz nativa en **Slint 1.19 (`fluent`)** con modo **Sistema / Claro / Oscuro**, 5 colores de acento, 6 estilos de chat (*Compacto, Burbujas, Tarjetas, IRC, WhatsApp, Telegram*), efecto cristal (*Acrylic/blur*) y soporte automático de **Reduce Motion** (`SPI_GETCLIENTAREAANIMATION`).
@@ -46,7 +46,7 @@
 - **Sistema operativo:** Windows 10 (1809 / compilación `17763` o superior) o Windows 11 (**x64**).
 - **Red:** conexión LAN o VLAN (ZeroTier / Tailscale) con tráfico UDP permitido para el puerto QUIC configurado (`45555` por omisión).
 - **Asistencia remota:** Windows 10/11 con soporte Media Foundation; **AV1** requiere codificador AV1 por hardware en el equipo que comparte pantalla (de lo contrario se usa HEVC o H.264 automáticamente).
-- **Compatibilidad de protocolo:** las versiones `0.2.x` (`0.2.1+` y `0.2.2`) usan el **protocolo v2** (`laneco/2`) y **no son compatibles** con nodos `0.1.x` (protocolo v1). Todos los equipos deben usar la serie `0.2.x` (se recomienda `0.2.2`).
+- **Compatibilidad de protocolo:** las versiones `0.2.x` (`0.2.1+`, `0.2.2` y `0.2.3`) usan el **protocolo v2** (`laneco/2`) y **no son compatibles** con nodos `0.1.x` (protocolo v1). Todos los equipos deben usar la serie `0.2.x` (se recomienda `0.2.3`).
 
 ### Instalador frente a Portable
 Desde la sección [**Releases**](https://github.com/willljp93/LanEco/releases) puedes elegir el formato que prefieras (y desde [**Actions**](https://github.com/willljp93/LanEco/actions) los artefactos de prueba `laneco-win64-test-bundle`):
@@ -68,7 +68,7 @@ Los ejecutables e instaladores de LanEco se publican actualmente **sin firma dig
 Antes de instalar o ejecutar, descarga `SHA256SUMS.txt` junto al instalador o ZIP portable y compara su hash en PowerShell:
 
 ```powershell
-Get-FileHash .\LanEco-v0.2.2-win64-setup.exe -Algorithm SHA256
+Get-FileHash .\LanEco-v0.2.3-win64-setup.exe -Algorithm SHA256
 Get-Content .\SHA256SUMS.txt
 ```
 

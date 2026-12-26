@@ -13,7 +13,7 @@ use crate::core::protocol::{
 use crate::platform::windows::{apply_zone_identifier_ads, available_disk_space_bytes};
 use anyhow::{Result, anyhow};
 use quinn::RecvStream;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -24,6 +24,27 @@ const PROGRESS_MIN_INTERVAL: Duration = Duration::from_millis(125);
 pub(super) const MAX_PENDING_OFFERS_PER_PEER: usize = 8;
 pub(super) const MAX_PENDING_OFFERS_GLOBAL: usize = 64;
 pub(super) const PENDING_OFFER_TTL: Duration = Duration::from_secs(10 * 60);
+pub(super) const MAX_DUPLICATE_CHUNKS_PER_TRANSFER: usize = 8;
+
+/// Registra un chunk recibido y acota duplicados/reintentos repetidos por transferencia.
+/// Devuelve `Ok(true)` si es un chunk nuevo o `Ok(false)` si es un duplicado tolerado.
+pub(super) fn track_inbound_chunk(
+    seen: &mut HashSet<(u32, u64)>,
+    duplicate_count: &mut usize,
+    entry_index: u32,
+    offset_bytes: u64,
+) -> Result<bool> {
+    if seen.insert((entry_index, offset_bytes)) {
+        return Ok(true);
+    }
+    *duplicate_count = duplicate_count.saturating_add(1);
+    if *duplicate_count > MAX_DUPLICATE_CHUNKS_PER_TRANSFER {
+        return Err(anyhow!(
+            "Demasiados chunks duplicados en la transferencia (>{MAX_DUPLICATE_CHUNKS_PER_TRANSFER})"
+        ));
+    }
+    Ok(false)
+}
 
 pub(super) fn validate_chunk_bounds(
     offset_bytes: u64,
@@ -104,6 +125,12 @@ pub(super) async fn initiate_file_offer(
     scope: ChatScope,
     paths: Vec<PathBuf>,
 ) -> Result<()> {
+    if let Some(ch) = super::protected_channel_name(&state, &scope).await {
+        super::emit_protected_plaintext_blocked(&state, &ch, "enviar archivos").await;
+        return Err(anyhow!(
+            "No se pueden enviar archivos sin cifrar en el canal protegido {ch}."
+        ));
+    }
     let (sources, total_bytes) = collect_outbound_sources(&paths).await?;
     let transfer_id = state.next_id();
     let entries: Vec<FileOfferEntry> = sources.iter().map(|s| s.entry.clone()).collect();
@@ -563,6 +590,8 @@ async fn run_inbound_file_stream_inner(
     let mut received_total: u64 = 0;
     let mut last_progress_emit = Instant::now() - PROGRESS_MIN_INTERVAL;
     let mut pending_prefix = Some(first_prefix);
+    let mut seen_chunks: HashSet<(u32, u64)> = HashSet::new();
+    let mut duplicate_chunks: usize = 0;
 
     let (download_root, conflict_policy) = {
         let cfg = state.transfers_cfg.read().await;
@@ -640,6 +669,12 @@ async fn run_inbound_file_stream_inner(
                     .get(chunk.entry_index as usize)
                     .ok_or_else(|| anyhow!("Índice de archivo inválido {}", chunk.entry_index))?;
                 validate_chunk_bounds(chunk.offset_bytes, chunk.data.len(), entry.size_bytes)?;
+                let is_new_chunk = track_inbound_chunk(
+                    &mut seen_chunks,
+                    &mut duplicate_chunks,
+                    chunk.entry_index,
+                    chunk.offset_bytes,
+                )?;
 
                 let (part_path, final_path) =
                     if let Some(paths) = part_files.get(&chunk.entry_index) {
@@ -664,7 +699,9 @@ async fn run_inbound_file_stream_inner(
                 )
                 .await?;
 
-                received_total = received_total.saturating_add(chunk.data.len() as u64);
+                if is_new_chunk {
+                    received_total = received_total.saturating_add(chunk.data.len() as u64);
+                }
                 let now = Instant::now();
                 if now.duration_since(last_progress_emit) >= PROGRESS_MIN_INTERVAL
                     || received_total >= offer.total_bytes
@@ -759,11 +796,23 @@ async fn run_inbound_file_stream_inner(
                         return Err(err);
                     }
                     if let Err(err) = apply_zone_identifier_ads(&final_path) {
-                        debug!(
+                        warn!(
                             path = %final_path.display(),
                             error = %err,
                             "No se pudo escribir ADS Zone.Identifier"
                         );
+                        state
+                            .emit(NetEvent::FileSecurityWarning {
+                                transfer_id,
+                                message: format!(
+                                    "Aviso de seguridad: no se pudo marcar '{}' como archivo de red ({err}). Revísalo antes de abrirlo.",
+                                    final_path
+                                        .file_name()
+                                        .and_then(|n| n.to_str())
+                                        .unwrap_or("archivo")
+                                ),
+                            })
+                            .await;
                     }
                     if idx == 0 || first_saved.is_none() {
                         first_saved = Some((final_path, entry.relative_path.clone()));
@@ -878,7 +927,11 @@ pub fn is_audio_file_ext(name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{unique_part_path, validate_chunk_bounds};
+    use super::{
+        MAX_DUPLICATE_CHUNKS_PER_TRANSFER, track_inbound_chunk, unique_part_path,
+        validate_chunk_bounds,
+    };
+    use std::collections::HashSet;
     use std::path::Path;
 
     #[test]
@@ -897,5 +950,17 @@ mod tests {
         assert_ne!(p1, p2);
         assert!(p1.to_string_lossy().ends_with(".laneco.101.part"));
         assert!(p2.to_string_lossy().ends_with(".laneco.202.part"));
+    }
+
+    #[test]
+    fn duplicate_chunks_are_deduplicated_and_capped() {
+        let mut seen = HashSet::new();
+        let mut dups = 0usize;
+        assert!(track_inbound_chunk(&mut seen, &mut dups, 0, 0).unwrap());
+        assert!(track_inbound_chunk(&mut seen, &mut dups, 0, 1024).unwrap());
+        for _ in 0..MAX_DUPLICATE_CHUNKS_PER_TRANSFER {
+            assert!(!track_inbound_chunk(&mut seen, &mut dups, 0, 0).unwrap());
+        }
+        assert!(track_inbound_chunk(&mut seen, &mut dups, 0, 0).is_err());
     }
 }

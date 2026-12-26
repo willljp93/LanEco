@@ -1948,11 +1948,18 @@ export component ChatView inherits Rectangle {
                                                 spacing: 5px;
                                                 alignment: center;
                                                 if !root.remote-control-active: ViewerToolButton {
-                                                    icon-name: "shield";
-                                                    label: root.remote-control-pending ? "Esperando…" : "Solicitar control";
-                                                    tooltip: "Pedir permiso para controlar ratón y teclado";
-                                                    enabled: !root.remote-control-pending;
-                                                    clicked => { root.remote-request-control-clicked(); }
+                                                    icon-name: root.remote-control-pending ? "close" : "shield";
+                                                    label: root.remote-control-pending ? "Cancelar solicitud" : "Solicitar control";
+                                                    tooltip: root.remote-control-pending
+                                                        ? "Cancelar la solicitud de control pendiente"
+                                                        : "Pedir permiso para controlar ratón y teclado";
+                                                    clicked => {
+                                                        if (root.remote-control-pending) {
+                                                            root.remote-revoke-control-clicked();
+                                                        } else {
+                                                            root.remote-request-control-clicked();
+                                                        }
+                                                    }
                                                     hover-changed(s, t, x, y) => { root.viewer-hover-tip(s, t, x, y); }
                                                 }
                                                 if root.remote-control-active: ViewerToolButton {
@@ -2289,7 +2296,8 @@ export component ChatView inherits Rectangle {
                                                 }
                                                 if root.remote-multi-monitor: ViewerToolButton {
                                                     icon-name: "monitor";
-                                                    tooltip: "Cambiar al siguiente monitor remoto";
+                                                    label: "Monitor";
+                                                    tooltip: "Solicitar cambiar al siguiente monitor remoto";
                                                     clicked => { root.remote-switch-monitor-clicked(); }
                                                     hover-changed(s, t, x, y) => { root.viewer-hover-tip(s, t, x, y); }
                                                 }

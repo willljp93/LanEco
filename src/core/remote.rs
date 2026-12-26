@@ -7,6 +7,12 @@ pub const REMOTE_REQUEST_TTL: Duration = Duration::from_secs(45);
 /// Tiempo mínimo entre dos solicitudes consecutivas al mismo contacto (anti-spam).
 pub const REMOTE_REQUEST_COOLDOWN: Duration = Duration::from_secs(10);
 
+/// Duración máxima de una concesión de control remoto antes de requerir renovación.
+pub const REMOTE_CONTROL_GRANT_TTL: Duration = Duration::from_secs(30 * 60);
+
+/// Tiempo máximo para responder a una solicitud remota de cambio de monitor.
+pub const REMOTE_MONITOR_SWITCH_TTL: Duration = Duration::from_secs(30);
+
 /// Límite máximo permitido para un frame de vídeo remoto (8 MiB).
 pub const MAX_REMOTE_FRAME_BYTES: usize = 8 * 1024 * 1024;
 
@@ -171,6 +177,7 @@ pub enum RemoteControlState {
     },
     Active {
         perms: RemoteControlPermissions,
+        expires_at: Instant,
     },
 }
 
@@ -283,30 +290,50 @@ impl RemoteQuality {
         let both_hw = base.encode_hw && base.decode_hw;
         let native_w = src_w.max(640);
         let native_h = src_h.max(360);
+        let cap_w = if base.target_width > 0 {
+            base.target_width
+        } else {
+            native_w
+        };
+        let cap_h = if base.target_height > 0 {
+            base.target_height
+        } else {
+            native_h
+        };
+        let cap_fps = if base.target_fps > 0 {
+            base.target_fps
+        } else {
+            30
+        };
+        let cap_kbps = if base.bitrate_kbps > 0 {
+            base.bitrate_kbps
+        } else {
+            3_500
+        };
         let (max_w, max_h, fps, kbps) = match self {
             Self::Low => (
-                ((native_w as f32) * 0.55).round().max(640.0) as u32,
-                ((native_h as f32) * 0.55).round().max(360.0) as u32,
-                15,
-                1_500,
+                (((native_w as f32) * 0.55).round().max(640.0) as u32).min(cap_w),
+                (((native_h as f32) * 0.55).round().max(360.0) as u32).min(cap_h),
+                15u32.min(cap_fps),
+                1_500u32.min(cap_kbps),
             ),
             Self::Medium => (
-                ((native_w as f32) * 0.78).round().max(854.0) as u32,
-                ((native_h as f32) * 0.78).round().max(480.0) as u32,
-                30,
-                3_500,
+                (((native_w as f32) * 0.78).round().max(854.0) as u32).min(cap_w),
+                (((native_h as f32) * 0.78).round().max(480.0) as u32).min(cap_h),
+                30u32.min(cap_fps),
+                3_500u32.min(cap_kbps),
             ),
             Self::High => (
-                native_w.clamp(1280, 2560),
-                native_h.clamp(720, 1440),
-                if base.encode_hw { 60 } else { 30 },
-                if both_hw { 10_000 } else { 3_500 },
+                native_w.clamp(1280, 2560).min(cap_w),
+                native_h.clamp(720, 1440).min(cap_h),
+                (if base.encode_hw { 60 } else { 30 }).min(cap_fps),
+                (if both_hw { 10_000 } else { 3_500 }).min(cap_kbps),
             ),
             Self::Auto => (
-                native_w.min(base.target_width.max(native_w)),
-                native_h.min(base.target_height.max(native_h)),
-                base.target_fps.max(if base.encode_hw { 60 } else { 30 }),
-                base.bitrate_kbps,
+                native_w.min(cap_w),
+                native_h.min(cap_h),
+                (if base.encode_hw { 60 } else { 30 }).min(cap_fps),
+                cap_kbps,
             ),
         };
         let scale = ((max_w as f32) / (native_w as f32))
@@ -546,11 +573,11 @@ pub fn format_remote_telemetry_suffix(
     parts.join(" · ")
 }
 
-const ADAPTIVE_STARTUP_GRACE: Duration = Duration::from_secs(4);
-const ADAPTIVE_DEGRADE_COOLDOWN: Duration = Duration::from_secs(2);
-const ADAPTIVE_RECOVER_COOLDOWN: Duration = Duration::from_millis(1500);
-const ADAPTIVE_DEGRADE_STREAK: u8 = 3;
-const ADAPTIVE_RECOVER_STREAK: u8 = 3;
+const ADAPTIVE_STARTUP_GRACE: Duration = Duration::from_millis(1500);
+const ADAPTIVE_DEGRADE_COOLDOWN: Duration = Duration::from_millis(800);
+const ADAPTIVE_RECOVER_COOLDOWN: Duration = Duration::from_millis(1000);
+const ADAPTIVE_DEGRADE_STREAK: u8 = 2;
+const ADAPTIVE_RECOVER_STREAK: u8 = 2;
 const ADAPTIVE_STATIC_FPS_THRESHOLD: u32 = 10;
 const ADAPTIVE_HW_ACTIVE_FPS_LOW: u32 = 45;
 // `decode_ms_avg` viaja en décimas de milisegundo para mantener compatibilidad en red.
@@ -1486,11 +1513,21 @@ impl RemoteStopReason {
     }
 }
 
+/// Solicitud entrante pendiente para cambiar el monitor compartido (requiere consentimiento del anfitrión).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PendingMonitorSwitch {
+    session_id: u64,
+    target_source_id: String,
+    expires_at: Instant,
+}
+
 /// Controlador puro de sesión remota (sin E/S, 100% testeable).
 #[derive(Debug)]
 pub struct RemoteSessionController {
     state: RemoteSessionState,
     last_request_by_peer: Vec<(String, Instant)>,
+    last_incoming_by_peer: Vec<(String, Instant)>,
+    pending_monitor_switch: Option<PendingMonitorSwitch>,
     next_session_id: u64,
 }
 
@@ -1505,6 +1542,8 @@ impl RemoteSessionController {
         Self {
             state: RemoteSessionState::Idle,
             last_request_by_peer: Vec::new(),
+            last_incoming_by_peer: Vec::new(),
+            pending_monitor_switch: None,
             next_session_id: 1,
         }
     }
@@ -1612,6 +1651,27 @@ impl RemoteSessionController {
         }
         if !self.is_idle() {
             return Err("El contacto ya está en otra sesión remota.".to_string());
+        }
+        if let Some((_, prev)) = self
+            .last_incoming_by_peer
+            .iter()
+            .find(|(id, _)| id.eq_ignore_ascii_case(peer_short_id))
+            && now.duration_since(*prev) < REMOTE_REQUEST_COOLDOWN
+        {
+            return Err(
+                "Demasiadas solicitudes consecutivas de este contacto; espera unos segundos."
+                    .to_string(),
+            );
+        }
+        if let Some((_, slot)) = self
+            .last_incoming_by_peer
+            .iter_mut()
+            .find(|(id, _)| id.eq_ignore_ascii_case(peer_short_id))
+        {
+            *slot = now;
+        } else {
+            self.last_incoming_by_peer
+                .push((peer_short_id.to_string(), now));
         }
         self.state = RemoteSessionState::PendingIncoming {
             session_id,
@@ -1783,6 +1843,7 @@ impl RemoteSessionController {
                     );
                 }
                 *source = new_source;
+                self.pending_monitor_switch = None;
                 Ok(())
             }
             RemoteSessionState::ActiveViewing {
@@ -1791,10 +1852,100 @@ impl RemoteSessionController {
                 ..
             } if *sid == session_id => {
                 *source_name = new_source.name;
+                self.pending_monitor_switch = None;
                 Ok(())
             }
             _ => Err("No hay una sesión activa coincidente para cambiar de monitor.".to_string()),
         }
+    }
+
+    /// Registra una petición remota de cambio de monitor pendiente de aprobación explícita del anfitrión.
+    /// Nunca cambia el monitor por sí sola ni permite escalar desde ventana a monitor.
+    pub fn request_monitor_switch_incoming(
+        &mut self,
+        session_id: u64,
+        target_source_id: &str,
+        now: Instant,
+    ) -> Result<String, String> {
+        let trimmed = target_source_id.trim();
+        if !trimmed.starts_with("mon:") {
+            return Err("El cambio de monitor solo admite monitores válidos.".to_string());
+        }
+        match &self.state {
+            RemoteSessionState::ActiveSharing {
+                session_id: sid,
+                peer_nick,
+                source,
+                ..
+            } if *sid == session_id => {
+                if source.kind != RemoteSourceKind::Monitor {
+                    return Err(
+                        "No se puede cambiar a otro monitor cuando se comparte una sola ventana."
+                            .to_string(),
+                    );
+                }
+                if let Some(pending) = &self.pending_monitor_switch
+                    && pending.session_id == session_id
+                    && now < pending.expires_at
+                {
+                    return Err(
+                        "Ya hay una solicitud de cambio de monitor pendiente de respuesta."
+                            .to_string(),
+                    );
+                }
+                self.pending_monitor_switch = Some(PendingMonitorSwitch {
+                    session_id,
+                    target_source_id: trimmed.to_string(),
+                    expires_at: now + REMOTE_MONITOR_SWITCH_TTL,
+                });
+                Ok(peer_nick.clone())
+            }
+            _ => Err("No hay una sesión activa compartiendo monitor.".to_string()),
+        }
+    }
+
+    /// Aprueba explícitamente el cambio de monitor pendiente y devuelve el monitor autorizado.
+    pub fn approve_monitor_switch_incoming(
+        &mut self,
+        session_id: u64,
+        new_source: RemoteSourceInfo,
+        now: Instant,
+    ) -> Result<RemoteSourceInfo, String> {
+        let pending = self
+            .pending_monitor_switch
+            .take()
+            .ok_or_else(|| "No hay una solicitud de cambio de monitor pendiente.".to_string())?;
+        if pending.session_id != session_id {
+            return Err("La solicitud de cambio de monitor no coincide con la sesión.".to_string());
+        }
+        if now >= pending.expires_at {
+            return Err("La solicitud de cambio de monitor expiró.".to_string());
+        }
+        if new_source.kind != RemoteSourceKind::Monitor || new_source.id != pending.target_source_id
+        {
+            return Err("El monitor aprobado no coincide con el solicitado.".to_string());
+        }
+        self.switch_active_source(session_id, new_source.clone())?;
+        Ok(new_source)
+    }
+
+    /// Rechaza o cancela una solicitud de cambio de monitor pendiente.
+    pub fn reject_monitor_switch_incoming(&mut self, session_id: u64) -> Option<String> {
+        match self.pending_monitor_switch.as_ref() {
+            Some(pending) if pending.session_id == session_id => self
+                .pending_monitor_switch
+                .take()
+                .map(|p| p.target_source_id),
+            _ => None,
+        }
+    }
+
+    /// Devuelve `(session_id, target_source_id)` si existe un cambio de monitor pendiente sin expirar.
+    pub fn pending_monitor_switch(&self, now: Instant) -> Option<(u64, &str)> {
+        self.pending_monitor_switch
+            .as_ref()
+            .filter(|p| now < p.expires_at)
+            .map(|p| (p.session_id, p.target_source_id.as_str()))
     }
 
     pub fn expire_if_needed(&mut self, now: Instant) -> Option<(u64, String, String)> {
@@ -1825,6 +1976,7 @@ impl RemoteSessionController {
         };
         if expired.is_some() {
             self.state = RemoteSessionState::Idle;
+            self.pending_monitor_switch = None;
         }
         expired
     }
@@ -1871,6 +2023,7 @@ impl RemoteSessionController {
         };
         let _ = reason;
         self.state = RemoteSessionState::Idle;
+        self.pending_monitor_switch = None;
         Some((sid, pid, elapsed))
     }
 
@@ -1893,10 +2046,15 @@ impl RemoteSessionController {
         }
     }
 
-    /// Permisos de control vigentes en la sesión activa (Solo ver si no hay control concedido).
+    /// Permisos de control vigentes en la sesión activa (Solo ver si no hay control o expiró).
     pub fn active_permissions(&self) -> RemoteControlPermissions {
+        self.active_permissions_at(Instant::now())
+    }
+
+    /// Permisos de control vigentes en un instante dado (usado por producción y tests deterministas).
+    pub fn active_permissions_at(&self, now: Instant) -> RemoteControlPermissions {
         match self.control_state() {
-            Some(RemoteControlState::Active { perms }) => *perms,
+            Some(RemoteControlState::Active { perms, expires_at }) if now < *expires_at => *perms,
             _ => RemoteControlPermissions::view_only(),
         }
     }
@@ -1973,8 +2131,11 @@ impl RemoteSessionController {
                 control,
                 ..
             } if *sid == session_id => {
-                let expires_at = match control {
-                    RemoteControlState::PendingIncoming { expires_at, .. } => *expires_at,
+                let (want_clipboard, expires_at) = match control {
+                    RemoteControlState::PendingIncoming {
+                        want_clipboard,
+                        expires_at,
+                    } => (*want_clipboard, *expires_at),
                     _ => {
                         return Err(
                             "No hay una solicitud de control pendiente para aceptar.".to_string()
@@ -1985,7 +2146,16 @@ impl RemoteSessionController {
                     *control = RemoteControlState::None;
                     return Err("La solicitud de control remoto expiró.".to_string());
                 }
-                *control = RemoteControlState::Active { perms };
+                if perms.allow_clipboard && !want_clipboard {
+                    return Err(
+                        "No se puede habilitar el portapapeles porque el solicitante no lo pidió."
+                            .to_string(),
+                    );
+                }
+                *control = RemoteControlState::Active {
+                    perms,
+                    expires_at: now + REMOTE_CONTROL_GRANT_TTL,
+                };
                 Ok((peer_nick.clone(), perms))
             }
             _ => Err("La sesión ya no coincide con la solicitud de control.".to_string()),
@@ -1998,6 +2168,16 @@ impl RemoteSessionController {
         session_id: u64,
         perms: RemoteControlPermissions,
     ) -> Result<RemoteControlPermissions, String> {
+        self.apply_control_grant_on_viewer_at(session_id, perms, Instant::now())
+    }
+
+    /// Variante con reloj explícito para validar caducidad y consentimiento de portapapeles.
+    pub fn apply_control_grant_on_viewer_at(
+        &mut self,
+        session_id: u64,
+        perms: RemoteControlPermissions,
+        now: Instant,
+    ) -> Result<RemoteControlPermissions, String> {
         if !perms.has_any() {
             return Err("El permiso recibido no habilita ninguna acción de control.".to_string());
         }
@@ -2007,12 +2187,31 @@ impl RemoteSessionController {
                 control,
                 ..
             } if *sid == session_id => {
-                if !matches!(control, RemoteControlState::PendingOutgoing { .. }) {
+                let (want_clipboard, expires_at) = match control {
+                    RemoteControlState::PendingOutgoing {
+                        want_clipboard,
+                        expires_at,
+                    } => (*want_clipboard, *expires_at),
+                    _ => {
+                        return Err(
+                            "Se recibió un permiso de control sin solicitud pendiente.".to_string()
+                        );
+                    }
+                };
+                if now >= expires_at {
+                    *control = RemoteControlState::None;
+                    return Err("La solicitud de control remoto expiró.".to_string());
+                }
+                if perms.allow_clipboard && !want_clipboard {
                     return Err(
-                        "Se recibió un permiso de control sin solicitud pendiente.".to_string()
+                        "Se rechazó el permiso de portapapeles porque no fue solicitado."
+                            .to_string(),
                     );
                 }
-                *control = RemoteControlState::Active { perms };
+                *control = RemoteControlState::Active {
+                    perms,
+                    expires_at: now + REMOTE_CONTROL_GRANT_TTL,
+                };
                 Ok(perms)
             }
             _ => Err("No hay una sesión de visualización válida para activar el control.".into()),
@@ -2036,7 +2235,7 @@ impl RemoteSessionController {
         };
         let prev = std::mem::replace(control, RemoteControlState::None);
         match prev {
-            RemoteControlState::Active { perms } => Some(perms),
+            RemoteControlState::Active { perms, .. } => Some(perms),
             RemoteControlState::PendingOutgoing { .. }
             | RemoteControlState::PendingIncoming { .. } => {
                 Some(RemoteControlPermissions::view_only())
@@ -2045,8 +2244,13 @@ impl RemoteSessionController {
         }
     }
 
-    /// Caduca solicitudes pendientes de control sin cerrar la sesión de visualización Solo ver.
+    /// Caduca solicitudes o concesiones de control sin cerrar la sesión de visualización Solo ver.
     pub fn expire_control_if_needed(&mut self, now: Instant) -> Option<u64> {
+        if let Some(pending) = self.pending_monitor_switch.as_ref()
+            && now >= pending.expires_at
+        {
+            self.pending_monitor_switch = None;
+        }
         match &mut self.state {
             RemoteSessionState::ActiveViewing {
                 session_id,
@@ -2062,6 +2266,7 @@ impl RemoteSessionController {
                     control,
                     RemoteControlState::PendingOutgoing { expires_at, .. }
                         | RemoteControlState::PendingIncoming { expires_at, .. }
+                        | RemoteControlState::Active { expires_at, .. }
                         if now >= *expires_at
                 );
                 if is_expired {
@@ -2092,6 +2297,17 @@ impl RemoteSessionController {
         session_id: u64,
         events: &[RemoteInputEvent],
     ) -> Result<(), String> {
+        self.authorize_input_batch_at(expected_peer_short, session_id, events, Instant::now())
+    }
+
+    /// Variante con reloj explícito para validar caducidad del permiso de control.
+    pub fn authorize_input_batch_at(
+        &self,
+        expected_peer_short: &str,
+        session_id: u64,
+        events: &[RemoteInputEvent],
+        now: Instant,
+    ) -> Result<(), String> {
         if events.is_empty() {
             return Err("Lote de entrada vacío.".to_string());
         }
@@ -2102,9 +2318,10 @@ impl RemoteSessionController {
             RemoteSessionState::ActiveSharing {
                 session_id: sid,
                 peer_short_id,
-                control: RemoteControlState::Active { perms },
+                control: RemoteControlState::Active { perms, expires_at },
                 ..
             } if *sid == session_id
+                && now < *expires_at
                 && peer_short_id.eq_ignore_ascii_case(expected_peer_short)
                 && perms.allow_input =>
             {
@@ -2114,12 +2331,24 @@ impl RemoteSessionController {
         }
     }
 
-    /// Autoriza sincronización de texto UTF-8 del portapapeles únicamente con opt-in explícito y tamaño acotado.
+    /// Autoriza sincronización de texto UTF-8 del portapapeles únicamente con opt-in explícito,
+    /// grant vigente y tamaño acotado.
     pub fn authorize_clipboard_sync(
         &self,
         expected_peer_short: &str,
         session_id: u64,
         text: &str,
+    ) -> Result<(), String> {
+        self.authorize_clipboard_sync_at(expected_peer_short, session_id, text, Instant::now())
+    }
+
+    /// Variante con reloj explícito para validar caducidad del permiso de portapapeles.
+    pub fn authorize_clipboard_sync_at(
+        &self,
+        expected_peer_short: &str,
+        session_id: u64,
+        text: &str,
+        now: Instant,
     ) -> Result<(), String> {
         if text.len() > MAX_CLIPBOARD_SYNC_BYTES {
             return Err("El texto del portapapeles supera el límite de 64 KiB.".to_string());
@@ -2128,15 +2357,16 @@ impl RemoteSessionController {
             RemoteSessionState::ActiveSharing {
                 session_id: sid,
                 peer_short_id,
-                control: RemoteControlState::Active { perms },
+                control: RemoteControlState::Active { perms, expires_at },
                 ..
             }
             | RemoteSessionState::ActiveViewing {
                 session_id: sid,
                 peer_short_id,
-                control: RemoteControlState::Active { perms },
+                control: RemoteControlState::Active { perms, expires_at },
                 ..
             } if *sid == session_id
+                && now < *expires_at
                 && peer_short_id.eq_ignore_ascii_case(expected_peer_short)
                 && perms.allow_clipboard =>
             {
@@ -3176,7 +3406,7 @@ mod tests {
 
         let t0 = Instant::now();
         let mut ctrl = AdaptiveVideoController::new(t0);
-        // Durante la gracia inicial (4 s) no degrada aunque llegue un pico frío.
+        // Durante la gracia inicial (1.5 s) no degrada aunque llegue un pico frío.
         ctrl.apply_feedback(
             AdaptiveFeedback {
                 is_hw_pair: true,
@@ -3186,11 +3416,11 @@ mod tests {
                 dropped_total: 0,
                 rtt_ms: 10,
             },
-            t0 + Duration::from_secs(2),
+            t0 + Duration::from_secs(1),
         );
         assert_eq!(ctrl.level(), 0);
-        // 180 décimas (18.0 ms) en HW NO es congestión (antes se comparaba contra 22 como ms).
-        for step in [6u64, 9, 12] {
+        // 180 décimas (18.0 ms) en HW NO es congestión.
+        for step in [3u64, 5, 7] {
             ctrl.apply_feedback(
                 AdaptiveFeedback {
                     is_hw_pair: true,
@@ -3204,7 +3434,7 @@ mod tests {
             );
         }
         assert_eq!(ctrl.level(), 0);
-        // Congestión real requiere 3 muestras seguidas tras el periodo de gracia.
+        // Congestión real requiere 2 muestras seguidas tras el periodo de gracia.
         let sw_bad = AdaptiveFeedback {
             is_hw_pair: false,
             decoded_fps: 20,
@@ -3213,10 +3443,9 @@ mod tests {
             dropped_total: 0,
             rtt_ms: 25,
         };
-        ctrl.apply_feedback(sw_bad, t0 + Duration::from_secs(15));
-        ctrl.apply_feedback(sw_bad, t0 + Duration::from_secs(17));
+        ctrl.apply_feedback(sw_bad, t0 + Duration::from_secs(9));
         assert_eq!(ctrl.level(), 0);
-        ctrl.apply_feedback(sw_bad, t0 + Duration::from_secs(19));
+        ctrl.apply_feedback(sw_bad, t0 + Duration::from_secs(10));
         assert_eq!(ctrl.level(), 1);
         let (w, h, fps, kbps) = ctrl.scale_limits(1280, 720, 30, 1_800, false);
         assert!(w < 1280 && h < 720);
@@ -3224,8 +3453,8 @@ mod tests {
         assert!(kbps < 1_800);
         // En HW/HW se conservan 60 fps en niveles 0, 1 y 2 bajando resolución y bitrate primero.
         let mut hw = AdaptiveVideoController::new(t0);
-        let mut t = t0 + Duration::from_secs(5);
-        for _ in 0..6 {
+        let mut t = t0 + Duration::from_secs(2);
+        for _ in 0..4 {
             hw.apply_feedback(
                 AdaptiveFeedback {
                     is_hw_pair: true,
@@ -3237,28 +3466,26 @@ mod tests {
                 },
                 t,
             );
-            t += Duration::from_secs(3);
+            t += Duration::from_secs(1);
         }
         assert_eq!(hw.level(), 2);
         let (hw_w, hw_h, hw_fps, hw_kbps) = hw.scale_limits(1366, 768, 60, 6_000, true);
         assert!(hw_w < 1366 && hw_h < 768);
         assert_eq!(hw_fps, 60);
         assert!(hw_kbps < 6_000);
-        // Recuperación tras 3 muestras sanas seguidas (con enfriamiento ≥1.5 s).
-        for _ in 0..2 {
-            hw.apply_feedback(
-                AdaptiveFeedback {
-                    is_hw_pair: true,
-                    decoded_fps: 60,
-                    decode_ms_avg_tenths: 80,
-                    queue_len: 0,
-                    dropped_total: 0,
-                    rtt_ms: 10,
-                },
-                t,
-            );
-            t += Duration::from_secs(2);
-        }
+        // Recuperación tras 2 muestras sanas seguidas (con enfriamiento >= 1.0 s).
+        hw.apply_feedback(
+            AdaptiveFeedback {
+                is_hw_pair: true,
+                decoded_fps: 60,
+                decode_ms_avg_tenths: 80,
+                queue_len: 0,
+                dropped_total: 0,
+                rtt_ms: 10,
+            },
+            t,
+        );
+        t += Duration::from_millis(1_100);
         assert_eq!(hw.level(), 2);
         hw.apply_feedback(
             AdaptiveFeedback {
@@ -3911,7 +4138,7 @@ mod tests {
         observed_hw.push(hw.scale_limits(1920, 1080, 60, 8_000, true));
         let mut t = t0 + Duration::from_secs(5);
         for _ in 0..6 {
-            for _ in 0..3 {
+            for _ in 0..ADAPTIVE_DEGRADE_STREAK {
                 hw.apply_feedback(bad, t);
                 t += Duration::from_secs(3);
             }
@@ -3983,7 +4210,7 @@ mod tests {
         host.enter_selecting_source_on_accept(sid).unwrap();
         host.start_sharing(sid, mon0.clone(), "H.264".into(), t0)
             .unwrap();
-        host.receive_control_request(sid, false, t0).unwrap();
+        host.receive_control_request(sid, true, t0).unwrap();
         host.grant_control_incoming(
             sid,
             RemoteControlPermissions {
@@ -3999,11 +4226,40 @@ mod tests {
 
         // Cambiar monitor -> mon1 preserva exactamente el consentimiento y permisos.
         host.switch_active_source(sid, mon1.clone()).unwrap();
-        assert!(host.active_permissions().allow_input);
-        assert!(host.active_permissions().allow_clipboard);
+        assert!(host.active_permissions_at(t0).allow_input);
+        assert!(host.active_permissions_at(t0).allow_clipboard);
         assert!(matches!(
             host.state(),
             RemoteSessionState::ActiveSharing { source, .. } if source.id == "mon:1"
+        ));
+
+        // Solicitud remota de cambio de monitor exige aprobación explícita del anfitrión.
+        assert!(
+            host.request_monitor_switch_incoming(sid, "mon:0", t0)
+                .is_ok()
+        );
+        assert_eq!(host.pending_monitor_switch(t0), Some((sid, "mon:0")));
+        assert!(
+            host.approve_monitor_switch_incoming(sid, mon1.clone(), t0)
+                .is_err()
+        );
+        // Al rechazar la anterior o tras limpiarla, no se cambia el monitor.
+        host.request_monitor_switch_incoming(sid, "mon:0", t0)
+            .unwrap();
+        assert_eq!(
+            host.reject_monitor_switch_incoming(sid),
+            Some("mon:0".to_string())
+        );
+        assert!(matches!(
+            host.state(),
+            RemoteSessionState::ActiveSharing { source, .. } if source.id == "mon:1"
+        ));
+        host.request_monitor_switch_incoming(sid, "mon:0", t0)
+            .unwrap();
+        host.approve_monitor_switch_incoming(sid, mon0, t0).unwrap();
+        assert!(matches!(
+            host.state(),
+            RemoteSessionState::ActiveSharing { source, .. } if source.id == "mon:0"
         ));
 
         // Si empezó compartiendo una ventana, SwitchMonitorRequest queda rechazado.
@@ -4023,5 +4279,129 @@ mod tests {
             .start_sharing(sid_w, win, "H.264".into(), t0)
             .unwrap();
         assert!(host_win.switch_active_source(sid_w, mon1).is_err());
+        assert!(
+            host_win
+                .request_monitor_switch_incoming(sid_w, "mon:1", t0)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn quality_profiles_respect_negotiated_caps_in_auto_and_high() {
+        let mut base = NegotiatedCodec {
+            codec: VideoCodec::H264,
+            encode_hw: true,
+            decode_hw: true,
+            target_width: 1280,
+            target_height: 720,
+            target_fps: 24,
+            bitrate_kbps: 2_000,
+            fallback_notice: None,
+        };
+        let (aw, ah, afps, akbps) =
+            RemoteQuality::Auto.profile_limits_for_source(&base, 2560, 1440);
+        assert!(aw <= 1280 && ah <= 720);
+        assert!(afps <= 24);
+        assert!(akbps <= 2_000);
+
+        let (hw, hh, hfps, hkbps) =
+            RemoteQuality::High.profile_limits_for_source(&base, 2560, 1440);
+        assert!(hw <= 1280 && hh <= 720);
+        assert!(hfps <= 24);
+        assert!(hkbps <= 2_000);
+
+        base.target_fps = 15;
+        let (_, _, lfps, _) = RemoteQuality::Medium.profile_limits_for_source(&base, 1920, 1080);
+        assert_eq!(lfps, 15);
+    }
+
+    #[test]
+    fn clipboard_grant_requires_request_and_expires_with_grant_ttl() {
+        let t0 = Instant::now();
+        let src = RemoteSourceInfo {
+            id: "mon:0".to_string(),
+            name: "Monitor 1".to_string(),
+            width: 1920,
+            height: 1080,
+            is_primary: true,
+            kind: RemoteSourceKind::Monitor,
+            dpi_scale_pct: 100,
+            origin_x: 0,
+            origin_y: 0,
+        };
+        let mut host = RemoteSessionController::new();
+        host.receive_incoming(
+            true,
+            false,
+            55,
+            "v1",
+            "Ana",
+            RemoteRequestKind::AskToView,
+            t0,
+        )
+        .unwrap();
+        // Cooldown entrante también bloquea spam del mismo par.
+        assert!(
+            host.receive_incoming(
+                true,
+                false,
+                56,
+                "v1",
+                "Ana",
+                RemoteRequestKind::AskToView,
+                t0 + Duration::from_secs(2),
+            )
+            .is_err()
+        );
+        host.accept_incoming(55, t0).unwrap();
+        host.start_sharing(55, src, "H.264".into(), t0).unwrap();
+        host.receive_control_request(55, false, t0).unwrap();
+        // No se puede conceder portapapeles si no fue solicitado.
+        assert!(
+            host.grant_control_incoming(
+                55,
+                RemoteControlPermissions {
+                    allow_input: true,
+                    allow_clipboard: true,
+                },
+                t0,
+            )
+            .is_err()
+        );
+        // Al pedirlo explícitamente, el grant expira tras REMOTE_CONTROL_GRANT_TTL.
+        host.revoke_control(55);
+        host.receive_control_request(55, true, t0).unwrap();
+        host.grant_control_incoming(
+            55,
+            RemoteControlPermissions {
+                allow_input: true,
+                allow_clipboard: true,
+            },
+            t0,
+        )
+        .unwrap();
+        let move_ev = vec![RemoteInputEvent::MouseMove {
+            x_norm: 100,
+            y_norm: 100,
+        }];
+        assert!(host.authorize_clipboard_sync_at("v1", 55, "ok", t0).is_ok());
+        assert!(
+            host.authorize_input_batch_at("v1", 55, &move_ev, t0)
+                .is_ok()
+        );
+        let expired = t0 + REMOTE_CONTROL_GRANT_TTL + Duration::from_secs(1);
+        assert!(
+            host.authorize_clipboard_sync_at("v1", 55, "nope", expired)
+                .is_err()
+        );
+        assert!(
+            host.authorize_input_batch_at("v1", 55, &move_ev, expired)
+                .is_err()
+        );
+        assert_eq!(
+            host.active_permissions_at(expired),
+            RemoteControlPermissions::view_only()
+        );
+        assert_eq!(host.expire_control_if_needed(expired), Some(55));
     }
 }

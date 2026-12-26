@@ -257,6 +257,10 @@ pub enum NetEvent {
         channel: String,
         message: String,
     },
+    FileSecurityWarning {
+        transfer_id: u64,
+        message: String,
+    },
     DiscoveryWarning(String),
 }
 
@@ -1176,6 +1180,15 @@ impl P2pEngine {
                                 target_peer,
                                 target_msg_id,
                             } => {
+                                if let Some(ch) = protected_channel_name(&state, &scope).await {
+                                    emit_protected_plaintext_blocked(
+                                        &state,
+                                        &ch,
+                                        "borrar mensajes",
+                                    )
+                                    .await;
+                                    continue;
+                                }
                                 let scope_clone = scope.clone();
                                 let env = WireEnvelope {
                                     protocol_version: PROTOCOL_VERSION,
@@ -1211,6 +1224,15 @@ impl P2pEngine {
                                 broadcast_to_channel_members(&state, &channel, env).await;
                             }
                             NetCommand::SendNudge { target_peer, scope } => {
+                                if let Some(ch) = protected_channel_name(&state, &scope).await {
+                                    emit_protected_plaintext_blocked(
+                                        &state,
+                                        &ch,
+                                        "enviar zumbidos",
+                                    )
+                                    .await;
+                                    continue;
+                                }
                                 let scope_clone = scope.clone();
                                 let env = WireEnvelope {
                                     protocol_version: PROTOCOL_VERSION,
@@ -1230,6 +1252,9 @@ impl P2pEngine {
                                 broadcast_envelope(&state, env).await;
                             }
                             NetCommand::SendTyping { target_peer, scope, is_typing } => {
+                                if protected_channel_name(&state, &scope).await.is_some() {
+                                    continue;
+                                }
                                 let scope_clone = scope.clone();
                                 let env = WireEnvelope {
                                     protocol_version: PROTOCOL_VERSION,
@@ -1425,6 +1450,15 @@ impl P2pEngine {
                                 target_msg_id,
                                 pinned,
                             } => {
+                                if let Some(ch) = protected_channel_name(&state, &scope).await {
+                                    emit_protected_plaintext_blocked(
+                                        &state,
+                                        &ch,
+                                        "fijar mensajes",
+                                    )
+                                    .await;
+                                    continue;
+                                }
                                 let scope_clone = scope.clone();
                                 let env = WireEnvelope {
                                     protocol_version: PROTOCOL_VERSION,
@@ -1947,9 +1981,13 @@ impl P2pEngine {
     }
 }
 
+fn is_main_channel(ch: &str) -> bool {
+    ch.eq_ignore_ascii_case("#Main")
+}
+
 async fn protected_channel_name(state: &SharedState, scope: &ChatScope) -> Option<String> {
     match scope {
-        ChatScope::Channel(ch) | ChatScope::Group(ch) if ch != "#Main" => {
+        ChatScope::Channel(ch) | ChatScope::Group(ch) if !is_main_channel(ch) => {
             if matches!(state.channel_keys.read().await.get(ch), Some(Some(_))) {
                 Some(ch.clone())
             } else {
@@ -2993,9 +3031,26 @@ async fn run_peer_session(
                         }
                     }
                     WirePayload::Nudge { scope } => {
+                        if let Some(ch) = protected_channel_name(&state, &scope).await {
+                            warn!(
+                                peer = %peer_id.short_hex(),
+                                channel = %ch,
+                                "Zumbido en texto claro descartado en canal protegido"
+                            );
+                            state
+                                .emit(NetEvent::ChannelSecurityWarning {
+                                    channel: ch.clone(),
+                                    message: format!(
+                                        "Se bloqueó un zumbido sin cifrar de {from_nick} en {ch}."
+                                    ),
+                                })
+                                .await;
+                            continue;
+                        }
                         let allowed_scope = match &scope {
                             ChatScope::Channel(ch) | ChatScope::Group(ch) => {
-                                ch == "#Main" || state.channel_keys.read().await.contains_key(ch)
+                                is_main_channel(ch)
+                                    || state.channel_keys.read().await.contains_key(ch)
                             }
                             ChatScope::Private => true,
                         };
@@ -3035,9 +3090,13 @@ async fn run_peer_session(
                             .await;
                     }
                     WirePayload::TypingIndicator { scope, is_typing } => {
+                        if protected_channel_name(&state, &scope).await.is_some() {
+                            continue;
+                        }
                         let allowed = match &scope {
                             ChatScope::Channel(ch) | ChatScope::Group(ch) => {
-                                ch == "#Main" || state.channel_keys.read().await.contains_key(ch)
+                                is_main_channel(ch)
+                                    || state.channel_keys.read().await.contains_key(ch)
                             }
                             ChatScope::Private => true,
                         };
@@ -3053,6 +3112,22 @@ async fn run_peer_session(
                         }
                     }
                     WirePayload::FileOffer(offer) => {
+                        if let Some(ch) = protected_channel_name(&state, &offer.scope).await {
+                            warn!(
+                                peer = %peer_id.short_hex(),
+                                channel = %ch,
+                                "Oferta de archivo en texto claro descartada en canal protegido"
+                            );
+                            state
+                                .emit(NetEvent::ChannelSecurityWarning {
+                                    channel: ch.clone(),
+                                    message: format!(
+                                        "Se bloqueó una oferta de archivos sin cifrar de {from_nick} en {ch}."
+                                    ),
+                                })
+                                .await;
+                            continue;
+                        }
                         if let Err(err) = validate_file_offer_header(&offer) {
                             warn!(
                                 peer = %peer_id.short_hex(),
@@ -3064,33 +3139,6 @@ async fn run_peer_session(
                         let transfer_id = offer.transfer_id;
                         let now = std::time::Instant::now();
                         prune_expired_inbound_offers(&state, now).await;
-
-                        let quota_exceeded = {
-                            let inbound = state.inbound_transfers.read().await;
-                            let per_peer =
-                                inbound.values().filter(|p| p.peer_id == peer_id).count();
-                            inbound.contains_key(&transfer_id)
-                                || inbound.len() >= MAX_PENDING_OFFERS_GLOBAL
-                                || per_peer >= MAX_PENDING_OFFERS_PER_PEER
-                        };
-                        if quota_exceeded {
-                            warn!(
-                                peer = %peer_id.short_hex(),
-                                transfer_id,
-                                "FileOffer rechazado por cuota de ofertas pendientes o ID duplicado"
-                            );
-                            let reject = WireEnvelope {
-                                protocol_version: PROTOCOL_VERSION,
-                                msg_id: state.next_id(),
-                                timestamp_unix_ms: now_unix_ms(),
-                                payload: WirePayload::FileReject {
-                                    transfer_id,
-                                    reason: "Límite de ofertas pendientes alcanzado".to_string(),
-                                },
-                            };
-                            try_send_envelope(&out_tx, reject, "file_offer_quota_reject");
-                            continue;
-                        }
 
                         let is_folder = offer_is_folder(&offer.entries);
                         let summary = if is_folder {
@@ -3126,21 +3174,54 @@ async fn run_peer_session(
                             )
                         };
 
+                        // Comprobación y reserva atómica bajo un único lock de escritura.
+                        let reserved = {
+                            let mut inbound = state.inbound_transfers.write().await;
+                            let per_peer =
+                                inbound.values().filter(|p| p.peer_id == peer_id).count();
+                            if inbound.contains_key(&transfer_id)
+                                || inbound.len() >= MAX_PENDING_OFFERS_GLOBAL
+                                || per_peer >= MAX_PENDING_OFFERS_PER_PEER
+                            {
+                                false
+                            } else {
+                                inbound.insert(
+                                    transfer_id,
+                                    PendingInboundTransfer {
+                                        peer_id,
+                                        offer,
+                                        accepted: false,
+                                        created_at: now,
+                                    },
+                                );
+                                true
+                            }
+                        };
+                        if !reserved {
+                            warn!(
+                                peer = %peer_id.short_hex(),
+                                transfer_id,
+                                "FileOffer rechazado por cuota de ofertas pendientes o ID duplicado"
+                            );
+                            let reject = WireEnvelope {
+                                protocol_version: PROTOCOL_VERSION,
+                                msg_id: state.next_id(),
+                                timestamp_unix_ms: now_unix_ms(),
+                                payload: WirePayload::FileReject {
+                                    transfer_id,
+                                    reason: "Límite de ofertas pendientes alcanzado".to_string(),
+                                },
+                            };
+                            try_send_envelope(&out_tx, reject, "file_offer_quota_reject");
+                            continue;
+                        }
+
                         let ctrl = TransferControl::new();
                         state
                             .transfer_controls
                             .write()
                             .await
                             .insert(transfer_id, ctrl);
-                        state.inbound_transfers.write().await.insert(
-                            transfer_id,
-                            PendingInboundTransfer {
-                                peer_id,
-                                offer,
-                                accepted: false,
-                                created_at: now,
-                            },
-                        );
 
                         let auto_accepted = if auto_eligible {
                             let accepted =
@@ -3285,7 +3366,8 @@ async fn run_peer_session(
                         }
                         let allowed = match &scope {
                             ChatScope::Channel(ch) | ChatScope::Group(ch) => {
-                                ch == "#Main" || state.channel_keys.read().await.contains_key(ch)
+                                is_main_channel(ch)
+                                    || state.channel_keys.read().await.contains_key(ch)
                             }
                             ChatScope::Private => true,
                         };
@@ -3304,9 +3386,26 @@ async fn run_peer_session(
                         scope,
                         target_msg_id,
                     } => {
+                        if let Some(ch) = protected_channel_name(&state, &scope).await {
+                            warn!(
+                                peer = %peer_id.short_hex(),
+                                channel = %ch,
+                                "Borrado en texto claro descartado en canal protegido"
+                            );
+                            state
+                                .emit(NetEvent::ChannelSecurityWarning {
+                                    channel: ch.clone(),
+                                    message: format!(
+                                        "Se bloqueó un borrado sin cifrar de {from_nick} en {ch}."
+                                    ),
+                                })
+                                .await;
+                            continue;
+                        }
                         let allowed = match &scope {
                             ChatScope::Channel(ch) | ChatScope::Group(ch) => {
-                                ch == "#Main" || state.channel_keys.read().await.contains_key(ch)
+                                is_main_channel(ch)
+                                    || state.channel_keys.read().await.contains_key(ch)
                             }
                             ChatScope::Private => true,
                         };
@@ -3352,7 +3451,8 @@ async fn run_peer_session(
                         }
                         let allowed = match &scope {
                             ChatScope::Channel(ch) | ChatScope::Group(ch) => {
-                                ch == "#Main" || state.channel_keys.read().await.contains_key(ch)
+                                is_main_channel(ch)
+                                    || state.channel_keys.read().await.contains_key(ch)
                             }
                             ChatScope::Private => true,
                         };
@@ -3374,9 +3474,26 @@ async fn run_peer_session(
                         target_msg_id,
                         pinned,
                     } => {
+                        if let Some(ch) = protected_channel_name(&state, &scope).await {
+                            warn!(
+                                peer = %peer_id.short_hex(),
+                                channel = %ch,
+                                "Fijado en texto claro descartado en canal protegido"
+                            );
+                            state
+                                .emit(NetEvent::ChannelSecurityWarning {
+                                    channel: ch.clone(),
+                                    message: format!(
+                                        "Se bloqueó fijar un mensaje sin cifrar de {from_nick} en {ch}."
+                                    ),
+                                })
+                                .await;
+                            continue;
+                        }
                         let allowed = match &scope {
                             ChatScope::Channel(ch) | ChatScope::Group(ch) => {
-                                ch == "#Main" || state.channel_keys.read().await.contains_key(ch)
+                                is_main_channel(ch)
+                                    || state.channel_keys.read().await.contains_key(ch)
                             }
                             ChatScope::Private => true,
                         };
@@ -3418,7 +3535,8 @@ async fn run_peer_session(
                         }
                         let allowed = match &scope {
                             ChatScope::Channel(ch) | ChatScope::Group(ch) => {
-                                ch == "#Main" || state.channel_keys.read().await.contains_key(ch)
+                                is_main_channel(ch)
+                                    || state.channel_keys.read().await.contains_key(ch)
                             }
                             ChatScope::Private => true,
                         };
@@ -3467,7 +3585,8 @@ async fn run_peer_session(
                         }
                         let allowed = match &scope {
                             ChatScope::Channel(ch) | ChatScope::Group(ch) => {
-                                ch == "#Main" || state.channel_keys.read().await.contains_key(ch)
+                                is_main_channel(ch)
+                                    || state.channel_keys.read().await.contains_key(ch)
                             }
                             ChatScope::Private => true,
                         };
@@ -3545,6 +3664,18 @@ async fn run_peer_session(
                             .await;
                     }
                     WirePayload::RemoteControl { payload } => {
+                        // La misma puerta de autorización de entrada aplica también en el canal de control.
+                        if let RemoteControlPayload::InputEventBatch { session_id, .. } = &payload {
+                            let authorized =
+                                state.authorized_remote_input.read().await.is_some_and(
+                                    |(auth_peer, auth_sid)| {
+                                        auth_peer == peer_id && auth_sid == *session_id
+                                    },
+                                );
+                            if !authorized {
+                                continue;
+                            }
+                        }
                         state
                             .emit(NetEvent::RemoteControlReceived {
                                 from_peer: peer_id,

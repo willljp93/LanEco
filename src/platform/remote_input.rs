@@ -132,6 +132,92 @@ fn is_win_vk(vk: u16) -> bool {
     matches!(vk, VK_LWIN_CODE | VK_RWIN_CODE)
 }
 
+/// Clasificación canónica de teclas críticas/modificadoras para impedir suplantación
+/// entre `scancode`, `extended` y `virtual_key` (PS/2 Set 1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KeyRole {
+    Ctrl,
+    Alt,
+    Shift,
+    Win,
+    KeyL,
+    Delete,
+    End,
+    Other,
+}
+
+fn role_from_vk(vk: u16) -> KeyRole {
+    if is_ctrl_vk(vk) {
+        KeyRole::Ctrl
+    } else if is_alt_vk(vk) {
+        KeyRole::Alt
+    } else if is_shift_vk(vk) {
+        KeyRole::Shift
+    } else if is_win_vk(vk) {
+        KeyRole::Win
+    } else if vk == VK_L_CODE {
+        KeyRole::KeyL
+    } else if vk == VK_DELETE_CODE {
+        KeyRole::Delete
+    } else if vk == VK_END_CODE {
+        KeyRole::End
+    } else {
+        KeyRole::Other
+    }
+}
+
+fn role_from_scancode(scancode: u16, extended: bool) -> KeyRole {
+    match (scancode, extended) {
+        (0x1D, _) => KeyRole::Ctrl,
+        (0x38, _) => KeyRole::Alt,
+        (0x2A, false) | (0x36, false) => KeyRole::Shift,
+        (0x5B, true) | (0x5C, true) => KeyRole::Win,
+        (0x26, false) => KeyRole::KeyL,
+        (0x53, true) => KeyRole::Delete,
+        (0x4F, true) => KeyRole::End,
+        _ => KeyRole::Other,
+    }
+}
+
+/// Valida coherencia entre `scancode`, `extended` y `virtual_key` para evitar
+/// evadir filtros de atajos críticos con paquetes falseados.
+pub fn validate_key_coherence(scancode: u16, virtual_key: u16, extended: bool) -> bool {
+    if scancode == 0 {
+        return false;
+    }
+    let sc_role = role_from_scancode(scancode, extended);
+    let vk_role = role_from_vk(virtual_key);
+    // Cualquier discrepancia en teclas modificadoras o críticas se rechaza de plano.
+    if sc_role != vk_role {
+        return false;
+    }
+    // Bloquear flags `extended` incoherentes en teclas críticas conocidas.
+    match (virtual_key, scancode, extended) {
+        (VK_L_CODE, 0x26, false)
+        | (VK_DELETE_CODE, 0x53, true)
+        | (VK_END_CODE, 0x4F, true)
+        | (VK_LWIN_CODE, 0x5B, true)
+        | (VK_RWIN_CODE, 0x5C, true)
+        | (VK_LCONTROL_CODE, 0x1D, false)
+        | (VK_RCONTROL_CODE, 0x1D, true)
+        | (VK_CONTROL_CODE, 0x1D, _)
+        | (VK_LMENU_CODE, 0x38, false)
+        | (VK_RMENU_CODE, 0x38, true)
+        | (VK_MENU_CODE, 0x38, _)
+        | (VK_LSHIFT_CODE, 0x2A, false)
+        | (VK_RSHIFT_CODE, 0x36, false)
+        | (VK_SHIFT_CODE, 0x2A | 0x36, false) => true,
+        (
+            VK_L_CODE | VK_DELETE_CODE | VK_END_CODE | VK_LWIN_CODE | VK_RWIN_CODE
+            | VK_LCONTROL_CODE | VK_RCONTROL_CODE | VK_CONTROL_CODE | VK_LMENU_CODE | VK_RMENU_CODE
+            | VK_MENU_CODE | VK_LSHIFT_CODE | VK_RSHIFT_CODE | VK_SHIFT_CODE,
+            _,
+            _,
+        ) => false,
+        _ => true,
+    }
+}
+
 /// Registra todas las teclas y botones inyectados para evitar teclas pegadas y detectar atajos.
 #[derive(Debug, Default)]
 pub struct PressedInputTracker {
@@ -144,41 +230,94 @@ impl PressedInputTracker {
         !self.pressed_keys.is_empty() || !self.pressed_buttons.is_empty()
     }
 
+    fn has_role(&self, target: KeyRole) -> bool {
+        self.pressed_keys.iter().any(|(sc, vk, ext)| {
+            role_from_vk(*vk) == target || role_from_scancode(*sc, *ext) == target
+        })
+    }
+
     pub fn is_ctrl_down(&self) -> bool {
-        self.pressed_keys.iter().any(|(_, vk, _)| is_ctrl_vk(*vk))
+        self.has_role(KeyRole::Ctrl)
     }
 
     pub fn is_alt_down(&self) -> bool {
-        self.pressed_keys.iter().any(|(_, vk, _)| is_alt_vk(*vk))
+        self.has_role(KeyRole::Alt)
     }
 
     pub fn is_shift_down(&self) -> bool {
-        self.pressed_keys.iter().any(|(_, vk, _)| is_shift_vk(*vk))
+        self.has_role(KeyRole::Shift)
     }
 
     pub fn is_win_down(&self) -> bool {
-        self.pressed_keys.iter().any(|(_, vk, _)| is_win_vk(*vk))
+        self.has_role(KeyRole::Win)
     }
 
-    pub fn check_shortcut_guard(&self, virtual_key: u16, pressed: bool) -> ShortcutGuardAction {
+    pub fn is_key_l_down(&self) -> bool {
+        self.has_role(KeyRole::KeyL)
+    }
+
+    pub fn is_delete_down(&self) -> bool {
+        self.has_role(KeyRole::Delete)
+    }
+
+    pub fn is_end_down(&self) -> bool {
+        self.has_role(KeyRole::End)
+    }
+
+    /// Comprueba atajos críticos y freno de emergencia independientemente del orden de pulsación.
+    pub fn check_shortcut_guard_sc(
+        &self,
+        scancode: u16,
+        virtual_key: u16,
+        extended: bool,
+        pressed: bool,
+    ) -> ShortcutGuardAction {
         if !pressed {
             return ShortcutGuardAction::Allow;
         }
-        // Freno de emergencia: Ctrl+Alt+Shift+L o Ctrl+Alt+Fin.
-        if self.is_ctrl_down()
-            && self.is_alt_down()
-            && ((self.is_shift_down() && virtual_key == VK_L_CODE) || virtual_key == VK_END_CODE)
-        {
-            return ShortcutGuardAction::EmergencyBrake;
-        }
-        // Bloquear combinaciones críticas de sesión: Win+L y Ctrl+Alt+Supr.
-        if self.is_win_down() && virtual_key == VK_L_CODE {
+        if !validate_key_coherence(scancode, virtual_key, extended) {
             return ShortcutGuardAction::BlockCritical;
         }
-        if self.is_ctrl_down() && self.is_alt_down() && virtual_key == VK_DELETE_CODE {
+        let role = role_from_vk(virtual_key);
+        let ctrl = self.is_ctrl_down() || role == KeyRole::Ctrl;
+        let alt = self.is_alt_down() || role == KeyRole::Alt;
+        let shift = self.is_shift_down() || role == KeyRole::Shift;
+        let win = self.is_win_down() || role == KeyRole::Win;
+        let key_l = self.is_key_l_down() || role == KeyRole::KeyL;
+        let del = self.is_delete_down() || role == KeyRole::Delete;
+        let end = self.is_end_down() || role == KeyRole::End;
+
+        // Freno de emergencia: Ctrl+Alt+Shift+L o Ctrl+Alt+Fin (en cualquier orden).
+        if ctrl && alt && ((shift && key_l) || end) {
+            return ShortcutGuardAction::EmergencyBrake;
+        }
+        // Bloquear combinaciones críticas de sesión: Win+L y Ctrl+Alt+Supr (en cualquier orden).
+        if win && key_l {
+            return ShortcutGuardAction::BlockCritical;
+        }
+        if ctrl && alt && del {
             return ShortcutGuardAction::BlockCritical;
         }
         ShortcutGuardAction::Allow
+    }
+
+    #[cfg(test)]
+    pub fn check_shortcut_guard(&self, virtual_key: u16, pressed: bool) -> ShortcutGuardAction {
+        let (sc, ext) = match virtual_key {
+            VK_L_CODE => (0x26, false),
+            VK_DELETE_CODE => (0x53, true),
+            VK_END_CODE => (0x4F, true),
+            VK_LWIN_CODE => (0x5B, true),
+            VK_RWIN_CODE => (0x5C, true),
+            VK_LCONTROL_CODE => (0x1D, false),
+            VK_RCONTROL_CODE => (0x1D, true),
+            VK_LMENU_CODE => (0x38, false),
+            VK_RMENU_CODE => (0x38, true),
+            VK_LSHIFT_CODE => (0x2A, false),
+            VK_RSHIFT_CODE => (0x36, false),
+            _ => (0x1E, false),
+        };
+        self.check_shortcut_guard_sc(sc, virtual_key, ext, pressed)
     }
 
     pub fn record_key(&mut self, scancode: u16, virtual_key: u16, extended: bool, pressed: bool) {
@@ -285,6 +424,7 @@ pub struct RemoteInputInjector {
     rate_limiter: InputRateLimiter,
     last_elevation_reason: Option<RemoteElevationReason>,
     last_input_at: Option<Instant>,
+    brake_latched: bool,
 }
 
 impl RemoteInputInjector {
@@ -304,6 +444,16 @@ impl RemoteInputInjector {
     pub fn clear_elevation_state(&mut self) {
         self.last_elevation_reason = None;
         self.last_input_at = None;
+    }
+
+    /// Devuelve `true` si el freno de emergencia quedó enclavado hasta una revocación/reinicio explícito.
+    pub fn is_brake_latched(&self) -> bool {
+        self.brake_latched
+    }
+
+    /// Restablece el enclavamiento del freno de emergencia únicamente tras revocar o conceder nuevo permiso.
+    pub fn reset_emergency_brake(&mut self) {
+        self.brake_latched = false;
     }
 
     /// Libera inmediatamente todas las teclas y botones de ratón inyectados que sigan pulsados.
@@ -354,6 +504,10 @@ impl RemoteInputInjector {
             self.release_all_pressed();
             return InputInjectOutcome::RejectedNoConsent;
         }
+        if self.brake_latched {
+            self.release_all_pressed();
+            return InputInjectOutcome::EmergencyBrakeTriggered;
+        }
         if let Some(reason) = win_input::detect_elevation_block() {
             self.release_all_pressed();
             self.last_elevation_reason = Some(reason);
@@ -364,13 +518,24 @@ impl RemoteInputInjector {
         }
         win_input::ensure_per_monitor_dpi_v2();
         let desktop = win_input::get_virtual_desktop_rect();
-        let effective_rect = if source.kind == RemoteSourceKind::Window {
-            let Some(hwnd_raw) = parse_window_hwnd_id(&source.id) else {
-                return InputInjectOutcome::IgnoredOutOfScope;
-            };
+        let window_hwnd = if source.kind == RemoteSourceKind::Window {
+            match parse_window_hwnd_id(&source.id) {
+                Some(h) => Some(h),
+                None => {
+                    self.release_all_pressed();
+                    return InputInjectOutcome::IgnoredOutOfScope;
+                }
+            }
+        } else {
+            None
+        };
+        let mut effective_rect = if let Some(hwnd_raw) = window_hwnd {
             match win_input::get_live_window_rect_if_foreground(hwnd_raw) {
                 Some(r) => r,
-                None => return InputInjectOutcome::IgnoredOutOfScope,
+                None => {
+                    self.release_all_pressed();
+                    return InputInjectOutcome::IgnoredOutOfScope;
+                }
             }
         } else {
             SourcePhysicalRect::from_source(source)
@@ -378,6 +543,22 @@ impl RemoteInputInjector {
 
         let mut injected = 0usize;
         for ev in events {
+            // Re-verificar UAC/escritorio seguro y foco de ventana dentro del lote antes de cada evento.
+            if let Some(reason) = win_input::detect_elevation_block() {
+                self.release_all_pressed();
+                self.last_elevation_reason = Some(reason);
+                return InputInjectOutcome::BlockedElevation(reason);
+            }
+            if let Some(hwnd_raw) = window_hwnd {
+                match win_input::get_live_window_rect_if_foreground(hwnd_raw) {
+                    Some(r) => effective_rect = r,
+                    None => {
+                        self.release_all_pressed();
+                        return InputInjectOutcome::IgnoredOutOfScope;
+                    }
+                }
+            }
+
             match *ev {
                 RemoteInputEvent::ReleaseAll => {
                     self.release_all_pressed();
@@ -387,8 +568,14 @@ impl RemoteInputInjector {
                     virtual_key,
                     extended,
                     pressed,
-                } => match self.tracker.check_shortcut_guard(virtual_key, pressed) {
+                } => match self.tracker.check_shortcut_guard_sc(
+                    scancode,
+                    virtual_key,
+                    extended,
+                    pressed,
+                ) {
                     ShortcutGuardAction::EmergencyBrake => {
+                        self.brake_latched = true;
                         self.release_all_pressed();
                         return InputInjectOutcome::EmergencyBrakeTriggered;
                     }
@@ -1082,7 +1269,26 @@ mod tests {
             inj.apply_authorized_batch(&src, true, &brake_seq, t0),
             InputInjectOutcome::EmergencyBrakeTriggered
         );
+        assert!(inj.is_brake_latched());
         assert!(!inj.has_pressed_inputs());
+
+        // El freno permanece enclavado hasta un reinicio explícito.
+        assert_eq!(
+            inj.apply_authorized_batch(
+                &src,
+                true,
+                &[RemoteInputEvent::Key {
+                    scancode: 0x2A,
+                    virtual_key: VK_LSHIFT_CODE,
+                    extended: false,
+                    pressed: true,
+                }],
+                t0
+            ),
+            InputInjectOutcome::EmergencyBrakeTriggered
+        );
+        inj.reset_emergency_brake();
+        assert!(!inj.is_brake_latched());
 
         // Watchdog suelta teclas retenidas tras 3 s sin actividad.
         assert_eq!(
@@ -1103,5 +1309,105 @@ mod tests {
         assert!(!inj.poll_watchdog(t0 + Duration::from_secs(2)));
         assert!(inj.poll_watchdog(t0 + Duration::from_secs(3)));
         assert!(!inj.has_pressed_inputs());
+    }
+
+    #[test]
+    fn blocks_spoofed_and_reverse_order_win_l_and_ctrl_alt_del() {
+        let mut tracker = PressedInputTracker::default();
+
+        // Win+L en orden inverso: L primero, Win después.
+        tracker.record_key(0x26, VK_L_CODE, false, true);
+        assert_eq!(
+            tracker.check_shortcut_guard_sc(0x5B, VK_LWIN_CODE, true, true),
+            ShortcutGuardAction::BlockCritical
+        );
+        tracker.record_key(0x26, VK_L_CODE, false, false);
+
+        // Ctrl+Alt+Supr en orden inverso: Supr primero, Ctrl, luego Alt.
+        tracker.record_key(0x53, VK_DELETE_CODE, true, true);
+        tracker.record_key(0x1D, VK_LCONTROL_CODE, false, true);
+        assert_eq!(
+            tracker.check_shortcut_guard_sc(0x38, VK_LMENU_CODE, false, true),
+            ShortcutGuardAction::BlockCritical
+        );
+        tracker.record_key(0x53, VK_DELETE_CODE, true, false);
+        tracker.record_key(0x1D, VK_LCONTROL_CODE, false, false);
+
+        // Freno en orden inverso: L primero, Ctrl+Alt+Shift después.
+        tracker.record_key(0x26, VK_L_CODE, false, true);
+        tracker.record_key(0x1D, VK_LCONTROL_CODE, false, true);
+        tracker.record_key(0x38, VK_LMENU_CODE, false, true);
+        assert_eq!(
+            tracker.check_shortcut_guard_sc(0x2A, VK_LSHIFT_CODE, false, true),
+            ShortcutGuardAction::EmergencyBrake
+        );
+        let _ = tracker.drain_release_events();
+
+        // Paquetes falseados (scancode/VK/extended incoherentes): Win+L y Ctrl+Alt+Supr.
+        assert!(!validate_key_coherence(0, VK_L_CODE, false));
+        assert!(!validate_key_coherence(0x5B, 0x41, true)); // scancode LWin disfrazado de 'A'
+        assert!(!validate_key_coherence(0x26, 0x41, false)); // scancode 'L' disfrazado de 'A'
+        assert!(!validate_key_coherence(0x53, 0x41, true)); // scancode Delete disfrazado de 'A'
+        assert!(!validate_key_coherence(0x53, VK_DELETE_CODE, false)); // Delete sin extended
+        assert!(!validate_key_coherence(0x5B, VK_LWIN_CODE, false)); // LWin sin extended
+        assert!(validate_key_coherence(0x5B, VK_LWIN_CODE, true));
+        assert!(validate_key_coherence(0x53, VK_DELETE_CODE, true));
+        assert!(validate_key_coherence(0x26, VK_L_CODE, false));
+
+        // Intentar inyectar Win+L falseado en un lote debe resultar bloqueado (0 inyectados).
+        let src = RemoteSourceInfo {
+            id: "mon:0".to_string(),
+            name: "Monitor 1".to_string(),
+            width: 1920,
+            height: 1080,
+            is_primary: true,
+            kind: RemoteSourceKind::Monitor,
+            dpi_scale_pct: 100,
+            origin_x: 0,
+            origin_y: 0,
+        };
+        let mut inj = RemoteInputInjector::new();
+        let spoofed_win_l = [
+            RemoteInputEvent::Key {
+                scancode: 0x5B,
+                virtual_key: 0x41,
+                extended: true,
+                pressed: true,
+            },
+            RemoteInputEvent::Key {
+                scancode: 0x26,
+                virtual_key: 0x42,
+                extended: false,
+                pressed: true,
+            },
+        ];
+        assert_eq!(
+            inj.apply_authorized_batch(&src, true, &spoofed_win_l, Instant::now()),
+            InputInjectOutcome::Injected(0)
+        );
+        let spoofed_cad = [
+            RemoteInputEvent::Key {
+                scancode: 0x1D,
+                virtual_key: 0x41,
+                extended: false,
+                pressed: true,
+            },
+            RemoteInputEvent::Key {
+                scancode: 0x38,
+                virtual_key: 0x42,
+                extended: false,
+                pressed: true,
+            },
+            RemoteInputEvent::Key {
+                scancode: 0x53,
+                virtual_key: 0x43,
+                extended: true,
+                pressed: true,
+            },
+        ];
+        assert_eq!(
+            inj.apply_authorized_batch(&src, true, &spoofed_cad, Instant::now()),
+            InputInjectOutcome::Injected(0)
+        );
     }
 }

@@ -86,8 +86,8 @@ pub fn decode_remote_frame_rgb565_rle(encoded: &[u8]) -> Result<(u32, u32, Vec<u
         let run = u16::from_be_bytes([encoded[pos], encoded[pos + 1]]) as usize;
         let color = u16::from_le_bytes([encoded[pos + 2], encoded[pos + 3]]);
         pos += 4;
-        if run == 0 {
-            return Err(anyhow!("Run inválido de longitud cero"));
+        if run == 0 || run > total_pixels - decoded_pixels {
+            return Err(anyhow!("Run inválido en frame remoto"));
         }
         let r = ((color >> 11) & 0x1F) as u8;
         let g = ((color >> 5) & 0x3F) as u8;
@@ -95,14 +95,13 @@ pub fn decode_remote_frame_rgb565_rle(encoded: &[u8]) -> Result<(u32, u32, Vec<u
         let r8 = (r << 3) | (r >> 2);
         let g8 = (g << 2) | (g >> 4);
         let b8 = (b << 3) | (b >> 2);
-        let count = run.min(total_pixels - decoded_pixels);
-        for _ in 0..count {
+        for _ in 0..run {
             rgba.push(r8);
             rgba.push(g8);
             rgba.push(b8);
             rgba.push(255);
         }
-        decoded_pixels += count;
+        decoded_pixels += run;
     }
 
     if decoded_pixels != total_pixels {
@@ -1038,14 +1037,19 @@ mod impl_os {
         }
     }
 
-    /// Conversor BGRA -> NV12 en GPU vía D3D11 Video Processor (recorte + escalado + color).
+    const NV12_POOL_LEN: usize = 3;
+
+    /// Conversor BGRA -> NV12 en GPU vía D3D11 Video Processor con pool circular de texturas
+    /// y sincronización explícita (`Flush`) antes de entregar la superficie a Media Foundation.
     struct GpuNv12Converter {
         video_device: ID3D11VideoDevice,
         video_context: ID3D11VideoContext,
+        context: ID3D11DeviceContext,
         vp_enum: ID3D11VideoProcessorEnumerator,
         vp: ID3D11VideoProcessor,
-        nv12_tex: ID3D11Texture2D,
-        out_view: ID3D11VideoProcessorOutputView,
+        nv12_pool: Vec<(ID3D11Texture2D, ID3D11VideoProcessorOutputView)>,
+        pool_idx: usize,
+        has_output: bool,
         in_w: u32,
         in_h: u32,
         out_w: u32,
@@ -1104,37 +1108,42 @@ mod impl_os {
                 CPUAccessFlags: 0,
                 MiscFlags: 0,
             };
-            let mut tex = None;
-            unsafe { device.CreateTexture2D(&tex_desc, None, Some(&mut tex)) }
-                .map_err(|e| anyhow!("CreateTexture2D NV12 falló: {e}"))?;
-            let nv12_tex = tex.ok_or_else(|| anyhow!("CreateTexture2D NV12 devolvió None"))?;
-
             let out_desc = D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC {
                 ViewDimension: D3D11_VPOV_DIMENSION_TEXTURE2D,
                 Anonymous: D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC_0 {
                     Texture2D: D3D11_TEX2D_VPOV { MipSlice: 0 },
                 },
             };
-            let mut ov = None;
-            unsafe {
-                video_device.CreateVideoProcessorOutputView(
-                    &nv12_tex,
-                    &vp_enum,
-                    &out_desc,
-                    Some(&mut ov),
-                )
+            let mut nv12_pool = Vec::with_capacity(NV12_POOL_LEN);
+            for _ in 0..NV12_POOL_LEN {
+                let mut tex = None;
+                unsafe { device.CreateTexture2D(&tex_desc, None, Some(&mut tex)) }
+                    .map_err(|e| anyhow!("CreateTexture2D NV12 falló: {e}"))?;
+                let nv12_tex = tex.ok_or_else(|| anyhow!("CreateTexture2D NV12 devolvió None"))?;
+                let mut ov = None;
+                unsafe {
+                    video_device.CreateVideoProcessorOutputView(
+                        &nv12_tex,
+                        &vp_enum,
+                        &out_desc,
+                        Some(&mut ov),
+                    )
+                }
+                .map_err(|e| anyhow!("CreateVideoProcessorOutputView falló: {e}"))?;
+                let out_view =
+                    ov.ok_or_else(|| anyhow!("CreateVideoProcessorOutputView devolvió None"))?;
+                nv12_pool.push((nv12_tex, out_view));
             }
-            .map_err(|e| anyhow!("CreateVideoProcessorOutputView falló: {e}"))?;
-            let out_view =
-                ov.ok_or_else(|| anyhow!("CreateVideoProcessorOutputView devolvió None"))?;
 
             Ok(Self {
                 video_device,
                 video_context,
+                context: context.clone(),
                 vp_enum,
                 vp,
-                nv12_tex,
-                out_view,
+                nv12_pool,
+                pool_idx: 0,
+                has_output: false,
                 in_w,
                 in_h,
                 out_w,
@@ -1142,13 +1151,21 @@ mod impl_os {
             })
         }
 
+        fn current_tex(&self) -> Option<&ID3D11Texture2D> {
+            if !self.has_output {
+                return None;
+            }
+            self.nv12_pool.get(self.pool_idx).map(|(tex, _)| tex)
+        }
+
         fn convert(
-            &self,
+            &mut self,
             src_bgra: &ID3D11Texture2D,
             src_rect: RECT,
             dst_w: u32,
             dst_h: u32,
         ) -> Result<&ID3D11Texture2D> {
+            let next_idx = next_nv12_pool_index(self.pool_idx, self.nv12_pool.len());
             let in_desc = D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC {
                 FourCC: 0,
                 ViewDimension: D3D11_VPIV_DIMENSION_TEXTURE2D,
@@ -1201,10 +1218,11 @@ mod impl_os {
                 pInputSurface: ManuallyDrop::new(Some(in_view)),
                 ..Default::default()
             };
+            let out_view = &self.nv12_pool[next_idx].1;
             let blt_res = unsafe {
                 self.video_context.VideoProcessorBlt(
                     &self.vp,
-                    &self.out_view,
+                    out_view,
                     0,
                     std::slice::from_ref(&stream),
                 )
@@ -1212,7 +1230,13 @@ mod impl_os {
             // Liberar siempre el refcount COM de pInputSurface aunque VideoProcessorBlt falle.
             let _ = unsafe { ManuallyDrop::take(&mut stream.pInputSurface) };
             blt_res.map_err(|e| anyhow!("VideoProcessorBlt BGRA->NV12 falló: {e}"))?;
-            Ok(&self.nv12_tex)
+            // Asegurar que los comandos GPU queden enviados antes de entregar la superficie NV12 al MFT.
+            unsafe {
+                self.context.Flush();
+            }
+            self.pool_idx = next_idx;
+            self.has_output = true;
+            Ok(&self.nv12_pool[self.pool_idx].0)
         }
     }
 
@@ -1274,10 +1298,16 @@ mod impl_os {
 
             let (adapter, output1, output_rect, area) =
                 best.ok_or_else(|| anyhow!("No se encontró salida DXGI disponible."))?;
-            if source.kind == RemoteSourceKind::Window && area <= 0 {
-                return Err(anyhow!(
-                    "La ventana seleccionada está fuera de los monitores visibles."
-                ));
+            if area <= 0 {
+                let msg = match source.kind {
+                    RemoteSourceKind::Window => {
+                        "La ventana seleccionada está fuera de los monitores visibles."
+                    }
+                    RemoteSourceKind::Monitor => {
+                        "El monitor seleccionado ya no está conectado o visible."
+                    }
+                };
+                return Err(anyhow!(msg));
             }
 
             let adapter_base: IDXGIAdapter = adapter
@@ -1362,7 +1392,7 @@ mod impl_os {
         }
 
         fn current_gpu_nv12(&self) -> Option<&ID3D11Texture2D> {
-            self.gpu_conv.as_ref().map(|c| &c.nv12_tex)
+            self.gpu_conv.as_ref().and_then(|c| c.current_tex())
         }
 
         fn acquire_frame(
@@ -1507,7 +1537,7 @@ mod impl_os {
                         }
                     }
                 }
-                if let Some(ref conv) = self.gpu_conv {
+                if let Some(ref mut conv) = self.gpu_conv {
                     let src_rect = RECT {
                         left: cx as i32,
                         top: cy as i32,
@@ -1621,12 +1651,11 @@ mod impl_os {
                     .id
                     .strip_prefix("mon:")
                     .and_then(|s| s.parse::<usize>().ok())
-                    .unwrap_or(0);
+                    .ok_or_else(|| anyhow!("Identificador de monitor no válido."))?;
                 let mons = collect_monitors();
-                let m = mons
-                    .get(idx)
-                    .or_else(|| mons.first())
-                    .ok_or_else(|| anyhow!("No se detectaron monitores disponibles."))?;
+                let m = mons.get(idx).ok_or_else(|| {
+                    anyhow!("El monitor seleccionado desapareció; no se compartirá otro monitor.")
+                })?;
                 Ok(RECT {
                     left: m.left,
                     top: m.top,
@@ -1662,7 +1691,7 @@ mod impl_os {
         max_w: u32,
         max_h: u32,
     ) -> Result<(u32, u32, Vec<u8>, bool)> {
-        let (src_x, src_y, src_w, src_h, target_hwnd) = match source.kind {
+        let (src_x, src_y, src_w, src_h, target_hwnd, win_screen_rect) = match source.kind {
             RemoteSourceKind::Monitor => {
                 let r = resolve_source_target_rect(source)?;
                 (
@@ -1671,6 +1700,7 @@ mod impl_os {
                     (r.right - r.left).max(1),
                     (r.bottom - r.top).max(1),
                     unsafe { GetDesktopWindow() },
+                    None,
                 )
             }
             RemoteSourceKind::Window => {
@@ -1687,10 +1717,43 @@ mod impl_os {
                     (r.right - r.left).max(1),
                     (r.bottom - r.top).max(1),
                     hwnd,
+                    Some(r),
                 )
             }
         };
         let (dst_w, dst_h) = fit_dimensions(src_w as u32, src_h as u32, max_w, max_h);
+        if let Ok(frame) = capture_gdi_region(target_hwnd, src_x, src_y, src_w, src_h, dst_w, dst_h)
+            && !(win_screen_rect.is_some() && frame.3)
+        {
+            return Ok(frame);
+        }
+        // Si una ventana cruza monitores o devuelve negro con GetDC(hwnd), capturar su región
+        // directamente desde el DC virtual del escritorio.
+        if let Some(r) = win_screen_rect {
+            return capture_gdi_region(
+                unsafe { GetDesktopWindow() },
+                r.left,
+                r.top,
+                (r.right - r.left).max(1),
+                (r.bottom - r.top).max(1),
+                dst_w,
+                dst_h,
+            );
+        }
+        Err(anyhow!(
+            "Windows no permitió capturar la pantalla (bloqueo, UAC o contenido protegido)."
+        ))
+    }
+
+    fn capture_gdi_region(
+        target_hwnd: HWND,
+        src_x: i32,
+        src_y: i32,
+        src_w: i32,
+        src_h: i32,
+        dst_w: u32,
+        dst_h: u32,
+    ) -> Result<(u32, u32, Vec<u8>, bool)> {
         unsafe {
             let src_dc = GetDC(Some(target_hwnd));
             if src_dc.is_invalid() {
@@ -3182,7 +3245,13 @@ mod impl_os {
                     (width, height, all_black, false)
                 }
                 DxgiFrameResult::Unchanged => {
-                    if force_keyframe
+                    if should_capture_static_first_frame(self.last_frame.is_some()) {
+                        let (w, h, bgra, black) =
+                            capture_gdi_fallback(&self.source, self.cur_w, self.cur_h)?;
+                        self.bgra_scratch = bgra;
+                        self.last_frame = Some((w, h, Vec::new(), black));
+                        (w, h, black, false)
+                    } else if force_keyframe
                         && let Some((lw, lh, _, lblack)) = self.last_frame.as_ref()
                         && self.bgra_scratch.len() == (*lw as usize) * (*lh as usize) * 4
                     {
@@ -3737,6 +3806,23 @@ pub(crate) fn rects_intersect_crop(
     })
 }
 
+/// Avanza el índice del pool circular de texturas NV12 de forma segura.
+#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+pub(crate) fn next_nv12_pool_index(current: usize, pool_len: usize) -> usize {
+    if pool_len == 0 {
+        0
+    } else {
+        (current + 1) % pool_len
+    }
+}
+
+/// Indica si ante un `Unchanged` de DXGI se debe forzar una captura GDI para garantizar
+/// el primer frame visible en una pantalla completamente quieta.
+#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+pub(crate) fn should_capture_static_first_frame(has_last_frame: bool) -> bool {
+    !has_last_frame
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3827,5 +3913,38 @@ mod tests {
             &[(0, 0, 1920, 1080)],
             (10, 10, 0, 100)
         ));
+    }
+
+    #[test]
+    fn nv12_pool_rotation_and_static_first_frame_guarantee() {
+        assert_eq!(next_nv12_pool_index(0, 3), 1);
+        assert_eq!(next_nv12_pool_index(1, 3), 2);
+        assert_eq!(next_nv12_pool_index(2, 3), 0);
+        assert_eq!(next_nv12_pool_index(0, 0), 0);
+        assert!(should_capture_static_first_frame(false));
+        assert!(!should_capture_static_first_frame(true));
+    }
+
+    #[test]
+    fn rgb565_rle_handles_odd_dimensions_and_rejects_overflow_run() {
+        let w = 3u32;
+        let h = 5u32;
+        let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+        for i in 0..(w * h) {
+            let v = ((i * 17) % 255) as u8;
+            rgba.extend_from_slice(&[v, 255 - v, v / 2, 255]);
+        }
+        let enc = encode_remote_frame_rgb565_rle(w, h, &rgba).expect("odd encode ok");
+        let (dw, dh, dec) = decode_remote_frame_rgb565_rle(&enc).expect("odd decode ok");
+        assert_eq!((dw, dh), (w, h));
+        assert_eq!(dec.len(), (w * h * 4) as usize);
+
+        // Run que excede el número de píxeles restantes debe rechazarse explícitamente.
+        let mut forged = Vec::new();
+        forged.extend_from_slice(&2u16.to_be_bytes());
+        forged.extend_from_slice(&2u16.to_be_bytes());
+        forged.extend_from_slice(&10u16.to_be_bytes());
+        forged.extend_from_slice(&0xFFFFu16.to_le_bytes());
+        assert!(decode_remote_frame_rgb565_rle(&forged).is_err());
     }
 }

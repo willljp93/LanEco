@@ -206,6 +206,44 @@ pub fn is_dangerous_executable(path: &Path) -> bool {
             | "rb"
             | "pl"
             | "sh"
+            | "zip"
+            | "rar"
+            | "7z"
+            | "tar"
+            | "gz"
+            | "tgz"
+            | "bz2"
+            | "xz"
+            | "zst"
+            | "dmg"
+            | "wim"
+            | "esd"
+            | "docm"
+            | "xlsm"
+            | "pptm"
+            | "dotm"
+            | "xltm"
+            | "potm"
+            | "slk"
+            | "iqy"
+            | "gadget"
+            | "scf"
+            | "settingcontent-ms"
+            | "library-ms"
+            | "search-ms"
+            | "diagcab"
+            | "theme"
+            | "themepack"
+            | "mht"
+            | "mhtml"
+            | "swf"
+            | "xpi"
+            | "vsix"
+            | "crx"
+            | "deb"
+            | "rpm"
+            | "appimage"
+            | "pkg"
     )
 }
 
@@ -770,5 +808,40 @@ mod tests {
             assert!(sources[0].entry.relative_path.ends_with("ok.txt"));
         }
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn flags_archives_containers_macros_and_shell_handlers_as_dangerous() {
+        for name in [
+            "archivo.zip",
+            "backup.7z",
+            "paquete.rar",
+            "disco.iso",
+            "imagen.wim",
+            "mac.dmg",
+            "factura.docm",
+            "tabla.xlsm",
+            "busqueda.search-ms",
+            "biblioteca.library-ms",
+            "tema.themepack",
+            "soporte.diagcab",
+        ] {
+            assert!(
+                is_dangerous_executable(Path::new(name)),
+                "{name} debe marcarse como peligroso"
+            );
+        }
+        for safe in [
+            "nota.txt",
+            "foto.png",
+            "manual.pdf",
+            "audio.wav",
+            "resumen.md",
+        ] {
+            assert!(
+                !is_dangerous_executable(Path::new(safe)),
+                "{safe} no debe marcarse como peligroso"
+            );
+        }
     }
 }

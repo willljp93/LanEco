@@ -80,7 +80,7 @@ pub const PILL_MINI_CORE_W: i32 = 42;
 pub const PILL_MINI_CORE_H: i32 = 42;
 pub const PILL_EXP_CORE_W: i32 = 392;
 pub const PILL_EXP_CORE_H: i32 = 44;
-pub const PILL_CTRL_CORE_W: i32 = 508;
+pub const PILL_CTRL_CORE_W: i32 = 548;
 pub const PILL_CTRL_CORE_H: i32 = 46;
 
 /// Dimensiones totales del lienzo distinguiendo Solo ver vs Control activo.
@@ -105,17 +105,17 @@ pub fn layered_pill_canvas_size_ex(minimized: bool, control_active: bool) -> (i3
 
 /// Rectángulo del botón «Detener control» cuando el control remoto está activo.
 pub fn layered_pill_revoke_rect() -> (i32, i32, i32, i32) {
-    let l = PILL_SHADOW_PAD + 252;
+    let l = PILL_SHADOW_PAD + 282;
     let t = PILL_SHADOW_PAD + 10;
-    (l, t, l + 114, t + 26)
+    (l, t, l + 118, t + 26)
 }
 
 /// Rectángulo del botón «Desconectar» distinguiendo Solo ver vs Control activo.
 pub fn layered_pill_stop_rect_ex(control_active: bool) -> (i32, i32, i32, i32) {
     if control_active {
-        let l = PILL_SHADOW_PAD + 372;
+        let l = PILL_SHADOW_PAD + 406;
         let t = PILL_SHADOW_PAD + 10;
-        (l, t, l + 96, t + 26)
+        (l, t, l + 102, t + 26)
     } else {
         let l = PILL_SHADOW_PAD + 256;
         let t = PILL_SHADOW_PAD + 9;
@@ -126,7 +126,7 @@ pub fn layered_pill_stop_rect_ex(control_active: bool) -> (i32, i32, i32, i32) {
 /// Rectángulo del botón «Contraer» distinguiendo Solo ver vs Control activo.
 pub fn layered_pill_collapse_rect_ex(control_active: bool) -> (i32, i32, i32, i32) {
     if control_active {
-        let l = PILL_SHADOW_PAD + 474;
+        let l = PILL_SHADOW_PAD + 514;
         let t = PILL_SHADOW_PAD + 11;
         (l, t, l + 24, t + 24)
     } else {
@@ -3280,13 +3280,16 @@ mod win32_impl {
                 } else {
                     PILL_EXP_CORE_H
                 };
+                let label_right = if control_active { 232 } else { 204 };
+                let dur_left = if control_active { 234 } else { 206 };
+                let dur_right = if control_active { 278 } else { 250 };
                 blend_text_mask(
                     &mut pixels,
                     cw,
                     ch,
                     &label,
                     TextDraw {
-                        rect: (pad + 32, pad, pad + 204, pad + pill_h),
+                        rect: (pad + 32, pad, pad + label_right, pad + pill_h),
                         px_height: 13,
                         weight: 600,
                         format: DT_LEFT
@@ -3303,7 +3306,7 @@ mod win32_impl {
                     ch,
                     &dur,
                     TextDraw {
-                        rect: (pad + 206, pad, pad + 250, pad + pill_h),
+                        rect: (pad + dur_left, pad, pad + dur_right, pad + pill_h),
                         px_height: 12,
                         weight: 500,
                         format: DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
