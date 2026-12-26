@@ -12655,6 +12655,11 @@ fn run() -> Result<()> {
                     let sid = rs.ctrl.active_session_id()?;
                     let tp = rs.active_peer_id?;
                     let requested = rs.pending_monitor_switch_src.take()?;
+                    let now = Instant::now();
+                    let (pending_sid, pending_src_id) = rs.ctrl.pending_monitor_switch(now)?;
+                    if pending_sid != sid || pending_src_id != requested.id {
+                        return None;
+                    }
                     // Verificar que el monitor sigue existiendo antes de aprobar; nunca cambiar a otro en silencio.
                     let monitors = enumerate_monitors();
                     let (next_idx, next_src) = monitors
@@ -12664,7 +12669,7 @@ fn run() -> Result<()> {
                     let next_src = next_src.clone();
                     let mon_count = monitors.len().min(u8::MAX as usize) as u8;
                     rs.ctrl
-                        .approve_monitor_switch_incoming(sid, next_src.clone(), Instant::now())
+                        .approve_monitor_switch_incoming(sid, next_src.clone(), now)
                         .ok()?;
                     rs.input_injector.release_all_pressed();
                     rs.capture_stop.store(true, Ordering::SeqCst);
@@ -13199,6 +13204,25 @@ fn run() -> Result<()> {
                         "La solicitud o permiso de control remoto expiró. La sesión sigue en Solo ver."
                             .to_string(),
                     );
+                }
+                if ui.get_remote_monitor_switch_consent_visible() {
+                    let still_pending = rem_t
+                        .lock()
+                        .ok()
+                        .is_some_and(|rs| rs.ctrl.pending_monitor_switch(Instant::now()).is_some());
+                    if !still_pending {
+                        if let Ok(mut rs) = rem_t.lock() {
+                            rs.pending_monitor_switch_src = None;
+                        }
+                        ui.set_remote_monitor_switch_consent_visible(false);
+                        ui.set_remote_monitor_switch_consent_peer("".into());
+                        ui.set_remote_monitor_switch_consent_monitor("".into());
+                        system_chat(
+                            &ui,
+                            "Asistencia remota",
+                            "La solicitud de cambio de monitor expiró sin respuesta.".to_string(),
+                        );
+                    }
                 }
                 if ui.get_remote_consent_visible() {
                     ui.set_remote_consent_secs(rem_secs as i32);
@@ -16482,6 +16506,13 @@ fn run() -> Result<()> {
                                     {
                                         return (
                                             InputInjectOutcome::RejectedNoConsent,
+                                            None,
+                                            None,
+                                        );
+                                    }
+                                    if rs.input_injector.is_brake_latched() {
+                                        return (
+                                            InputInjectOutcome::EmergencyBrakeTriggered,
                                             None,
                                             None,
                                         );
