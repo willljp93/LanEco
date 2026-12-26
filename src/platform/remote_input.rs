@@ -460,7 +460,7 @@ impl RemoteInputInjector {
     }
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, not(test)))]
 mod win_input {
     use super::*;
     use std::ffi::OsString;
@@ -835,7 +835,9 @@ mod win_input {
     }
 }
 
-#[cfg(not(windows))]
+// En plataformas no Windows y en tests unitarios evitamos depender de la ventana activa real
+// (p. ej. runners elevados en CI) e impedimos inyectar pulsaciones reales con SendInput.
+#[cfg(any(not(windows), test))]
 mod win_input {
     use super::*;
 
