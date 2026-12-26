@@ -16449,7 +16449,7 @@ fn run() -> Result<()> {
                                                 p2p: p2p_ui.clone(),
                                                 rt_handle: rt_ui.clone(),
                                                 remote_arc: remote_ui.clone(),
-                                                ui_weak: ui_weak_events.clone(),
+                                                ui_weak: ui.as_weak(),
                                             });
                                         if let Ok(mut rs) = remote_ui.lock() {
                                             rs.capture_thread = cap_handle;
