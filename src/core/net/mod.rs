@@ -28,8 +28,9 @@ use crate::core::protocol::{
 };
 use crate::core::remote::{
     MAX_REMOTE_FRAME_BYTES, MAX_REMOTE_INPUT_PACKET_BYTES, REMOTE_FRAME_HEADER_LEN,
-    REMOTE_FRAME_MAGIC, REMOTE_INPUT_MAGIC, RemoteControlPayload, RemoteFrameHeader,
-    RemoteInputEvent, RemoteInputPacket, decode_remote_input_body, encode_remote_input_packet,
+    REMOTE_FRAME_MAGIC, REMOTE_INPUT_MAGIC, REMOTE_INPUT_STREAM_TAG, RemoteControlPayload,
+    RemoteFrameHeader, RemoteInputEvent, RemoteInputPacket, decode_remote_input_body,
+    encode_remote_input_packet,
 };
 use anyhow::{Context, Result, anyhow};
 use quinn::{Connection, Endpoint, RecvStream, SendStream};
@@ -1822,6 +1823,12 @@ impl P2pEngine {
                                                         )
                                                         .await;
                                                         if let Ok(Ok(mut send)) = open_res {
+                                                            debug!(
+                                                                peer = %target_peer.short_hex(),
+                                                                session_id,
+                                                                tag = REMOTE_INPUT_STREAM_TAG,
+                                                                "Stream QUIC dedicado de entrada remota abierto"
+                                                            );
                                                             while let Some(body) = slot_w
                                                                 .pop_wait(Duration::from_secs(10))
                                                                 .await
@@ -1838,6 +1845,7 @@ impl P2pEngine {
                                                                             .reset(0u32.into());
                                                                         warn!(
                                                                             peer = %target_peer.short_hex(),
+                                                                            tag = REMOTE_INPUT_STREAM_TAG,
                                                                             error = %e,
                                                                             "Fallo stream entrada remota QUIC"
                                                                         );
@@ -1848,6 +1856,7 @@ impl P2pEngine {
                                                                             .reset(0u32.into());
                                                                         warn!(
                                                                             peer = %target_peer.short_hex(),
+                                                                            tag = REMOTE_INPUT_STREAM_TAG,
                                                                             "Timeout stream entrada remota QUIC"
                                                                         );
                                                                         break;
@@ -1858,6 +1867,7 @@ impl P2pEngine {
                                                         } else {
                                                             warn!(
                                                                 peer = %target_peer.short_hex(),
+                                                                tag = REMOTE_INPUT_STREAM_TAG,
                                                                 "No se pudo abrir stream entrada remota QUIC"
                                                             );
                                                         }
@@ -2601,6 +2611,7 @@ async fn run_peer_session(
                         if !peer_authorized {
                             debug!(
                                 peer = %peer_id.short_hex(),
+                                tag = REMOTE_INPUT_STREAM_TAG,
                                 "Stream de entrada remota LNRI rechazado sin control autorizado"
                             );
                             let _ = uni_recv.stop(0u32.into());
@@ -2622,6 +2633,7 @@ async fn run_peer_session(
                         if !session_authorized {
                             debug!(
                                 peer = %peer_id.short_hex(),
+                                tag = REMOTE_INPUT_STREAM_TAG,
                                 session_id = pkt.session_id,
                                 "Paquete LNRI rechazado por session_id no autorizado"
                             );

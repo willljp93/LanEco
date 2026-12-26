@@ -292,6 +292,7 @@ impl RemoteInputInjector {
         Self::default()
     }
 
+    #[cfg(test)]
     pub fn has_pressed_inputs(&self) -> bool {
         self.tracker.has_pressed()
     }

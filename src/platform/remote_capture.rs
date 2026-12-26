@@ -1,11 +1,16 @@
 use crate::core::remote::{
-    AccelPreference, CodecCapEntry, CodecCaps, CodecPreference, EncoderFallbackAction,
-    EncoderStage, EncoderStallTracker, NegotiatedCodec, REMOTE_FLAG_KEYFRAME,
-    REMOTE_FLAG_RAW_FALLBACK, REMOTE_FLAG_SW_FALLBACK, RemoteQuality, RemoteSourceInfo,
-    RemoteSourceKind, VideoCodec, sw_fallback_limits,
+    AccelPreference, CodecCapEntry, CodecCaps, CodecPreference, NegotiatedCodec,
+    REMOTE_FLAG_KEYFRAME, REMOTE_FLAG_RAW_FALLBACK, REMOTE_FLAG_SW_FALLBACK, RemoteQuality,
+    RemoteSourceInfo, RemoteSourceKind, VideoCodec,
+};
+#[cfg(windows)]
+use crate::core::remote::{
+    EncoderFallbackAction, EncoderStage, EncoderStallTracker, sw_fallback_limits,
 };
 use anyhow::{Result, anyhow};
+#[cfg(windows)]
 use std::time::Instant;
+#[cfg(windows)]
 use tracing::{info, warn};
 
 /// Resultado de codificar un frame listo para envío por QUIC.

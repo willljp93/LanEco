@@ -53,6 +53,7 @@ pub fn norm_f32_to_u16(v: f32) -> u16 {
 }
 
 /// Convierte una coordenada normalizada de 16 bits `[0, 65535]` a `[0.0, 1.0]`.
+#[cfg(test)]
 pub fn norm_u16_to_f32(v: u16) -> f32 {
     (v as f32) / 65_535.0
 }
@@ -91,13 +92,6 @@ impl RemoteControlPermissions {
             (true, false) => "Ratón y teclado",
             (true, true) => "Ratón, teclado y portapapeles",
             (false, true) => "Solo portapapeles",
-        }
-    }
-
-    pub fn merge(self, other: Self) -> Self {
-        Self {
-            allow_input: self.allow_input || other.allow_input,
-            allow_clipboard: self.allow_clipboard || other.allow_clipboard,
         }
     }
 }
@@ -684,25 +678,26 @@ impl AdaptiveVideoController {
         base_kbps: u32,
         is_hw_pair: bool,
     ) -> (u32, u32, u32, u32) {
+        let [fps_60, fps_30, fps_20, fps_15] = ALLOWED_FPS_LADDER;
         let (res_mul, fps_cap, br_mul) = match (self.level, is_hw_pair) {
-            (0, true) => (1.00f32, base_fps.clamp(15, 60), 1.00f32),
-            (1, true) => (0.85, base_fps.min(60), 0.75),
-            (2, true) => (0.72, base_fps.min(60), 0.55),
-            (3, true) => (0.55, base_fps.min(60), 0.40),
-            (4, true) => (0.50, base_fps.min(30), 0.30),
-            (5, true) => (0.45, base_fps.min(20), 0.24),
-            (_, true) => (0.40, base_fps.min(15), 0.18),
-            (0, false) => (1.00, base_fps.min(30), 1.00),
-            (1, false) => (0.75, base_fps.min(30), 0.70),
-            (2, false) => (0.62, base_fps.min(20), 0.50),
-            (3, false) => (0.50, base_fps.min(15), 0.38),
-            (4, false) => (0.50, base_fps.min(15), 0.32),
-            (5, false) => (0.45, base_fps.min(15), 0.26),
-            (_, false) => (0.40, base_fps.min(15), 0.22),
+            (0, true) => (1.00f32, base_fps.clamp(fps_15, fps_60), 1.00f32),
+            (1, true) => (0.85, base_fps.min(fps_60), 0.75),
+            (2, true) => (0.72, base_fps.min(fps_60), 0.55),
+            (3, true) => (0.55, base_fps.min(fps_60), 0.40),
+            (4, true) => (0.50, base_fps.min(fps_30), 0.30),
+            (5, true) => (0.45, base_fps.min(fps_20), 0.24),
+            (_, true) => (0.40, base_fps.min(fps_15), 0.18),
+            (0, false) => (1.00, base_fps.min(fps_30), 1.00),
+            (1, false) => (0.75, base_fps.min(fps_30), 0.70),
+            (2, false) => (0.62, base_fps.min(fps_20), 0.50),
+            (3, false) => (0.50, base_fps.min(fps_15), 0.38),
+            (4, false) => (0.50, base_fps.min(fps_15), 0.32),
+            (5, false) => (0.45, base_fps.min(fps_15), 0.26),
+            (_, false) => (0.40, base_fps.min(fps_15), 0.22),
         };
         let out_w = (((base_w as f32) * res_mul).round() as u32 & !1).max(480);
         let out_h = (((base_h as f32) * res_mul).round() as u32 & !1).max(270);
-        let out_fps = fps_cap.clamp(15, 60);
+        let out_fps = fps_cap.clamp(fps_15, fps_60);
         let out_kbps = ((base_kbps as f32) * br_mul).round().max(450.0) as u32;
         (out_w, out_h, out_fps, out_kbps)
     }
@@ -2486,6 +2481,9 @@ pub fn decode_remote_input_body(body: &[u8]) -> Result<RemoteInputPacket, &'stat
 }
 
 /// Decodifica una trama completa `[b"LNRI"][u32 BE len][postcard]`.
+// API simétrica del paquete LNRI validada en pruebas; el receptor QUIC en streaming lee
+// primero el prefijo y la longitud y decodifica el cuerpo con `decode_remote_input_body`.
+#[allow(dead_code)]
 pub fn decode_remote_input_packet(raw: &[u8]) -> Result<RemoteInputPacket, &'static str> {
     if raw.len() < 8 {
         return Err("Trama de entrada demasiado corta.");
@@ -2511,16 +2509,6 @@ pub struct RemoteInputCoalescer {
 }
 
 impl RemoteInputCoalescer {
-    pub fn push(&mut self, ev: RemoteInputEvent) {
-        if let RemoteInputEvent::MouseMove { .. } = ev
-            && let Some(RemoteInputEvent::MouseMove { .. }) = self.pending.last()
-        {
-            *self.pending.last_mut().unwrap() = ev;
-            return;
-        }
-        self.pending.push(ev);
-    }
-
     /// Inserta un evento respetando la cadencia de ~120 Hz para `MouseMove` y envío inmediato
     /// para eventos fiables (clic, rueda, tecla, `ReleaseAll`).
     pub fn push_timed(&mut self, ev: RemoteInputEvent, now: Instant) {
@@ -2534,16 +2522,6 @@ impl RemoteInputCoalescer {
             self.last_move_sent = Some(now);
         }
         self.pending.push(ev);
-    }
-
-    pub fn take_batch(&mut self) -> Option<(u32, Vec<RemoteInputEvent>)> {
-        if self.pending.is_empty() {
-            return None;
-        }
-        let n = self.pending.len().min(MAX_INPUT_BATCH_EVENTS);
-        let events: Vec<RemoteInputEvent> = self.pending.drain(..n).collect();
-        self.seq = self.seq.wrapping_add(1);
-        Some((self.seq, events))
     }
 
     /// Extrae lotes prioritarios de inmediato o un `MouseMove` coalescido si ya transcurrió
@@ -3713,16 +3691,23 @@ mod tests {
         assert_eq!(alt_tab.len(), 4);
 
         // Coalescencia de movimiento de ratón.
+        let t0 = Instant::now();
         let mut coal = RemoteInputCoalescer::default();
-        coal.push(RemoteInputEvent::MouseMove {
-            x_norm: 100,
-            y_norm: 200,
-        });
-        coal.push(RemoteInputEvent::MouseMove {
-            x_norm: 300,
-            y_norm: 400,
-        });
-        let (seq, batch) = coal.take_batch().expect("batch");
+        coal.push_timed(
+            RemoteInputEvent::MouseMove {
+                x_norm: 100,
+                y_norm: 200,
+            },
+            t0,
+        );
+        coal.push_timed(
+            RemoteInputEvent::MouseMove {
+                x_norm: 300,
+                y_norm: 400,
+            },
+            t0,
+        );
+        let (seq, batch) = coal.take_batch_timed(t0).expect("batch");
         assert_eq!(seq, 1);
         assert_eq!(batch.len(), 1);
         assert_eq!(

@@ -83,11 +83,6 @@ pub const PILL_EXP_CORE_H: i32 = 44;
 pub const PILL_CTRL_CORE_W: i32 = 508;
 pub const PILL_CTRL_CORE_H: i32 = 46;
 
-/// Dimensiones totales del lienzo (incluyendo margen de sombra suave).
-pub fn layered_pill_canvas_size(minimized: bool) -> (i32, i32) {
-    layered_pill_canvas_size_ex(minimized, false)
-}
-
 /// Dimensiones totales del lienzo distinguiendo Solo ver vs Control activo.
 pub fn layered_pill_canvas_size_ex(minimized: bool, control_active: bool) -> (i32, i32) {
     if minimized {
@@ -115,11 +110,6 @@ pub fn layered_pill_revoke_rect() -> (i32, i32, i32, i32) {
     (l, t, l + 114, t + 26)
 }
 
-/// Rectángulo del botón «Desconectar» en coordenadas de lienzo expandido.
-pub fn layered_pill_stop_rect() -> (i32, i32, i32, i32) {
-    layered_pill_stop_rect_ex(false)
-}
-
 /// Rectángulo del botón «Desconectar» distinguiendo Solo ver vs Control activo.
 pub fn layered_pill_stop_rect_ex(control_active: bool) -> (i32, i32, i32, i32) {
     if control_active {
@@ -131,11 +121,6 @@ pub fn layered_pill_stop_rect_ex(control_active: bool) -> (i32, i32, i32, i32) {
         let t = PILL_SHADOW_PAD + 9;
         (l, t, l + 96, t + 26)
     }
-}
-
-/// Rectángulo del botón «Contraer» en coordenadas de lienzo expandido.
-pub fn layered_pill_collapse_rect() -> (i32, i32, i32, i32) {
-    layered_pill_collapse_rect_ex(false)
 }
 
 /// Rectángulo del botón «Contraer» distinguiendo Solo ver vs Control activo.
@@ -195,25 +180,6 @@ fn blend_premul(dst: &mut u32, sr: u8, sg: u8, sb: u8, sa: f32) {
     let or = (sr as f32 * a + dr * inv).round().clamp(0.0, 255.0) as u32;
     let oa = (a * 255.0 + da * inv).round().clamp(0.0, 255.0) as u32;
     *dst = (oa << 24) | (or << 16) | (og << 8) | ob;
-}
-
-/// Renderiza el fondo, sombra, bordes y glifos de la píldora en BGRA premultiplicado.
-pub fn render_layered_pill_canvas(
-    minimized: bool,
-    dark_mode: bool,
-    hover_stop: bool,
-    hover_collapse: bool,
-    hover_mini: bool,
-) -> (i32, i32, Vec<u32>) {
-    render_layered_pill_canvas_ex(
-        minimized,
-        false,
-        dark_mode,
-        hover_stop,
-        false,
-        hover_collapse,
-        hover_mini,
-    )
 }
 
 /// Renderiza la píldora distinguiendo Solo viendo (rojo) vs Control activo (ámbar + «Detener control»).
@@ -4175,21 +4141,25 @@ mod tests {
 
     #[test]
     fn layered_pill_canvas_has_smooth_antialiased_edges() {
-        let (mw, mh, mini) = render_layered_pill_canvas(true, true, false, false, false);
-        assert_eq!((mw, mh), layered_pill_canvas_size(true));
+        let (mw, mh, mini) =
+            render_layered_pill_canvas_ex(true, false, true, false, false, false, false);
+        assert_eq!((mw, mh), layered_pill_canvas_size_ex(true, false));
         let mini_alphas: Vec<u8> = mini.iter().map(|px| (px >> 24) as u8).collect();
         // Esquinas totalmente transparentes y borde suavizado (no máscara binaria).
         assert_eq!(mini_alphas[0], 0);
         assert!(mini_alphas.iter().any(|&a| a > 0 && a < 255));
         assert!(mini_alphas.iter().any(|&a| a >= 230));
 
-        let (ew, eh, exp) = render_layered_pill_canvas(false, false, true, true, false);
-        assert_eq!((ew, eh), layered_pill_canvas_size(false));
+        let (ew, eh, exp) =
+            render_layered_pill_canvas_ex(false, false, false, true, false, true, false);
+        assert_eq!((ew, eh), layered_pill_canvas_size_ex(false, false));
         let exp_alphas: Vec<u8> = exp.iter().map(|px| (px >> 24) as u8).collect();
         assert_eq!(exp_alphas[0], 0);
         assert!(exp_alphas.iter().any(|&a| a > 0 && a < 255));
-        let (sl, st, sr, sb) = layered_pill_stop_rect();
+        let (sl, st, sr, sb) = layered_pill_stop_rect_ex(false);
         assert!(sr > sl && sb > st && sr < ew && sb < eh);
+        let (cl, ct, cr, cb) = layered_pill_collapse_rect_ex(false);
+        assert!(cr > cl && cb > ct && cr < ew && cb < eh);
 
         let (cw, ch, ctrl) =
             render_layered_pill_canvas_ex(false, true, true, false, true, false, false);

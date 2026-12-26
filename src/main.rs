@@ -970,6 +970,7 @@ fn handle_remote_send_combo(
     let Some(combo) = RemoteSystemCombo::from_id(combo_id) else {
         return;
     };
+    debug!(combo = combo.label(), "Enviando combinación rápida remota");
     send_remote_input_events(remote, p2p, rt, combo.to_events());
 }
 
