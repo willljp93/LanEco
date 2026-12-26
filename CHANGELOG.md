@@ -5,6 +5,14 @@ El formato está basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1
 
 ## [No publicado]
 
+### Añadido
+- **Control remoto total consentido (Fases 2A–2D):**
+  - **Consentimiento en dos niveles y auditoría (2A):** toda sesión inicia en *Solo ver*; el control de ratón, teclado y portapapeles requiere una segunda aceptación explícita con casilla de portapapeles desmarcada por defecto, y registra cada sesión (quién, nivel, inicio, fin, duración y motivo) en SQLite (`remote_audit_log`), consultable en *Ajustes > Asistencia remota*.
+  - **Inyección Win32 segura y multi-monitor/DPI (2B):** `SendInput` con `KEYEVENTF_SCANCODE`, coordenadas virtuales normalizadas con `MOUSEEVENTF_VIRTUALDESK` (`SM_*VIRTUALSCREEN`) y conciencia DPI Per-Monitor v2; detección de escritorio seguro/UAC (`OpenInputDesktop` / `TokenElevation`) con aviso claro en modo usuario estándar, filtro de atajos críticos de sesión, watchdog anti-teclas retenidas y freno de emergencia global `Ctrl+Alt+Shift+L` que devuelve la sesión a *Solo ver*.
+  - **Visor interactivo, píldora de control y portapapeles anti-bucle (2C):** captura de ratón (incl. botones laterales y rueda), teclado y barra de atajos seguros en el visor integrado y separado (`Ctrl+Alt` libera el foco, `Ctrl+Alt+Fin` cierra); píldora flotante persistente diferenciada en ámbar (*«está controlando tu equipo»*) con **Detener control** y **Desconectar**; sincronización bidireccional de texto UTF-8 (límite `64 KiB`, manual o toggle) con anti-bucle por hash BLAKE3; e indicador **Controlando** en las cabeceras y barra de estado del visor.
+  - **Stream de entrada dedicado, escalera 60/30/20/15, *dirty rects* y cambio de monitor en caliente (2D):** canal unidireccional QUIC prioritario (`LNRI` / `LNRCI`) independiente del vídeo (`LNRV`) con `MouseMove` coalescido a ~120 Hz (*latest-move-wins*) y envío inmediato para clics, rueda, teclas y `ReleaseAll`; escalera adaptativa `60 -> 30 -> 20 -> 15` que reduce resolución y bitrate antes de bajar FPS; filtrado de fotogramas sin cambios en regiones recortadas mediante DXGI `GetFrameDirtyRects`; telemetría en vivo con RTT, tiempo de decodificación y nivel adaptativo; y cambio de monitor en caliente (`SwitchMonitorRequest` -> `SourceChanged` + `MonitorLayout`) reiniciando el capturador DXGI sin cortar la sesión ni el consentimiento de control.
+  - **Licencia MIT limpia:** implementación propia sin código AGPL externo.
+
 ## [0.2.2] - 2026-12-25
 
 > **Actualización de endurecimiento y fiabilidad:** mantiene compatibilidad de red **v2 (`laneco/2`)** con nodos `0.2.1` y refuerza el consentimiento de transferencias y asistencia remota, la protección DoS, la estabilidad del transporte QUIC y la cadena de suministro CI/Release.

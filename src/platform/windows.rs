@@ -70,6 +70,7 @@ pub fn build_explorer_send_command(exe_path: &Path, profile: &str, portable: boo
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LayeredPillEvent {
     StopClicked,
+    RevokeControlClicked,
     Moved { x: i32, y: i32 },
     ModeChanged { minimized: bool },
 }
@@ -79,13 +80,25 @@ pub const PILL_MINI_CORE_W: i32 = 42;
 pub const PILL_MINI_CORE_H: i32 = 42;
 pub const PILL_EXP_CORE_W: i32 = 392;
 pub const PILL_EXP_CORE_H: i32 = 44;
+pub const PILL_CTRL_CORE_W: i32 = 508;
+pub const PILL_CTRL_CORE_H: i32 = 46;
 
 /// Dimensiones totales del lienzo (incluyendo margen de sombra suave).
 pub fn layered_pill_canvas_size(minimized: bool) -> (i32, i32) {
+    layered_pill_canvas_size_ex(minimized, false)
+}
+
+/// Dimensiones totales del lienzo distinguiendo Solo ver vs Control activo.
+pub fn layered_pill_canvas_size_ex(minimized: bool, control_active: bool) -> (i32, i32) {
     if minimized {
         (
             PILL_MINI_CORE_W + PILL_SHADOW_PAD * 2,
             PILL_MINI_CORE_H + PILL_SHADOW_PAD * 2,
+        )
+    } else if control_active {
+        (
+            PILL_CTRL_CORE_W + PILL_SHADOW_PAD * 2,
+            PILL_CTRL_CORE_H + PILL_SHADOW_PAD * 2,
         )
     } else {
         (
@@ -95,18 +108,47 @@ pub fn layered_pill_canvas_size(minimized: bool) -> (i32, i32) {
     }
 }
 
+/// Rectángulo del botón «Detener control» cuando el control remoto está activo.
+pub fn layered_pill_revoke_rect() -> (i32, i32, i32, i32) {
+    let l = PILL_SHADOW_PAD + 252;
+    let t = PILL_SHADOW_PAD + 10;
+    (l, t, l + 114, t + 26)
+}
+
 /// Rectángulo del botón «Desconectar» en coordenadas de lienzo expandido.
 pub fn layered_pill_stop_rect() -> (i32, i32, i32, i32) {
-    let l = PILL_SHADOW_PAD + 256;
-    let t = PILL_SHADOW_PAD + 9;
-    (l, t, l + 96, t + 26)
+    layered_pill_stop_rect_ex(false)
+}
+
+/// Rectángulo del botón «Desconectar» distinguiendo Solo ver vs Control activo.
+pub fn layered_pill_stop_rect_ex(control_active: bool) -> (i32, i32, i32, i32) {
+    if control_active {
+        let l = PILL_SHADOW_PAD + 372;
+        let t = PILL_SHADOW_PAD + 10;
+        (l, t, l + 96, t + 26)
+    } else {
+        let l = PILL_SHADOW_PAD + 256;
+        let t = PILL_SHADOW_PAD + 9;
+        (l, t, l + 96, t + 26)
+    }
 }
 
 /// Rectángulo del botón «Contraer» en coordenadas de lienzo expandido.
 pub fn layered_pill_collapse_rect() -> (i32, i32, i32, i32) {
-    let l = PILL_SHADOW_PAD + 358;
-    let t = PILL_SHADOW_PAD + 10;
-    (l, t, l + 24, t + 24)
+    layered_pill_collapse_rect_ex(false)
+}
+
+/// Rectángulo del botón «Contraer» distinguiendo Solo ver vs Control activo.
+pub fn layered_pill_collapse_rect_ex(control_active: bool) -> (i32, i32, i32, i32) {
+    if control_active {
+        let l = PILL_SHADOW_PAD + 474;
+        let t = PILL_SHADOW_PAD + 11;
+        (l, t, l + 24, t + 24)
+    } else {
+        let l = PILL_SHADOW_PAD + 358;
+        let t = PILL_SHADOW_PAD + 10;
+        (l, t, l + 24, t + 24)
+    }
 }
 
 fn sdf_round_box(px: f32, py: f32, cx: f32, cy: f32, hw: f32, hh: f32, r: f32) -> f32 {
@@ -163,11 +205,34 @@ pub fn render_layered_pill_canvas(
     hover_collapse: bool,
     hover_mini: bool,
 ) -> (i32, i32, Vec<u32>) {
-    let (cw, ch) = layered_pill_canvas_size(minimized);
+    render_layered_pill_canvas_ex(
+        minimized,
+        false,
+        dark_mode,
+        hover_stop,
+        false,
+        hover_collapse,
+        hover_mini,
+    )
+}
+
+/// Renderiza la píldora distinguiendo Solo viendo (rojo) vs Control activo (ámbar + «Detener control»).
+pub fn render_layered_pill_canvas_ex(
+    minimized: bool,
+    control_active: bool,
+    dark_mode: bool,
+    hover_stop: bool,
+    hover_revoke: bool,
+    hover_collapse: bool,
+    hover_mini: bool,
+) -> (i32, i32, Vec<u32>) {
+    let (cw, ch) = layered_pill_canvas_size_ex(minimized, control_active);
     let mut buf = vec![0u32; (cw * ch) as usize];
     let pad = PILL_SHADOW_PAD as f32;
     let (core_w, core_h, radius) = if minimized {
         (PILL_MINI_CORE_W as f32, PILL_MINI_CORE_H as f32, 21.0)
+    } else if control_active {
+        (PILL_CTRL_CORE_W as f32, PILL_CTRL_CORE_H as f32, 23.0)
     } else {
         (PILL_EXP_CORE_W as f32, PILL_EXP_CORE_H as f32, 22.0)
     };
@@ -181,7 +246,9 @@ pub fn render_layered_pill_canvas(
     } else {
         (255u8, 255u8, 255u8, 0.96_f32)
     };
-    let (bd_r, bd_g, bd_b, bd_a) = if dark_mode {
+    let (bd_r, bd_g, bd_b, bd_a) = if control_active {
+        (245u8, 158u8, 11u8, if dark_mode { 0.85 } else { 0.78 })
+    } else if dark_mode {
         (255u8, 255u8, 255u8, if hover_mini { 0.34 } else { 0.18 })
     } else {
         (15u8, 23u8, 42u8, if hover_mini { 0.24 } else { 0.12 })
@@ -191,14 +258,25 @@ pub fn render_layered_pill_canvas(
     } else {
         (24u8, 24u8, 27u8)
     };
+    let (accent_r, accent_g, accent_b) = if control_active {
+        (245u8, 158u8, 11u8)
+    } else {
+        (239u8, 68u8, 68u8)
+    };
 
-    let (sl, st, sr, sb) = layered_pill_stop_rect();
+    let (rl, rt, rr_btn, rb_btn) = layered_pill_revoke_rect();
+    let rcx = (rl + rr_btn) as f32 * 0.5;
+    let rcy = (rt + rb_btn) as f32 * 0.5;
+    let rhw = (rr_btn - rl) as f32 * 0.5;
+    let rhh = (rb_btn - rt) as f32 * 0.5;
+
+    let (sl, st, sr, sb) = layered_pill_stop_rect_ex(control_active);
     let scx = (sl + sr) as f32 * 0.5;
     let scy = (st + sb) as f32 * 0.5;
     let shw = (sr - sl) as f32 * 0.5;
     let shh = (sb - st) as f32 * 0.5;
 
-    let (cl, ct, cr, cb) = layered_pill_collapse_rect();
+    let (cl, ct, cr, cb) = layered_pill_collapse_rect_ex(control_active);
     let ccx = (cl + cr) as f32 * 0.5;
     let ccy = (ct + cb) as f32 * 0.5;
 
@@ -222,14 +300,20 @@ pub fn render_layered_pill_canvas(
             let fill_c = cov_aa(d);
             if fill_c > 0.0 {
                 blend_premul(dst, bg_r, bg_g, bg_b, fill_c * bg_a);
-                let border_band = (1.0 - (d + 0.5).abs()).clamp(0.0, 1.0) * fill_c;
+                let border_band = (if control_active {
+                    1.5 - (d + 0.75).abs()
+                } else {
+                    1.0 - (d + 0.5).abs()
+                })
+                .clamp(0.0, 1.0)
+                    * fill_c;
                 if border_band > 0.0 {
                     blend_premul(dst, bd_r, bd_g, bd_b, border_band * bd_a);
                 }
             }
 
             if minimized {
-                // Ojo estilizado centrado + punto rojo de privacidad.
+                // Ojo estilizado centrado + punto vivo (ámbar si hay control activo, rojo si solo ver).
                 let ex = px - cx;
                 let ey = py - (cy + 0.5);
                 let eye_top = ((ex / 10.5).powi(2) + ((ey + 4.8) / 7.2).powi(2)).sqrt() - 1.0;
@@ -242,21 +326,35 @@ pub fn render_layered_pill_canvas(
                     }
                 }
                 let pupil_d = (ex * ex + ey * ey).sqrt() - 3.0;
-                blend_premul(dst, 239, 68, 68, cov_aa(pupil_d));
+                blend_premul(dst, accent_r, accent_g, accent_b, cov_aa(pupil_d));
                 let dot_dx = px - (cx + 12.0);
                 let dot_dy = py - (cy - 11.5);
                 let ring_d = (dot_dx * dot_dx + dot_dy * dot_dy).sqrt() - 5.2;
                 blend_premul(dst, bg_r, bg_g, bg_b, cov_aa(ring_d));
                 let dot_d = (dot_dx * dot_dx + dot_dy * dot_dy).sqrt() - 3.8;
-                blend_premul(dst, 239, 68, 68, cov_aa(dot_d));
+                blend_premul(dst, accent_r, accent_g, accent_b, cov_aa(dot_d));
             } else {
-                // Punto rojo vivo con halo sutil.
+                // Punto vivo con halo sutil (ámbar si controlando, rojo si solo viendo).
                 let dx = px - (pad + 18.0);
                 let dy = py - cy;
                 let halo_d = (dx * dx + dy * dy).sqrt() - 7.5;
-                blend_premul(dst, 239, 68, 68, cov_aa(halo_d) * 0.20);
+                blend_premul(dst, accent_r, accent_g, accent_b, cov_aa(halo_d) * 0.24);
                 let dot_d = (dx * dx + dy * dy).sqrt() - 4.0;
-                blend_premul(dst, 239, 68, 68, cov_aa(dot_d));
+                blend_premul(dst, accent_r, accent_g, accent_b, cov_aa(dot_d));
+
+                if control_active {
+                    // Botón ámbar «Detener control».
+                    let rd = sdf_round_box(px, py, rcx, rcy, rhw, rhh, 13.0);
+                    let rcov = cov_aa(rd);
+                    if rcov > 0.0 {
+                        let (rr, rg, rb) = if hover_revoke {
+                            (180u8, 83u8, 9u8)
+                        } else {
+                            (217u8, 119u8, 6u8)
+                        };
+                        blend_premul(dst, rr, rg, rb, rcov);
+                    }
+                }
 
                 // Botón rojo «Desconectar».
                 let sd = sdf_round_box(px, py, scx, scy, shw, shh, 13.0);
@@ -397,6 +495,7 @@ pub fn read_clipboard_text() -> Result<String> {
 pub enum WinSystemEvent {
     HotkeyToggleWindow,
     RemoteStopHotkey,
+    RemoteControlBrakeHotkey,
     PowerResumed,
     FilesDropped(Vec<PathBuf>),
 }
@@ -665,8 +764,11 @@ mod win32_impl {
     static HIDDEN_EVENT_HWND: AtomicIsize = AtomicIsize::new(0);
     static LAST_APPLIED_DWM: Mutex<Option<(isize, u8, bool, BackdropReport)>> = Mutex::new(None);
     const HOTKEY_ID_REMOTE_STOP: i32 = 2;
+    const HOTKEY_ID_REMOTE_CONTROL_BRAKE: i32 = 3;
     const WM_LANECO_REMOTE_HOTKEY: u32 = WM_APP + 1;
+    const WM_LANECO_CONTROL_HOTKEY: u32 = WM_APP + 2;
     const VK_END_CODE: u32 = 0x23;
+    const VK_L_CODE: u32 = 0x4C;
 
     pub struct SingleInstanceGuard {
         handle: HANDLE,
@@ -1949,10 +2051,16 @@ mod win32_impl {
         match msg {
             WM_HOTKEY => {
                 if let Some(tx) = WIN_EVENT_TX.get() {
-                    if (wparam.0 as i32) == HOTKEY_ID_REMOTE_STOP {
-                        let _ = tx.send(WinSystemEvent::RemoteStopHotkey);
-                    } else {
-                        let _ = tx.send(WinSystemEvent::HotkeyToggleWindow);
+                    match wparam.0 as i32 {
+                        HOTKEY_ID_REMOTE_STOP => {
+                            let _ = tx.send(WinSystemEvent::RemoteStopHotkey);
+                        }
+                        HOTKEY_ID_REMOTE_CONTROL_BRAKE => {
+                            let _ = tx.send(WinSystemEvent::RemoteControlBrakeHotkey);
+                        }
+                        _ => {
+                            let _ = tx.send(WinSystemEvent::HotkeyToggleWindow);
+                        }
                     }
                 }
                 LRESULT(0)
@@ -1966,6 +2074,23 @@ mod win32_impl {
                             RegisterHotKey(Some(hwnd), HOTKEY_ID_REMOTE_STOP, mods, VK_END_CODE);
                     } else {
                         let _ = UnregisterHotKey(Some(hwnd), HOTKEY_ID_REMOTE_STOP);
+                    }
+                }
+                LRESULT(0)
+            }
+            WM_LANECO_CONTROL_HOTKEY => {
+                // SAFETY: Registro/baja de freno de emergencia Ctrl+Alt+Shift+L solo durante control remoto activo.
+                unsafe {
+                    if wparam.0 != 0 {
+                        let mods = MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_NOREPEAT;
+                        let _ = RegisterHotKey(
+                            Some(hwnd),
+                            HOTKEY_ID_REMOTE_CONTROL_BRAKE,
+                            mods,
+                            VK_L_CODE,
+                        );
+                    } else {
+                        let _ = UnregisterHotKey(Some(hwnd), HOTKEY_ID_REMOTE_CONTROL_BRAKE);
                     }
                 }
                 LRESULT(0)
@@ -2029,6 +2154,7 @@ mod win32_impl {
                         DispatchMessageW(&msg);
                     }
 
+                    let _ = UnregisterHotKey(Some(hwnd), HOTKEY_ID_REMOTE_CONTROL_BRAKE);
                     let _ = UnregisterHotKey(Some(hwnd), HOTKEY_ID_REMOTE_STOP);
                     let _ = UnregisterHotKey(Some(hwnd), 1);
                     HIDDEN_EVENT_HWND.store(0, Ordering::SeqCst);
@@ -2047,6 +2173,23 @@ mod win32_impl {
             let _ = PostMessageW(
                 Some(hwnd),
                 WM_LANECO_REMOTE_HOTKEY,
+                WPARAM(usize::from(active)),
+                LPARAM(0),
+            );
+        }
+    }
+
+    pub fn set_remote_control_brake_hotkey_active(active: bool) {
+        let raw = HIDDEN_EVENT_HWND.load(Ordering::SeqCst);
+        if raw == 0 {
+            return;
+        }
+        let hwnd = HWND(raw as *mut std::ffi::c_void);
+        // SAFETY: Envía mensaje privado a nuestra ventana oculta de eventos Win32.
+        unsafe {
+            let _ = PostMessageW(
+                Some(hwnd),
+                WM_LANECO_CONTROL_HOTKEY,
                 WPARAM(usize::from(active)),
                 LPARAM(0),
             );
@@ -2726,9 +2869,9 @@ mod win32_impl {
     // ---- Píldora flotante nativa layered (UpdateLayeredWindow + SDF antialias) ----
     mod layered_pill {
         use super::super::{
-            LayeredPillEvent, PILL_EXP_CORE_H, PILL_EXP_CORE_W, PILL_MINI_CORE_H, PILL_MINI_CORE_W,
-            PILL_SHADOW_PAD, layered_pill_collapse_rect, layered_pill_stop_rect,
-            render_layered_pill_canvas,
+            LayeredPillEvent, PILL_CTRL_CORE_H, PILL_CTRL_CORE_W, PILL_EXP_CORE_H, PILL_EXP_CORE_W,
+            PILL_MINI_CORE_H, PILL_MINI_CORE_W, PILL_SHADOW_PAD, layered_pill_collapse_rect_ex,
+            layered_pill_revoke_rect, layered_pill_stop_rect_ex, render_layered_pill_canvas_ex,
         };
         use crate::core::config::MonitorRect;
         use std::ffi::c_void;
@@ -2869,6 +3012,7 @@ mod win32_impl {
             hwnd_raw: isize,
             visible: bool,
             minimized: bool,
+            control_active: bool,
             auto_expanded: bool,
             leave_since: Option<Instant>,
             dark_mode: bool,
@@ -2877,6 +3021,7 @@ mod win32_impl {
             pos: Option<(i32, i32)>,
             work_areas: Vec<MonitorRect>,
             hover_stop: bool,
+            hover_revoke: bool,
             hover_collapse: bool,
             hover_mini: bool,
             dragging: bool,
@@ -2892,6 +3037,7 @@ mod win32_impl {
                     hwnd_raw: 0,
                     visible: false,
                     minimized: false,
+                    control_active: false,
                     auto_expanded: false,
                     leave_since: None,
                     dark_mode: true,
@@ -2900,6 +3046,7 @@ mod win32_impl {
                     pos: None,
                     work_areas: Vec::new(),
                     hover_stop: false,
+                    hover_revoke: false,
                     hover_collapse: false,
                     hover_mini: false,
                     dragging: false,
@@ -2944,9 +3091,11 @@ mod win32_impl {
             (x.clamp(work.left + 8, max_x), y.clamp(work.top + 8, max_y))
         }
 
-        fn core_size(minimized: bool) -> (i32, i32) {
+        fn core_size(minimized: bool, control_active: bool) -> (i32, i32) {
             if minimized {
                 (PILL_MINI_CORE_W, PILL_MINI_CORE_H)
+            } else if control_active {
+                (PILL_CTRL_CORE_W, PILL_CTRL_CORE_H)
             } else {
                 (PILL_EXP_CORE_W, PILL_EXP_CORE_H)
             }
@@ -3080,7 +3229,7 @@ mod win32_impl {
                 let Ok(mut s) = state().lock() else {
                     return;
                 };
-                let (core_w, core_h) = core_size(s.minimized);
+                let (core_w, core_h) = core_size(s.minimized, s.control_active);
                 let (cx, cy) = match s.pos {
                     Some((x, y)) => {
                         let w = work_area_for(&s.work_areas, x, y);
@@ -3100,8 +3249,10 @@ mod win32_impl {
                 s.pos = Some((cx, cy));
                 (
                     s.minimized,
+                    s.control_active,
                     s.dark_mode,
                     s.hover_stop,
+                    s.hover_revoke,
                     s.hover_collapse,
                     s.hover_mini,
                     s.peer_nick.clone(),
@@ -3110,30 +3261,66 @@ mod win32_impl {
                     cy,
                 )
             };
-            let (minimized, dark, h_stop, h_col, h_mini, nick, dur, core_x, core_y) = snap;
-            let (cw, ch, mut pixels) =
-                render_layered_pill_canvas(minimized, dark, h_stop, h_col, h_mini);
+            let (
+                minimized,
+                control_active,
+                dark,
+                h_stop,
+                h_revoke,
+                h_col,
+                h_mini,
+                nick,
+                dur,
+                core_x,
+                core_y,
+            ) = snap;
+            let (cw, ch, mut pixels) = render_layered_pill_canvas_ex(
+                minimized,
+                control_active,
+                dark,
+                h_stop,
+                h_revoke,
+                h_col,
+                h_mini,
+            );
 
             if !minimized {
-                let label = if nick.is_empty() {
+                let label = if control_active {
+                    if nick.is_empty() {
+                        "Control remoto activo".to_string()
+                    } else {
+                        format!("{nick} controlando")
+                    }
+                } else if nick.is_empty() {
                     "Compartiendo pantalla".to_string()
                 } else {
                     format!("Compartiendo · {nick}")
                 };
-                let fg = if dark { (244, 244, 245) } else { (24, 24, 27) };
+                let fg = if control_active {
+                    if dark { (254, 243, 199) } else { (120, 53, 15) }
+                } else if dark {
+                    (244, 244, 245)
+                } else {
+                    (24, 24, 27)
+                };
                 let muted = if dark {
                     (161, 161, 170)
                 } else {
                     (100, 116, 139)
                 };
                 let pad = PILL_SHADOW_PAD;
+                let pill_h = if control_active {
+                    PILL_CTRL_CORE_H
+                } else {
+                    PILL_EXP_CORE_H
+                };
                 blend_text_mask(
                     &mut pixels,
                     cw,
                     ch,
                     &label,
                     TextDraw {
-                        rect: (pad + 32, pad, pad + 206, pad + PILL_EXP_CORE_H),
+                        rect: (pad + 32, pad, pad + 204, pad + pill_h),
                         px_height: 13,
                         weight: 600,
                         format: DT_LEFT
@@ -3150,14 +3337,29 @@ mod win32_impl {
                     ch,
                     &dur,
                     TextDraw {
-                        rect: (pad + 208, pad, pad + 252, pad + PILL_EXP_CORE_H),
+                        rect: (pad + 206, pad, pad + 250, pad + pill_h),
                         px_height: 12,
                         weight: 500,
                         format: DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
                         color: muted,
                     },
                 );
-                let stop_rc = layered_pill_stop_rect();
+                if control_active {
+                    blend_text_mask(
+                        &mut pixels,
+                        cw,
+                        ch,
+                        "Detener control",
+                        TextDraw {
+                            rect: layered_pill_revoke_rect(),
+                            px_height: 12,
+                            weight: 600,
+                            format: DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+                            color: (255, 255, 255),
+                        },
+                    );
+                }
+                let stop_rc = layered_pill_stop_rect_ex(control_active);
                 blend_text_mask(
                     &mut pixels,
                     cw,
@@ -3226,8 +3428,8 @@ mod win32_impl {
                     s.auto_expanded = auto_exp;
                     return;
                 }
-                let (old_w, _) = core_size(s.minimized);
-                let (new_w, new_h) = core_size(minimized);
+                let (old_w, _) = core_size(s.minimized, s.control_active);
+                let (new_w, new_h) = core_size(minimized, s.control_active);
                 if let Some((ox, oy)) = s.pos {
                     let right = ox + old_w;
                     let w = work_area_for(&s.work_areas, right - new_w, oy);
@@ -3237,6 +3439,7 @@ mod win32_impl {
                 s.auto_expanded = auto_exp;
                 s.leave_since = None;
                 s.hover_stop = false;
+                s.hover_revoke = false;
                 s.hover_collapse = false;
                 s.hover_mini = false;
                 if emit { s.on_event.clone() } else { None }
@@ -3297,7 +3500,7 @@ mod win32_impl {
                         if !s.visible || s.dragging {
                             return LRESULT(0);
                         }
-                        let (cw, ch) = core_size(s.minimized);
+                        let (cw, ch) = core_size(s.minimized, s.control_active);
                         let in_core = lx >= PILL_SHADOW_PAD
                             && lx < PILL_SHADOW_PAD + cw
                             && ly >= PILL_SHADOW_PAD
@@ -3310,10 +3513,15 @@ mod win32_impl {
                                 repaint = true;
                             }
                         } else {
-                            let hs = hit_rect(lx, ly, layered_pill_stop_rect());
-                            let hc = hit_rect(lx, ly, layered_pill_collapse_rect());
-                            if hs != s.hover_stop || hc != s.hover_collapse {
+                            let hr =
+                                s.control_active && hit_rect(lx, ly, layered_pill_revoke_rect());
+                            let hs = hit_rect(lx, ly, layered_pill_stop_rect_ex(s.control_active));
+                            let hc =
+                                hit_rect(lx, ly, layered_pill_collapse_rect_ex(s.control_active));
+                            if hs != s.hover_stop || hr != s.hover_revoke || hc != s.hover_collapse
+                            {
                                 s.hover_stop = hs;
+                                s.hover_revoke = hr;
                                 s.hover_collapse = hc;
                                 repaint = true;
                             }
@@ -3343,9 +3551,18 @@ mod win32_impl {
                     let lx = (lparam.0 & 0xFFFF) as i16 as i32;
                     let ly = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
                     let action = if let Ok(mut s) = state().lock() {
-                        if !s.minimized && hit_rect(lx, ly, layered_pill_stop_rect()) {
+                        if !s.minimized
+                            && s.control_active
+                            && hit_rect(lx, ly, layered_pill_revoke_rect())
+                        {
+                            (3u8, s.on_event.clone())
+                        } else if !s.minimized
+                            && hit_rect(lx, ly, layered_pill_stop_rect_ex(s.control_active))
+                        {
                             (1u8, s.on_event.clone())
-                        } else if !s.minimized && hit_rect(lx, ly, layered_pill_collapse_rect()) {
+                        } else if !s.minimized
+                            && hit_rect(lx, ly, layered_pill_collapse_rect_ex(s.control_active))
+                        {
                             (2u8, None)
                         } else {
                             let mut cur = POINT::default();
@@ -3370,6 +3587,11 @@ mod win32_impl {
                                 cb(LayeredPillEvent::StopClicked);
                             }
                         }
+                        3 => {
+                            if let Some(cb) = action.1 {
+                                cb(LayeredPillEvent::RevokeControlClicked);
+                            }
+                        }
                         2 => switch_mode_right_anchored(hwnd, true, false, true),
                         _ => {}
                     }
@@ -3389,7 +3611,7 @@ mod win32_impl {
                                 if dx.abs() > 4 || dy.abs() > 4 {
                                     s.drag_moved = true;
                                 }
-                                let (cw, ch) = core_size(s.minimized);
+                                let (cw, ch) = core_size(s.minimized, s.control_active);
                                 let w = work_area_for(&s.work_areas, cur.x, cur.y);
                                 let nx = s.drag_start_win.0 + dx;
                                 let ny = s.drag_start_win.1 + dy;
@@ -3520,6 +3742,7 @@ mod win32_impl {
             if let Ok(mut s) = state().lock() {
                 s.visible = true;
                 s.minimized = minimized;
+                s.control_active = false;
                 s.auto_expanded = false;
                 s.leave_since = None;
                 s.dark_mode = dark_mode;
@@ -3528,6 +3751,7 @@ mod win32_impl {
                 s.pos = pos;
                 s.work_areas = work_areas;
                 s.hover_stop = false;
+                s.hover_revoke = false;
                 s.hover_collapse = false;
                 s.hover_mini = false;
                 s.on_event = Some(on_event);
@@ -3543,14 +3767,27 @@ mod win32_impl {
             true
         }
 
-        pub fn update(peer_nick: &str, duration_text: &str, dark_mode: bool) {
+        pub fn update(peer_nick: &str, duration_text: &str, dark_mode: bool, control_active: bool) {
             let hwnd_raw = if let Ok(mut s) = state().lock() {
                 if !s.visible {
                     return;
                 }
+                if s.control_active != control_active && !s.minimized {
+                    let (old_w, _) = core_size(false, s.control_active);
+                    let (new_w, new_h) = core_size(false, control_active);
+                    if let Some((ox, oy)) = s.pos {
+                        let right = ox + old_w;
+                        let w = work_area_for(&s.work_areas, right - new_w, oy);
+                        s.pos = Some(clamp_core_pos(right - new_w, oy, new_w, new_h, w));
+                    }
+                    s.hover_stop = false;
+                    s.hover_revoke = false;
+                    s.hover_collapse = false;
+                }
                 s.peer_nick = peer_nick.to_string();
                 s.duration_text = duration_text.to_string();
                 s.dark_mode = dark_mode;
+                s.control_active = control_active;
                 s.hwnd_raw
             } else {
                 return;
@@ -3610,8 +3847,13 @@ mod win32_impl {
         )
     }
 
-    pub fn update_layered_pill(peer_nick: &str, duration_text: &str, dark_mode: bool) {
-        layered_pill::update(peer_nick, duration_text, dark_mode);
+    pub fn update_layered_pill(
+        peer_nick: &str,
+        duration_text: &str,
+        dark_mode: bool,
+        control_active: bool,
+    ) {
+        layered_pill::update(peer_nick, duration_text, dark_mode, control_active);
     }
 
     pub fn hide_layered_pill() {
@@ -3803,6 +4045,7 @@ mod win32_impl {
             .with_context(|| format!("No se pudo guardar {:?}", dest_path))
     }
     pub fn set_remote_stop_hotkey_active(_active: bool) {}
+    pub fn set_remote_control_brake_hotkey_active(_active: bool) {}
     pub fn show_layered_pill(
         _peer_nick: &str,
         _duration_text: &str,
@@ -3814,7 +4057,13 @@ mod win32_impl {
     ) -> bool {
         false
     }
-    pub fn update_layered_pill(_peer_nick: &str, _duration_text: &str, _dark_mode: bool) {}
+    pub fn update_layered_pill(
+        _peer_nick: &str,
+        _duration_text: &str,
+        _dark_mode: bool,
+        _control_active: bool,
+    ) {
+    }
     pub fn hide_layered_pill() {}
 }
 
@@ -3830,9 +4079,10 @@ pub use win32_impl::{
     local_utc_offset_secs, open_external_url, open_local_file, open_native_emoji_picker,
     position_and_round_pill_window, register_windows_toast_identity, replace_file_with_backup,
     request_firewall_rule_uac, restrict_profile_dir_acl, reveal_in_explorer,
-    set_explorer_context_menu, set_remote_stop_hotkey_active, set_window_appearance_by_title,
-    set_window_icon_by_title, set_windows_startup, shake_window_by_title, show_fatal_error_dialog,
-    show_layered_pill, show_toast_notification, start_system_event_listener, start_voice_recording,
+    set_explorer_context_menu, set_remote_control_brake_hotkey_active,
+    set_remote_stop_hotkey_active, set_window_appearance_by_title, set_window_icon_by_title,
+    set_windows_startup, shake_window_by_title, show_fatal_error_dialog, show_layered_pill,
+    show_toast_notification, start_system_event_listener, start_voice_recording,
     stop_and_save_voice_recording, system_ram_mb, try_acquire_profile_mutex, update_layered_pill,
     windows_accent_color_rgb,
 };
@@ -3940,5 +4190,17 @@ mod tests {
         assert!(exp_alphas.iter().any(|&a| a > 0 && a < 255));
         let (sl, st, sr, sb) = layered_pill_stop_rect();
         assert!(sr > sl && sb > st && sr < ew && sb < eh);
+
+        let (cw, ch, ctrl) =
+            render_layered_pill_canvas_ex(false, true, true, false, true, false, false);
+        assert_eq!((cw, ch), layered_pill_canvas_size_ex(false, true));
+        assert!(cw > ew);
+        assert_eq!((ctrl[0] >> 24) as u8, 0);
+        let (rl, rt, rr, rb) = layered_pill_revoke_rect();
+        let (csl, cst, csr, csb) = layered_pill_stop_rect_ex(true);
+        let (ccl, cct, ccr, ccb) = layered_pill_collapse_rect_ex(true);
+        assert!(rr > rl && rb > rt && rr < csl);
+        assert!(csr > csl && csb > cst && csr < ccl);
+        assert!(ccr > ccl && ccb > cct && ccr < cw && ccb < ch);
     }
 }

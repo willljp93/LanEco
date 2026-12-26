@@ -244,6 +244,17 @@ export struct RemoteSourceItem {
     is-primary: bool,
 }
 
+export struct RemoteAuditItem {
+    peer-nick: string,
+    peer-short-id: string,
+    role-label: string,
+    access-label: string,
+    time-label: string,
+    duration-label: string,
+    stop-reason: string,
+    had-control: bool,
+}
+
 export struct SlashCommandItem {
     name: string,
     usage: string,

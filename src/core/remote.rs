@@ -13,6 +13,21 @@ pub const MAX_REMOTE_FRAME_BYTES: usize = 8 * 1024 * 1024;
 /// Firma mágica de 4 bytes que identifica streams unidireccionales QUIC de vídeo remoto.
 pub const REMOTE_FRAME_MAGIC: [u8; 4] = *b"LNRV";
 
+/// Etiqueta lógica del stream dedicado de entrada remota prioritaria en LAN.
+pub const REMOTE_INPUT_STREAM_TAG: &str = "LNRCI";
+
+/// Firma mágica de 4 bytes en cable para streams unidireccionales QUIC de entrada remota.
+pub const REMOTE_INPUT_MAGIC: [u8; 4] = *b"LNRI";
+
+/// Tamaño máximo permitido para un paquete de entrada remota serializado (16 KiB).
+pub const MAX_REMOTE_INPUT_PACKET_BYTES: usize = 16 * 1024;
+
+/// Intervalo mínimo entre movimientos de ratón consecutivos (~120-125 Hz, latest-move-wins).
+pub const REMOTE_MOUSE_MOVE_MIN_INTERVAL: Duration = Duration::from_millis(8);
+
+/// Escalera oficial de FPS permitida (se baja resolución/bitrate antes de bajar FPS).
+pub const ALLOWED_FPS_LADDER: [u32; 4] = [60, 30, 20, 15];
+
 /// Longitud fija de la cabecera binaria de un frame remoto en bytes.
 pub const REMOTE_FRAME_HEADER_LEN: usize = 30;
 
@@ -22,6 +37,148 @@ pub const REMOTE_FLAG_KEYFRAME: u8 = 1 << 0;
 pub const REMOTE_FLAG_SW_FALLBACK: u8 = 1 << 1;
 /// Flag indicando respaldo extremo RGB565+RLE si fallan todos los MFT de Media Foundation.
 pub const REMOTE_FLAG_RAW_FALLBACK: u8 = 1 << 3;
+
+/// Tamaño máximo permitido para sincronizar texto plano UTF-8 del portapapeles (64 KiB).
+pub const MAX_CLIPBOARD_SYNC_BYTES: usize = 64 * 1024;
+
+/// Número máximo de eventos de entrada permitidos en un único lote de red.
+pub const MAX_INPUT_BATCH_EVENTS: usize = 64;
+
+/// Convierte una coordenada normalizada `[0.0, 1.0]` a entero de 16 bits `[0, 65535]`.
+pub fn norm_f32_to_u16(v: f32) -> u16 {
+    if !v.is_finite() {
+        return 0;
+    }
+    (v.clamp(0.0, 1.0) * 65_535.0).round() as u16
+}
+
+/// Convierte una coordenada normalizada de 16 bits `[0, 65535]` a `[0.0, 1.0]`.
+pub fn norm_u16_to_f32(v: u16) -> f32 {
+    (v as f32) / 65_535.0
+}
+
+/// Permisos explícitos concedidos para el control remoto de una sesión activa.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct RemoteControlPermissions {
+    pub allow_input: bool,
+    pub allow_clipboard: bool,
+}
+
+impl RemoteControlPermissions {
+    pub const fn view_only() -> Self {
+        Self {
+            allow_input: false,
+            allow_clipboard: false,
+        }
+    }
+
+    pub const fn has_any(self) -> bool {
+        self.allow_input || self.allow_clipboard
+    }
+
+    pub const fn access_code(self) -> &'static str {
+        match (self.allow_input, self.allow_clipboard) {
+            (false, false) => "view_only",
+            (true, false) => "control_input",
+            (true, true) => "control_input_clipboard",
+            (false, true) => "control_clipboard",
+        }
+    }
+
+    pub fn summary_label(self) -> &'static str {
+        match (self.allow_input, self.allow_clipboard) {
+            (false, false) => "Solo ver",
+            (true, false) => "Ratón y teclado",
+            (true, true) => "Ratón, teclado y portapapeles",
+            (false, true) => "Solo portapapeles",
+        }
+    }
+
+    pub fn merge(self, other: Self) -> Self {
+        Self {
+            allow_input: self.allow_input || other.allow_input,
+            allow_clipboard: self.allow_clipboard || other.allow_clipboard,
+        }
+    }
+}
+
+/// Botones de ratón soportados por el protocolo de entrada remota.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RemoteMouseButton {
+    Left,
+    Right,
+    Middle,
+    X1,
+    X2,
+}
+
+/// Evento compacto de entrada remota (coordenadas normalizadas `0..=65535`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RemoteInputEvent {
+    MouseMove {
+        x_norm: u16,
+        y_norm: u16,
+    },
+    MouseButton {
+        button: RemoteMouseButton,
+        pressed: bool,
+        x_norm: u16,
+        y_norm: u16,
+    },
+    MouseWheel {
+        delta_x: i16,
+        delta_y: i16,
+    },
+    Key {
+        scancode: u16,
+        virtual_key: u16,
+        extended: bool,
+        pressed: bool,
+    },
+    ReleaseAll,
+}
+
+/// Motivo por el que Windows bloquea temporalmente la entrada en modo usuario estándar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RemoteElevationReason {
+    UacSecureDesktop,
+    ElevatedForegroundWindow,
+    InputBlockedByPolicy,
+}
+
+impl RemoteElevationReason {
+    pub fn user_message(self) -> &'static str {
+        match self {
+            Self::UacSecureDesktop => {
+                "Hay un aviso de seguridad de Windows (UAC) abierto. El usuario local debe responderlo directamente."
+            }
+            Self::ElevatedForegroundWindow => {
+                "Esta ventana requiere permisos de administrador (UAC). El usuario local debe interactuar directamente."
+            }
+            Self::InputBlockedByPolicy => {
+                "Windows bloqueó temporalmente la entrada remota en la ventana activa."
+            }
+        }
+    }
+}
+
+/// Estado del permiso de control de segundo nivel dentro de una sesión remota activa.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum RemoteControlState {
+    #[default]
+    None,
+    PendingOutgoing {
+        want_clipboard: bool,
+        expires_at: Instant,
+    },
+    PendingIncoming {
+        want_clipboard: bool,
+        expires_at: Instant,
+    },
+    Active {
+        perms: RemoteControlPermissions,
+    },
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum VideoCodec {
@@ -200,6 +357,10 @@ pub struct RemoteSourceInfo {
     pub is_primary: bool,
     pub kind: RemoteSourceKind,
     pub dpi_scale_pct: u32,
+    #[serde(default)]
+    pub origin_x: i32,
+    #[serde(default)]
+    pub origin_y: i32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -368,6 +529,29 @@ pub fn format_remote_stats_detailed(input: RemoteStatsDetailInput<'_>) -> String
     )
 }
 
+/// Sufijo opcional de telemetría en vivo (RTT, tiempo de decodificación y nivel adaptativo).
+pub fn format_remote_telemetry_suffix(
+    rtt_ms: u32,
+    decode_ms_tenths: u32,
+    adaptive_level: u8,
+) -> String {
+    let mut parts = Vec::with_capacity(3);
+    if rtt_ms > 0 {
+        parts.push(format!("RTT {rtt_ms} ms"));
+    }
+    if decode_ms_tenths > 0 {
+        parts.push(format!(
+            "dec {}.{} ms",
+            decode_ms_tenths / 10,
+            decode_ms_tenths % 10
+        ));
+    }
+    if adaptive_level > 0 {
+        parts.push(format!("adapt N{adaptive_level}"));
+    }
+    parts.join(" · ")
+}
+
 const ADAPTIVE_STARTUP_GRACE: Duration = Duration::from_secs(4);
 const ADAPTIVE_DEGRADE_COOLDOWN: Duration = Duration::from_secs(2);
 const ADAPTIVE_RECOVER_COOLDOWN: Duration = Duration::from_millis(1500);
@@ -424,7 +608,7 @@ impl AdaptiveVideoController {
         self.level
     }
 
-    /// Ajusta el escalón de degradación (0 = óptimo, 3 = mínima carga) según feedback real.
+    /// Ajusta el escalón de degradación (0 = óptimo, 6 = mínima carga) según feedback real.
     /// Distingue pantalla quieta (DXGI no emite si no hay cambios) de congestión real.
     pub fn apply_feedback(&mut self, fb: AdaptiveFeedback, now: Instant) {
         let dropped_delta = match self.last_dropped_total {
@@ -468,7 +652,7 @@ impl AdaptiveVideoController {
                 return;
             }
             self.bad_streak = self.bad_streak.saturating_add(1);
-            if self.bad_streak >= ADAPTIVE_DEGRADE_STREAK && self.level < 3 {
+            if self.bad_streak >= ADAPTIVE_DEGRADE_STREAK && self.level < 6 {
                 self.level += 1;
                 self.bad_streak = 0;
                 self.last_adjust = now;
@@ -491,6 +675,7 @@ impl AdaptiveVideoController {
     }
 
     /// Aplica el escalón actual a `(w, h, fps, kbps)` bajando resolución y bitrate antes que FPS.
+    /// Escalera de FPS: `60 -> 30 -> 20 -> 15` (solo baja FPS tras agotar los escalones de resolución).
     pub fn scale_limits(
         &self,
         base_w: u32,
@@ -503,15 +688,21 @@ impl AdaptiveVideoController {
             (0, true) => (1.00f32, base_fps.clamp(15, 60), 1.00f32),
             (1, true) => (0.85, base_fps.min(60), 0.75),
             (2, true) => (0.72, base_fps.min(60), 0.55),
-            (_, true) => (0.60, base_fps.min(45), 0.40),
+            (3, true) => (0.55, base_fps.min(60), 0.40),
+            (4, true) => (0.50, base_fps.min(30), 0.30),
+            (5, true) => (0.45, base_fps.min(20), 0.24),
+            (_, true) => (0.40, base_fps.min(15), 0.18),
             (0, false) => (1.00, base_fps.min(30), 1.00),
             (1, false) => (0.75, base_fps.min(30), 0.70),
-            (2, false) => (0.62, base_fps.min(24), 0.50),
-            (_, false) => (0.50, base_fps.min(18), 0.38),
+            (2, false) => (0.62, base_fps.min(20), 0.50),
+            (3, false) => (0.50, base_fps.min(15), 0.38),
+            (4, false) => (0.50, base_fps.min(15), 0.32),
+            (5, false) => (0.45, base_fps.min(15), 0.26),
+            (_, false) => (0.40, base_fps.min(15), 0.22),
         };
         let out_w = (((base_w as f32) * res_mul).round() as u32 & !1).max(480);
         let out_h = (((base_h as f32) * res_mul).round() as u32 & !1).max(270);
-        let out_fps = fps_cap.clamp(10, 60);
+        let out_fps = fps_cap.clamp(15, 60);
         let out_kbps = ((base_kbps as f32) * br_mul).round().max(450.0) as u32;
         (out_w, out_h, out_fps, out_kbps)
     }
@@ -713,7 +904,7 @@ pub fn format_remote_diagnostics(input: RemoteDiagInput<'_>) -> String {
     }
 }
 
-/// Mensajes de control de asistencia remota (Fase 1: estrictamente solo ver).
+/// Mensajes de control de asistencia remota (inicia en Solo ver; control total con consentimiento separado).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RemoteControlPayload {
     Request {
@@ -772,6 +963,50 @@ pub enum RemoteControlPayload {
         queue_len: u32,
         dropped_total: u64,
         rtt_ms: u32,
+    },
+    /// Solicitud explícita de segundo nivel para escalar de Solo ver a control remoto.
+    ControlRequest {
+        session_id: u64,
+        want_clipboard: bool,
+    },
+    /// Concesión explícita del equipo controlado con permisos granulares.
+    ControlGrant {
+        session_id: u64,
+        allow_input: bool,
+        allow_clipboard: bool,
+    },
+    /// Revocación instantánea del control remoto sin cerrar necesariamente la vista.
+    ControlRevoke {
+        session_id: u64,
+        reason: String,
+    },
+    /// Lote acotado de eventos de entrada remota (ratón, rueda, teclado).
+    InputEventBatch {
+        session_id: u64,
+        seq: u32,
+        events: Vec<RemoteInputEvent>,
+    },
+    /// Sincronización manual de texto UTF-8 plano del portapapeles (requiere permiso explícito).
+    ClipboardSync {
+        session_id: u64,
+        text: String,
+    },
+    /// Solicitud para cambiar el monitor compartido durante una sesión activa.
+    SwitchMonitorRequest {
+        session_id: u64,
+        source_id: String,
+    },
+    /// Aviso claro cuando una ventana elevada o el diálogo UAC bloquea la entrada en modo usuario estándar.
+    ElevationWarning {
+        session_id: u64,
+        active: bool,
+        reason: RemoteElevationReason,
+    },
+    /// Cantidad de monitores del equipo compartido y monitor activo actual.
+    MonitorLayout {
+        session_id: u64,
+        monitor_count: u8,
+        active_index: u8,
     },
 }
 
@@ -1182,7 +1417,7 @@ pub fn available_manual_codec_options(caps: &CodecCaps) -> (Vec<CodecPreference>
     (prefs, note)
 }
 
-/// Estado explícito de la sesión de asistencia remota (Fase 1: solo ver).
+/// Estado explícito de la sesión de asistencia remota con consentimiento en dos niveles.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RemoteSessionState {
     Idle,
@@ -1218,6 +1453,7 @@ pub enum RemoteSessionState {
         source_name: String,
         codec_summary: String,
         started_at: Instant,
+        control: RemoteControlState,
     },
     ActiveSharing {
         session_id: u64,
@@ -1226,6 +1462,7 @@ pub enum RemoteSessionState {
         source: RemoteSourceInfo,
         codec_summary: String,
         started_at: Instant,
+        control: RemoteControlState,
     },
 }
 
@@ -1482,6 +1719,7 @@ impl RemoteSessionController {
                     source,
                     codec_summary,
                     started_at: now,
+                    control: RemoteControlState::None,
                 };
                 Ok(())
             }
@@ -1521,8 +1759,47 @@ impl RemoteSessionController {
             source_name,
             codec_summary,
             started_at: now,
+            control: RemoteControlState::None,
         };
         Ok(())
+    }
+
+    /// Cambia en caliente el monitor activo sin cerrar la sesión ni revocar el consentimiento de control.
+    /// Solo permite cambiar entre monitores (`RemoteSourceKind::Monitor`) cuando ya se comparte o
+    /// visualiza una sesión activa; si la compartición comenzó por ventana, rechaza escalar a monitor.
+    pub fn switch_active_source(
+        &mut self,
+        session_id: u64,
+        new_source: RemoteSourceInfo,
+    ) -> Result<(), String> {
+        if new_source.kind != RemoteSourceKind::Monitor {
+            return Err("El cambio en caliente solo admite monitores.".to_string());
+        }
+        match &mut self.state {
+            RemoteSessionState::ActiveSharing {
+                session_id: sid,
+                source,
+                ..
+            } if *sid == session_id => {
+                if source.kind != RemoteSourceKind::Monitor {
+                    return Err(
+                        "No se puede cambiar a otro monitor cuando se comparte una sola ventana."
+                            .to_string(),
+                    );
+                }
+                *source = new_source;
+                Ok(())
+            }
+            RemoteSessionState::ActiveViewing {
+                session_id: sid,
+                source_name,
+                ..
+            } if *sid == session_id => {
+                *source_name = new_source.name;
+                Ok(())
+            }
+            _ => Err("No hay una sesión activa coincidente para cambiar de monitor.".to_string()),
+        }
     }
 
     pub fn expire_if_needed(&mut self, now: Instant) -> Option<(u64, String, String)> {
@@ -1611,6 +1888,271 @@ impl RemoteSessionController {
             _ => 0,
         }
     }
+
+    /// Devuelve el estado actual del permiso de control de segundo nivel si hay sesión activa.
+    pub fn control_state(&self) -> Option<&RemoteControlState> {
+        match &self.state {
+            RemoteSessionState::ActiveViewing { control, .. }
+            | RemoteSessionState::ActiveSharing { control, .. } => Some(control),
+            _ => None,
+        }
+    }
+
+    /// Permisos de control vigentes en la sesión activa (Solo ver si no hay control concedido).
+    pub fn active_permissions(&self) -> RemoteControlPermissions {
+        match self.control_state() {
+            Some(RemoteControlState::Active { perms }) => *perms,
+            _ => RemoteControlPermissions::view_only(),
+        }
+    }
+
+    /// Inicia una solicitud de segundo nivel para escalar de Solo ver a control remoto.
+    pub fn request_control(
+        &mut self,
+        session_id: u64,
+        want_clipboard: bool,
+        now: Instant,
+    ) -> Result<(), String> {
+        match &mut self.state {
+            RemoteSessionState::ActiveViewing {
+                session_id: sid,
+                control,
+                ..
+            } if *sid == session_id => {
+                if !matches!(control, RemoteControlState::None) {
+                    return Err("Ya hay una solicitud o permiso de control activo.".to_string());
+                }
+                *control = RemoteControlState::PendingOutgoing {
+                    want_clipboard,
+                    expires_at: now + REMOTE_REQUEST_TTL,
+                };
+                Ok(())
+            }
+            _ => {
+                Err("Solo puedes pedir control durante una sesión de visualización activa.".into())
+            }
+        }
+    }
+
+    /// Registra una solicitud entrante de control remoto mientras se comparte pantalla.
+    pub fn receive_control_request(
+        &mut self,
+        session_id: u64,
+        want_clipboard: bool,
+        now: Instant,
+    ) -> Result<String, String> {
+        match &mut self.state {
+            RemoteSessionState::ActiveSharing {
+                session_id: sid,
+                peer_nick,
+                control,
+                ..
+            } if *sid == session_id => {
+                if !matches!(control, RemoteControlState::None) {
+                    return Err("Ya hay una solicitud o sesión de control en curso.".to_string());
+                }
+                *control = RemoteControlState::PendingIncoming {
+                    want_clipboard,
+                    expires_at: now + REMOTE_REQUEST_TTL,
+                };
+                Ok(peer_nick.clone())
+            }
+            _ => Err("No hay una sesión de pantalla compartida válida para controlar.".to_string()),
+        }
+    }
+
+    /// Concede explícitamente el permiso de control remoto desde el equipo compartido.
+    pub fn grant_control_incoming(
+        &mut self,
+        session_id: u64,
+        perms: RemoteControlPermissions,
+        now: Instant,
+    ) -> Result<(String, RemoteControlPermissions), String> {
+        if !perms.has_any() {
+            return Err("Selecciona al menos un permiso para conceder control.".to_string());
+        }
+        match &mut self.state {
+            RemoteSessionState::ActiveSharing {
+                session_id: sid,
+                peer_nick,
+                control,
+                ..
+            } if *sid == session_id => {
+                let expires_at = match control {
+                    RemoteControlState::PendingIncoming { expires_at, .. } => *expires_at,
+                    _ => {
+                        return Err(
+                            "No hay una solicitud de control pendiente para aceptar.".to_string()
+                        );
+                    }
+                };
+                if now >= expires_at {
+                    *control = RemoteControlState::None;
+                    return Err("La solicitud de control remoto expiró.".to_string());
+                }
+                *control = RemoteControlState::Active { perms };
+                Ok((peer_nick.clone(), perms))
+            }
+            _ => Err("La sesión ya no coincide con la solicitud de control.".to_string()),
+        }
+    }
+
+    /// Aplica en el visor el permiso concedido explícitamente por el equipo compartido.
+    pub fn apply_control_grant_on_viewer(
+        &mut self,
+        session_id: u64,
+        perms: RemoteControlPermissions,
+    ) -> Result<RemoteControlPermissions, String> {
+        if !perms.has_any() {
+            return Err("El permiso recibido no habilita ninguna acción de control.".to_string());
+        }
+        match &mut self.state {
+            RemoteSessionState::ActiveViewing {
+                session_id: sid,
+                control,
+                ..
+            } if *sid == session_id => {
+                if !matches!(control, RemoteControlState::PendingOutgoing { .. }) {
+                    return Err(
+                        "Se recibió un permiso de control sin solicitud pendiente.".to_string()
+                    );
+                }
+                *control = RemoteControlState::Active { perms };
+                Ok(perms)
+            }
+            _ => Err("No hay una sesión de visualización válida para activar el control.".into()),
+        }
+    }
+
+    /// Revoca el control remoto o cancela su solicitud, manteniendo viva la vista Solo ver.
+    pub fn revoke_control(&mut self, session_id: u64) -> Option<RemoteControlPermissions> {
+        let control = match &mut self.state {
+            RemoteSessionState::ActiveViewing {
+                session_id: sid,
+                control,
+                ..
+            }
+            | RemoteSessionState::ActiveSharing {
+                session_id: sid,
+                control,
+                ..
+            } if *sid == session_id => control,
+            _ => return None,
+        };
+        let prev = std::mem::replace(control, RemoteControlState::None);
+        match prev {
+            RemoteControlState::Active { perms } => Some(perms),
+            RemoteControlState::PendingOutgoing { .. }
+            | RemoteControlState::PendingIncoming { .. } => {
+                Some(RemoteControlPermissions::view_only())
+            }
+            RemoteControlState::None => None,
+        }
+    }
+
+    /// Caduca solicitudes pendientes de control sin cerrar la sesión de visualización Solo ver.
+    pub fn expire_control_if_needed(&mut self, now: Instant) -> Option<u64> {
+        match &mut self.state {
+            RemoteSessionState::ActiveViewing {
+                session_id,
+                control,
+                ..
+            }
+            | RemoteSessionState::ActiveSharing {
+                session_id,
+                control,
+                ..
+            } => {
+                let is_expired = matches!(
+                    control,
+                    RemoteControlState::PendingOutgoing { expires_at, .. }
+                        | RemoteControlState::PendingIncoming { expires_at, .. }
+                        if now >= *expires_at
+                );
+                if is_expired {
+                    *control = RemoteControlState::None;
+                    Some(*session_id)
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
+    }
+
+    pub fn remaining_control_request_secs(&self, now: Instant) -> u32 {
+        match self.control_state() {
+            Some(
+                RemoteControlState::PendingOutgoing { expires_at, .. }
+                | RemoteControlState::PendingIncoming { expires_at, .. },
+            ) => expires_at.saturating_duration_since(now).as_secs() as u32,
+            _ => 0,
+        }
+    }
+
+    /// Autoriza un lote de eventos de entrada únicamente si el par, sesión y consentimiento coinciden.
+    pub fn authorize_input_batch(
+        &self,
+        expected_peer_short: &str,
+        session_id: u64,
+        events: &[RemoteInputEvent],
+    ) -> Result<(), String> {
+        if events.is_empty() {
+            return Err("Lote de entrada vacío.".to_string());
+        }
+        if events.len() > MAX_INPUT_BATCH_EVENTS {
+            return Err("Lote de entrada excede el límite permitido.".to_string());
+        }
+        match &self.state {
+            RemoteSessionState::ActiveSharing {
+                session_id: sid,
+                peer_short_id,
+                control: RemoteControlState::Active { perms },
+                ..
+            } if *sid == session_id
+                && peer_short_id.eq_ignore_ascii_case(expected_peer_short)
+                && perms.allow_input =>
+            {
+                Ok(())
+            }
+            _ => Err("Entrada remota rechazada: no hay permiso de control activo.".to_string()),
+        }
+    }
+
+    /// Autoriza sincronización de texto UTF-8 del portapapeles únicamente con opt-in explícito y tamaño acotado.
+    pub fn authorize_clipboard_sync(
+        &self,
+        expected_peer_short: &str,
+        session_id: u64,
+        text: &str,
+    ) -> Result<(), String> {
+        if text.len() > MAX_CLIPBOARD_SYNC_BYTES {
+            return Err("El texto del portapapeles supera el límite de 64 KiB.".to_string());
+        }
+        match &self.state {
+            RemoteSessionState::ActiveSharing {
+                session_id: sid,
+                peer_short_id,
+                control: RemoteControlState::Active { perms },
+                ..
+            }
+            | RemoteSessionState::ActiveViewing {
+                session_id: sid,
+                peer_short_id,
+                control: RemoteControlState::Active { perms },
+                ..
+            } if *sid == session_id
+                && peer_short_id.eq_ignore_ascii_case(expected_peer_short)
+                && perms.allow_clipboard =>
+            {
+                Ok(())
+            }
+            _ => Err(
+                "Portapapeles remoto rechazado: no se concedió permiso para sincronizarlo."
+                    .to_string(),
+            ),
+        }
+    }
 }
 
 /// Resultado explícito de insertar un frame en la ranura de último frame.
@@ -1661,6 +2203,455 @@ pub fn format_duration_mmss(total_secs: u64) -> String {
     let mins = total_secs / 60;
     let secs = total_secs % 60;
     format!("{mins:02}:{secs:02}")
+}
+
+/// Calcula el rectángulo efectivo `(x, y, w, h)` que ocupa la imagen de vídeo dentro del visor,
+/// descontando exactamente las franjas de letterbox/pillarbox cuando `fit_mode` está activo.
+pub fn compute_fit_image_rect(
+    view_w: f32,
+    view_h: f32,
+    frame_w: f32,
+    frame_h: f32,
+    fit_mode: bool,
+) -> Option<(f32, f32, f32, f32)> {
+    if !view_w.is_finite() || !view_h.is_finite() || view_w <= 0.0 || view_h <= 0.0 {
+        return None;
+    }
+    if !fit_mode || !frame_w.is_finite() || !frame_h.is_finite() || frame_w <= 0.0 || frame_h <= 0.0
+    {
+        return Some((0.0, 0.0, view_w, view_h));
+    }
+    let scale = (view_w / frame_w).min(view_h / frame_h);
+    let img_w = frame_w * scale;
+    let img_h = frame_h * scale;
+    let x = (view_w - img_w) * 0.5;
+    let y = (view_h - img_h) * 0.5;
+    Some((x, y, img_w, img_h))
+}
+
+/// Mapea una posición del puntero dentro del visor a coordenadas normalizadas `0..=65535`.
+/// Devuelve `None` si el puntero cae sobre franjas negras de letterbox/pillarbox.
+pub fn map_viewer_pointer_to_norm(
+    px: f32,
+    py: f32,
+    view_w: f32,
+    view_h: f32,
+    frame_w: f32,
+    frame_h: f32,
+    fit_mode: bool,
+) -> Option<(u16, u16)> {
+    let (rx, ry, rw, rh) = compute_fit_image_rect(view_w, view_h, frame_w, frame_h, fit_mode)?;
+    if rw <= 0.0 || rh <= 0.0 {
+        return None;
+    }
+    if px < rx || px > rx + rw || py < ry || py > ry + rh {
+        return None;
+    }
+    let u = ((px - rx) / rw).clamp(0.0, 1.0);
+    let v = ((py - ry) / rh).clamp(0.0, 1.0);
+    Some((norm_f32_to_u16(u), norm_f32_to_u16(v)))
+}
+
+/// Mapea el botón de ratón emitido por Slint (`"left"`, `"right"`, `"middle"`, `"back"`, `"forward"`).
+pub fn parse_viewer_mouse_button(name: &str) -> Option<RemoteMouseButton> {
+    match name {
+        "left" => Some(RemoteMouseButton::Left),
+        "right" => Some(RemoteMouseButton::Right),
+        "middle" => Some(RemoteMouseButton::Middle),
+        "back" | "x1" => Some(RemoteMouseButton::X1),
+        "forward" | "x2" => Some(RemoteMouseButton::X2),
+        _ => None,
+    }
+}
+
+/// Convierte un código de tecla canónico enviado desde Slint a `(scancode, virtual_key, extended)`
+/// compatible con el inyector de entrada Win32 (`KEYEVENTF_SCANCODE`).
+pub fn map_canonical_key_to_win32(code: &str) -> Option<(u16, u16, bool)> {
+    let special = match code {
+        "Escape" => Some((0x01, 0x1B, false)),
+        "Backspace" => Some((0x0E, 0x08, false)),
+        "Tab" => Some((0x0F, 0x09, false)),
+        "Enter" | "Return" => Some((0x1C, 0x0D, false)),
+        "Space" | " " => Some((0x39, 0x20, false)),
+        "Shift" | "ShiftLeft" => Some((0x2A, 0xA0, false)),
+        "ShiftRight" => Some((0x36, 0xA1, false)),
+        "Control" | "ControlLeft" => Some((0x1D, 0xA2, false)),
+        "ControlRight" => Some((0x1D, 0xA3, true)),
+        "Alt" | "AltLeft" => Some((0x38, 0xA4, false)),
+        "AltRight" | "AltGr" => Some((0x38, 0xA5, true)),
+        "Meta" | "MetaLeft" => Some((0x5B, 0x5B, true)),
+        "MetaRight" => Some((0x5C, 0x5C, true)),
+        "CapsLock" => Some((0x3A, 0x14, false)),
+        "ArrowUp" => Some((0x48, 0x26, true)),
+        "ArrowDown" => Some((0x50, 0x28, true)),
+        "ArrowLeft" => Some((0x4B, 0x25, true)),
+        "ArrowRight" => Some((0x4D, 0x27, true)),
+        "Home" => Some((0x47, 0x24, true)),
+        "End" => Some((0x4F, 0x23, true)),
+        "PageUp" => Some((0x49, 0x21, true)),
+        "PageDown" => Some((0x51, 0x22, true)),
+        "Insert" => Some((0x52, 0x2D, true)),
+        "Delete" => Some((0x53, 0x2E, true)),
+        "F1" => Some((0x3B, 0x70, false)),
+        "F2" => Some((0x3C, 0x71, false)),
+        "F3" => Some((0x3D, 0x72, false)),
+        "F4" => Some((0x3E, 0x73, false)),
+        "F5" => Some((0x3F, 0x74, false)),
+        "F6" => Some((0x40, 0x75, false)),
+        "F7" => Some((0x41, 0x76, false)),
+        "F8" => Some((0x42, 0x77, false)),
+        "F9" => Some((0x43, 0x78, false)),
+        "F10" => Some((0x44, 0x79, false)),
+        "F11" => Some((0x57, 0x7A, false)),
+        "F12" => Some((0x58, 0x7B, false)),
+        _ => None,
+    };
+    if special.is_some() {
+        return special;
+    }
+    let mut chars = code.chars();
+    let ch = chars.next()?;
+    if chars.next().is_some() {
+        return None;
+    }
+    let lower = ch.to_ascii_lowercase();
+    match lower {
+        'a' => Some((0x1E, 0x41, false)),
+        'b' => Some((0x30, 0x42, false)),
+        'c' => Some((0x2E, 0x43, false)),
+        'd' => Some((0x20, 0x44, false)),
+        'e' => Some((0x12, 0x45, false)),
+        'f' => Some((0x21, 0x46, false)),
+        'g' => Some((0x22, 0x47, false)),
+        'h' => Some((0x23, 0x48, false)),
+        'i' => Some((0x17, 0x49, false)),
+        'j' => Some((0x24, 0x4A, false)),
+        'k' => Some((0x25, 0x4B, false)),
+        'l' => Some((0x26, 0x4C, false)),
+        'm' => Some((0x32, 0x4D, false)),
+        'n' => Some((0x31, 0x4E, false)),
+        'o' => Some((0x18, 0x4F, false)),
+        'p' => Some((0x19, 0x50, false)),
+        'q' => Some((0x10, 0x51, false)),
+        'r' => Some((0x13, 0x52, false)),
+        's' => Some((0x1F, 0x53, false)),
+        't' => Some((0x14, 0x54, false)),
+        'u' => Some((0x16, 0x55, false)),
+        'v' => Some((0x2F, 0x56, false)),
+        'w' => Some((0x11, 0x57, false)),
+        'x' => Some((0x2D, 0x58, false)),
+        'y' => Some((0x15, 0x59, false)),
+        'z' => Some((0x2C, 0x5A, false)),
+        '1' | '!' => Some((0x02, 0x31, false)),
+        '2' | '@' => Some((0x03, 0x32, false)),
+        '3' | '#' => Some((0x04, 0x33, false)),
+        '4' | '$' => Some((0x05, 0x34, false)),
+        '5' | '%' => Some((0x06, 0x35, false)),
+        '6' | '^' => Some((0x07, 0x36, false)),
+        '7' | '&' => Some((0x08, 0x37, false)),
+        '8' | '*' => Some((0x09, 0x38, false)),
+        '9' | '(' => Some((0x0A, 0x39, false)),
+        '0' | ')' => Some((0x0B, 0x30, false)),
+        '-' | '_' => Some((0x0C, 0xBD, false)),
+        '=' | '+' => Some((0x0D, 0xBB, false)),
+        '[' | '{' => Some((0x1A, 0xDB, false)),
+        ']' | '}' => Some((0x1B, 0xDD, false)),
+        ';' | ':' => Some((0x27, 0xBA, false)),
+        '\'' | '"' => Some((0x28, 0xDE, false)),
+        '`' | '~' => Some((0x29, 0xC0, false)),
+        '\\' | '|' => Some((0x2B, 0xDC, false)),
+        ',' | '<' => Some((0x33, 0xBC, false)),
+        '.' | '>' => Some((0x34, 0xBE, false)),
+        '/' | '?' => Some((0x35, 0xBF, false)),
+        '\n' | '\r' => Some((0x1C, 0x0D, false)),
+        '\t' => Some((0x0F, 0x09, false)),
+        '\x08' => Some((0x0E, 0x08, false)),
+        '\x1b' => Some((0x01, 0x1B, false)),
+        '\x7f' => Some((0x53, 0x2E, true)),
+        _ => None,
+    }
+}
+
+/// Combinaciones seguras de sistema que el visor puede disparar en un clic (excluye Win+L y Ctrl+Alt+Supr).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RemoteSystemCombo {
+    AltTab,
+    WinR,
+    CtrlShiftEsc,
+    WinD,
+    CtrlC,
+    CtrlV,
+    CtrlZ,
+}
+
+impl RemoteSystemCombo {
+    pub fn from_id(id: &str) -> Option<Self> {
+        match id {
+            "alt-tab" => Some(Self::AltTab),
+            "win-r" => Some(Self::WinR),
+            "ctrl-shift-esc" => Some(Self::CtrlShiftEsc),
+            "win-d" => Some(Self::WinD),
+            "ctrl-c" => Some(Self::CtrlC),
+            "ctrl-v" => Some(Self::CtrlV),
+            "ctrl-z" => Some(Self::CtrlZ),
+            _ => None,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::AltTab => "Alt+Tab",
+            Self::WinR => "Win+R",
+            Self::CtrlShiftEsc => "Ctrl+Shift+Esc",
+            Self::WinD => "Win+D",
+            Self::CtrlC => "Ctrl+C",
+            Self::CtrlV => "Ctrl+V",
+            Self::CtrlZ => "Ctrl+Z",
+        }
+    }
+
+    pub fn to_events(self) -> Vec<RemoteInputEvent> {
+        let k = |scancode: u16, virtual_key: u16, extended: bool, pressed: bool| {
+            RemoteInputEvent::Key {
+                scancode,
+                virtual_key,
+                extended,
+                pressed,
+            }
+        };
+        let keys: Vec<(u16, u16, bool)> = match self {
+            Self::AltTab => vec![(0x38, 0xA4, false), (0x0F, 0x09, false)],
+            Self::WinR => vec![(0x5B, 0x5B, true), (0x13, 0x52, false)],
+            Self::CtrlShiftEsc => {
+                vec![
+                    (0x1D, 0xA2, false),
+                    (0x2A, 0xA0, false),
+                    (0x01, 0x1B, false),
+                ]
+            }
+            Self::WinD => vec![(0x5B, 0x5B, true), (0x20, 0x44, false)],
+            Self::CtrlC => vec![(0x1D, 0xA2, false), (0x2E, 0x43, false)],
+            Self::CtrlV => vec![(0x1D, 0xA2, false), (0x2F, 0x56, false)],
+            Self::CtrlZ => vec![(0x1D, 0xA2, false), (0x2C, 0x5A, false)],
+        };
+        let mut out = Vec::with_capacity(keys.len() * 2);
+        for &(sc, vk, ext) in &keys {
+            out.push(k(sc, vk, ext, true));
+        }
+        for &(sc, vk, ext) in keys.iter().rev() {
+            out.push(k(sc, vk, ext, false));
+        }
+        out
+    }
+}
+
+/// Paquete compacto enviado por el stream QUIC dedicado de entrada prioritaria (`LNRCI` / `LNRI`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteInputPacket {
+    pub session_id: u64,
+    pub seq: u32,
+    pub events: Vec<RemoteInputEvent>,
+}
+
+/// Serializa un paquete de entrada remota con prefijo `[b"LNRI"][u32 BE len][postcard]`.
+pub fn encode_remote_input_packet(pkt: &RemoteInputPacket) -> Result<Vec<u8>, &'static str> {
+    if pkt.events.is_empty() {
+        return Err("El paquete de entrada está vacío.");
+    }
+    if pkt.events.len() > MAX_INPUT_BATCH_EVENTS {
+        return Err("El paquete de entrada supera MAX_INPUT_BATCH_EVENTS.");
+    }
+    let body = postcard::to_allocvec(pkt).map_err(|_| "Error serializando paquete de entrada.")?;
+    if body.is_empty() || body.len() > MAX_REMOTE_INPUT_PACKET_BYTES {
+        return Err("El paquete de entrada supera el tamaño máximo permitido.");
+    }
+    let mut out = Vec::with_capacity(8 + body.len());
+    out.extend_from_slice(&REMOTE_INPUT_MAGIC);
+    out.extend_from_slice(&(body.len() as u32).to_be_bytes());
+    out.extend_from_slice(&body);
+    Ok(out)
+}
+
+/// Decodifica únicamente el cuerpo `postcard` de un paquete `LNRI` ya validado por longitud.
+pub fn decode_remote_input_body(body: &[u8]) -> Result<RemoteInputPacket, &'static str> {
+    if body.is_empty() || body.len() > MAX_REMOTE_INPUT_PACKET_BYTES {
+        return Err("Longitud de paquete de entrada fuera de rango.");
+    }
+    let pkt: RemoteInputPacket =
+        postcard::from_bytes(body).map_err(|_| "Paquete de entrada corrupto.")?;
+    if pkt.events.is_empty() || pkt.events.len() > MAX_INPUT_BATCH_EVENTS {
+        return Err("Número de eventos fuera de rango.");
+    }
+    Ok(pkt)
+}
+
+/// Decodifica una trama completa `[b"LNRI"][u32 BE len][postcard]`.
+pub fn decode_remote_input_packet(raw: &[u8]) -> Result<RemoteInputPacket, &'static str> {
+    if raw.len() < 8 {
+        return Err("Trama de entrada demasiado corta.");
+    }
+    if raw[0..4] != REMOTE_INPUT_MAGIC {
+        return Err("Firma mágica LNRI inválida.");
+    }
+    let len = u32::from_be_bytes([raw[4], raw[5], raw[6], raw[7]]) as usize;
+    if len == 0 || len > MAX_REMOTE_INPUT_PACKET_BYTES || raw.len() != 8 + len {
+        return Err("Longitud declarada LNRI inválida.");
+    }
+    decode_remote_input_body(&raw[8..])
+}
+
+/// Coalesce movimientos consecutivos de ratón (~120 Hz, latest-move-wins), prioriza eventos
+/// fiables (clic, rueda, teclado, ReleaseAll) y limita lotes a `MAX_INPUT_BATCH_EVENTS`.
+#[derive(Debug, Default)]
+pub struct RemoteInputCoalescer {
+    pending: Vec<RemoteInputEvent>,
+    pending_move: Option<(u16, u16)>,
+    last_move_sent: Option<Instant>,
+    seq: u32,
+}
+
+impl RemoteInputCoalescer {
+    pub fn push(&mut self, ev: RemoteInputEvent) {
+        if let RemoteInputEvent::MouseMove { .. } = ev
+            && let Some(RemoteInputEvent::MouseMove { .. }) = self.pending.last()
+        {
+            *self.pending.last_mut().unwrap() = ev;
+            return;
+        }
+        self.pending.push(ev);
+    }
+
+    /// Inserta un evento respetando la cadencia de ~120 Hz para `MouseMove` y envío inmediato
+    /// para eventos fiables (clic, rueda, tecla, `ReleaseAll`).
+    pub fn push_timed(&mut self, ev: RemoteInputEvent, now: Instant) {
+        if let RemoteInputEvent::MouseMove { x_norm, y_norm } = ev {
+            self.pending_move = Some((x_norm, y_norm));
+            return;
+        }
+        if let Some((x_norm, y_norm)) = self.pending_move.take() {
+            self.pending
+                .push(RemoteInputEvent::MouseMove { x_norm, y_norm });
+            self.last_move_sent = Some(now);
+        }
+        self.pending.push(ev);
+    }
+
+    pub fn take_batch(&mut self) -> Option<(u32, Vec<RemoteInputEvent>)> {
+        if self.pending.is_empty() {
+            return None;
+        }
+        let n = self.pending.len().min(MAX_INPUT_BATCH_EVENTS);
+        let events: Vec<RemoteInputEvent> = self.pending.drain(..n).collect();
+        self.seq = self.seq.wrapping_add(1);
+        Some((self.seq, events))
+    }
+
+    /// Extrae lotes prioritarios de inmediato o un `MouseMove` coalescido si ya transcurrió
+    /// `REMOTE_MOUSE_MOVE_MIN_INTERVAL` (~8 ms / 120 Hz).
+    pub fn take_batch_timed(&mut self, now: Instant) -> Option<(u32, Vec<RemoteInputEvent>)> {
+        if !self.pending.is_empty() {
+            let n = self.pending.len().min(MAX_INPUT_BATCH_EVENTS);
+            let mut events: Vec<RemoteInputEvent> = self.pending.drain(..n).collect();
+            if events.len() < MAX_INPUT_BATCH_EVENTS
+                && let Some((x_norm, y_norm)) = self.pending_move.take()
+            {
+                events.push(RemoteInputEvent::MouseMove { x_norm, y_norm });
+                self.last_move_sent = Some(now);
+            }
+            self.seq = self.seq.wrapping_add(1);
+            return Some((self.seq, events));
+        }
+        let ready = self
+            .last_move_sent
+            .is_none_or(|t| now.duration_since(t) >= REMOTE_MOUSE_MOVE_MIN_INTERVAL);
+        if ready && let Some((x_norm, y_norm)) = self.pending_move.take() {
+            self.last_move_sent = Some(now);
+            self.seq = self.seq.wrapping_add(1);
+            return Some((
+                self.seq,
+                vec![RemoteInputEvent::MouseMove { x_norm, y_norm }],
+            ));
+        }
+        None
+    }
+
+    /// Envía el último movimiento retenido aunque no haya pasado el intervalo mínimo.
+    pub fn flush_pending_move(&mut self, now: Instant) -> Option<(u32, Vec<RemoteInputEvent>)> {
+        let (x_norm, y_norm) = self.pending_move.take()?;
+        self.last_move_sent = Some(now);
+        self.seq = self.seq.wrapping_add(1);
+        Some((
+            self.seq,
+            vec![RemoteInputEvent::MouseMove { x_norm, y_norm }],
+        ))
+    }
+
+    pub fn has_pending_move(&self) -> bool {
+        self.pending_move.is_some()
+    }
+
+    pub fn clear(&mut self) {
+        self.pending.clear();
+        self.pending_move = None;
+        self.last_move_sent = None;
+    }
+}
+
+/// Calcula el hash BLAKE3 del texto del portapapeles para evitar bucles de eco bidireccionales.
+pub fn hash_clipboard_text(text: &str) -> [u8; 32] {
+    *blake3::hash(text.as_bytes()).as_bytes()
+}
+
+/// Controlador anti-bucle para sincronización bidireccional segura de texto UTF-8 del portapapeles.
+#[derive(Debug, Default)]
+pub struct ClipboardSyncTracker {
+    last_sent_hash: Option<[u8; 32]>,
+    last_applied_hash: Option<[u8; 32]>,
+}
+
+impl ClipboardSyncTracker {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn reset(&mut self) {
+        self.last_sent_hash = None;
+        self.last_applied_hash = None;
+    }
+
+    /// Valida un texto local antes de enviarlo al par. Devuelve `Ok(None)` si está vacío o ya
+    /// coincide con el último texto enviado o aplicado desde el otro equipo (anti-bucle).
+    pub fn prepare_outgoing(&mut self, text: &str) -> Result<Option<String>, &'static str> {
+        if text.is_empty() {
+            return Ok(None);
+        }
+        if text.len() > MAX_CLIPBOARD_SYNC_BYTES {
+            return Err("El texto del portapapeles supera el límite de 64 KiB.");
+        }
+        let hash = hash_clipboard_text(text);
+        if self.last_applied_hash == Some(hash) || self.last_sent_hash == Some(hash) {
+            return Ok(None);
+        }
+        self.last_sent_hash = Some(hash);
+        Ok(Some(text.to_string()))
+    }
+
+    /// Valida un texto entrante del par antes de escribirlo en el portapapeles local.
+    /// Devuelve `Ok(None)` si es un duplicado o eco del último texto enviado/aplicado.
+    pub fn accept_incoming(&mut self, text: &str) -> Result<Option<String>, &'static str> {
+        if text.is_empty() {
+            return Ok(None);
+        }
+        if text.len() > MAX_CLIPBOARD_SYNC_BYTES {
+            return Err("El texto recibido del portapapeles supera el límite de 64 KiB.");
+        }
+        let hash = hash_clipboard_text(text);
+        if self.last_applied_hash == Some(hash) || self.last_sent_hash == Some(hash) {
+            return Ok(None);
+        }
+        self.last_applied_hash = Some(hash);
+        Ok(Some(text.to_string()))
+    }
 }
 
 #[cfg(test)]
@@ -1805,6 +2796,8 @@ mod tests {
             is_primary: true,
             kind: RemoteSourceKind::Monitor,
             dpi_scale_pct: 100,
+            origin_x: 0,
+            origin_y: 0,
         };
 
         assert!(
@@ -2375,5 +3368,675 @@ mod tests {
         let neg = negotiate_codec(&gtx1050, &gtx1050, RemoteQuality::Auto, 10).expect("neg");
         assert_eq!(neg.codec, VideoCodec::Hevc);
         assert!(neg.encode_hw && neg.decode_hw);
+    }
+
+    #[test]
+    fn two_tier_control_consent_and_input_clipboard_guards() {
+        let t0 = Instant::now();
+        let src = RemoteSourceInfo {
+            id: "mon:0".to_string(),
+            name: "Monitor 1".to_string(),
+            width: 1920,
+            height: 1080,
+            is_primary: true,
+            kind: RemoteSourceKind::Monitor,
+            dpi_scale_pct: 100,
+            origin_x: 0,
+            origin_y: 0,
+        };
+        let move_ev = vec![RemoteInputEvent::MouseMove {
+            x_norm: norm_f32_to_u16(0.5),
+            y_norm: norm_f32_to_u16(0.25),
+        }];
+
+        // Sin sesión no se admite entrada ni portapapeles.
+        let mut sharer = RemoteSessionController::new();
+        assert!(
+            sharer
+                .authorize_input_batch("viewer1", 10, &move_ev)
+                .is_err()
+        );
+        assert!(
+            sharer
+                .authorize_clipboard_sync("viewer1", 10, "hola")
+                .is_err()
+        );
+
+        // Inicia siempre en Solo ver: la entrada y portapapeles siguen bloqueados.
+        sharer
+            .receive_incoming(
+                true,
+                false,
+                10,
+                "viewer1",
+                "Carlos",
+                RemoteRequestKind::AskToView,
+                t0,
+            )
+            .unwrap();
+        sharer.accept_incoming(10, t0).unwrap();
+        sharer
+            .start_sharing(10, src, "H.264 (codif. HW / decod. HW)".into(), t0)
+            .unwrap();
+        assert_eq!(
+            sharer.active_permissions(),
+            RemoteControlPermissions::view_only()
+        );
+        assert!(
+            sharer
+                .authorize_input_batch("viewer1", 10, &move_ev)
+                .is_err()
+        );
+        assert!(
+            sharer
+                .authorize_clipboard_sync("viewer1", 10, "hola")
+                .is_err()
+        );
+
+        // No se puede conceder control sin solicitud previa ni con permisos vacíos.
+        assert!(
+            sharer
+                .grant_control_incoming(
+                    10,
+                    RemoteControlPermissions {
+                        allow_input: true,
+                        allow_clipboard: false,
+                    },
+                    t0,
+                )
+                .is_err()
+        );
+        assert_eq!(
+            sharer.receive_control_request(10, false, t0).unwrap(),
+            "Carlos"
+        );
+        assert!(
+            sharer
+                .grant_control_incoming(10, RemoteControlPermissions::view_only(), t0)
+                .is_err()
+        );
+
+        // Concede solo entrada (sin portapapeles).
+        let input_only = RemoteControlPermissions {
+            allow_input: true,
+            allow_clipboard: false,
+        };
+        sharer.grant_control_incoming(10, input_only, t0).unwrap();
+        assert!(
+            sharer
+                .authorize_input_batch("viewer1", 10, &move_ev)
+                .is_ok()
+        );
+        assert!(
+            sharer
+                .authorize_input_batch("otro_peer", 10, &move_ev)
+                .is_err()
+        );
+        assert!(
+            sharer
+                .authorize_input_batch("viewer1", 99, &move_ev)
+                .is_err()
+        );
+        assert!(sharer.authorize_input_batch("viewer1", 10, &[]).is_err());
+        let oversized = vec![move_ev[0]; MAX_INPUT_BATCH_EVENTS + 1];
+        assert!(
+            sharer
+                .authorize_input_batch("viewer1", 10, &oversized)
+                .is_err()
+        );
+        assert!(
+            sharer
+                .authorize_clipboard_sync("viewer1", 10, "secreto")
+                .is_err()
+        );
+
+        // Revocar control devuelve a Solo ver sin cortar la pantalla compartida.
+        assert_eq!(sharer.revoke_control(10), Some(input_only));
+        assert!(matches!(
+            sharer.state(),
+            RemoteSessionState::ActiveSharing {
+                session_id: 10,
+                control: RemoteControlState::None,
+                ..
+            }
+        ));
+        assert!(
+            sharer
+                .authorize_input_batch("viewer1", 10, &move_ev)
+                .is_err()
+        );
+
+        // Caducidad de solicitud de control no cierra la sesión Solo ver.
+        sharer.receive_control_request(10, true, t0).unwrap();
+        assert_eq!(
+            sharer.remaining_control_request_secs(t0 + Duration::from_secs(10)),
+            35
+        );
+        assert!(
+            sharer
+                .expire_control_if_needed(t0 + Duration::from_secs(44))
+                .is_none()
+        );
+        assert_eq!(
+            sharer.expire_control_if_needed(t0 + REMOTE_REQUEST_TTL),
+            Some(10)
+        );
+        assert!(matches!(
+            sharer.state(),
+            RemoteSessionState::ActiveSharing {
+                session_id: 10,
+                control: RemoteControlState::None,
+                ..
+            }
+        ));
+
+        // Concede entrada + portapapeles y valida límite de 64 KiB.
+        let both_perms = RemoteControlPermissions {
+            allow_input: true,
+            allow_clipboard: true,
+        };
+        sharer.receive_control_request(10, true, t0).unwrap();
+        sharer.grant_control_incoming(10, both_perms, t0).unwrap();
+        assert!(
+            sharer
+                .authorize_clipboard_sync("viewer1", 10, "texto seguro")
+                .is_ok()
+        );
+        let too_big = "a".repeat(MAX_CLIPBOARD_SYNC_BYTES + 1);
+        assert!(
+            sharer
+                .authorize_clipboard_sync("viewer1", 10, &too_big)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn viewer_control_grant_roundtrip_and_payload_serde() {
+        let t0 = Instant::now();
+        let mut viewer = RemoteSessionController::new();
+        viewer
+            .begin_outgoing(
+                true,
+                false,
+                "host1",
+                "Lenovo",
+                RemoteRequestKind::AskToView,
+                t0,
+            )
+            .unwrap();
+        let sid = viewer.active_session_id().unwrap();
+        viewer
+            .start_viewing(
+                sid,
+                "Monitor 1".into(),
+                "HEVC (codif. HW / decod. HW)".into(),
+                t0,
+            )
+            .unwrap();
+        // No se acepta ControlGrant sin solicitud previa.
+        let perms = RemoteControlPermissions {
+            allow_input: true,
+            allow_clipboard: true,
+        };
+        assert!(viewer.apply_control_grant_on_viewer(sid, perms).is_err());
+        viewer.request_control(sid, true, t0).unwrap();
+        assert!(
+            viewer
+                .apply_control_grant_on_viewer(sid + 1, perms)
+                .is_err()
+        );
+        assert_eq!(
+            viewer.apply_control_grant_on_viewer(sid, perms).unwrap(),
+            perms
+        );
+        assert_eq!(viewer.active_permissions(), perms);
+        assert!(
+            viewer
+                .authorize_clipboard_sync("host1", sid, "copiado")
+                .is_ok()
+        );
+        assert_eq!(viewer.revoke_control(sid), Some(perms));
+        assert!(matches!(
+            viewer.state(),
+            RemoteSessionState::ActiveViewing {
+                control: RemoteControlState::None,
+                ..
+            }
+        ));
+
+        let payloads = [
+            RemoteControlPayload::ControlRequest {
+                session_id: sid,
+                want_clipboard: true,
+            },
+            RemoteControlPayload::ControlGrant {
+                session_id: sid,
+                allow_input: true,
+                allow_clipboard: false,
+            },
+            RemoteControlPayload::ControlRevoke {
+                session_id: sid,
+                reason: "Revocado".to_string(),
+            },
+            RemoteControlPayload::InputEventBatch {
+                session_id: sid,
+                seq: 7,
+                events: vec![
+                    RemoteInputEvent::MouseMove {
+                        x_norm: norm_f32_to_u16(1.5),
+                        y_norm: norm_f32_to_u16(-0.2),
+                    },
+                    RemoteInputEvent::MouseButton {
+                        button: RemoteMouseButton::Left,
+                        pressed: true,
+                        x_norm: 32768,
+                        y_norm: 32768,
+                    },
+                    RemoteInputEvent::MouseWheel {
+                        delta_x: 0,
+                        delta_y: -120,
+                    },
+                    RemoteInputEvent::Key {
+                        scancode: 0x1E,
+                        virtual_key: 0x41,
+                        extended: false,
+                        pressed: true,
+                    },
+                    RemoteInputEvent::ReleaseAll,
+                ],
+            },
+            RemoteControlPayload::ClipboardSync {
+                session_id: sid,
+                text: "hola".to_string(),
+            },
+            RemoteControlPayload::SwitchMonitorRequest {
+                session_id: sid,
+                source_id: "mon:1".to_string(),
+            },
+            RemoteControlPayload::ElevationWarning {
+                session_id: sid,
+                active: true,
+                reason: RemoteElevationReason::ElevatedForegroundWindow,
+            },
+            RemoteControlPayload::MonitorLayout {
+                session_id: sid,
+                monitor_count: 2,
+                active_index: 1,
+            },
+        ];
+        for p in payloads {
+            let encoded = postcard::to_allocvec(&p).expect("encode");
+            let decoded: RemoteControlPayload = postcard::from_bytes(&encoded).expect("decode");
+            assert_eq!(decoded, p);
+        }
+        assert_eq!(norm_f32_to_u16(f32::NAN), 0);
+        assert_eq!(norm_f32_to_u16(1.0), 65_535);
+        assert!((norm_u16_to_f32(65_535) - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn phase2c_viewer_fit_letterbox_keys_combos_and_clipboard_dedupe() {
+        // Visor 1000x800 con frame 16:9 (1600x900) => imagen ocupa 1000x562.5 centrada en y=118.75.
+        let (rx, ry, rw, rh) =
+            compute_fit_image_rect(1000.0, 800.0, 1600.0, 900.0, true).expect("rect");
+        assert!((rx - 0.0).abs() < 0.01);
+        assert!((ry - 118.75).abs() < 0.01);
+        assert!((rw - 1000.0).abs() < 0.01);
+        assert!((rh - 562.5).abs() < 0.01);
+        // Puntero sobre franja negra superior se ignora.
+        assert_eq!(
+            map_viewer_pointer_to_norm(500.0, 50.0, 1000.0, 800.0, 1600.0, 900.0, true),
+            None
+        );
+        // Centro exacto del frame mapea al centro normalizado.
+        let (cx, cy) = map_viewer_pointer_to_norm(500.0, 400.0, 1000.0, 800.0, 1600.0, 900.0, true)
+            .expect("center");
+        assert!((cx as i32 - 32_768).abs() <= 2);
+        assert!((cy as i32 - 32_768).abs() <= 2);
+        // Botones laterales y combos seguros.
+        assert_eq!(
+            parse_viewer_mouse_button("back"),
+            Some(RemoteMouseButton::X1)
+        );
+        assert_eq!(
+            parse_viewer_mouse_button("forward"),
+            Some(RemoteMouseButton::X2)
+        );
+        assert_eq!(
+            map_canonical_key_to_win32("ArrowUp"),
+            Some((0x48, 0x26, true))
+        );
+        assert_eq!(map_canonical_key_to_win32("a"), Some((0x1E, 0x41, false)));
+        assert_eq!(RemoteSystemCombo::from_id("win-l"), None);
+        assert_eq!(RemoteSystemCombo::from_id("ctrl-alt-del"), None);
+        let alt_tab = RemoteSystemCombo::from_id("alt-tab").unwrap().to_events();
+        assert_eq!(alt_tab.len(), 4);
+
+        // Coalescencia de movimiento de ratón.
+        let mut coal = RemoteInputCoalescer::default();
+        coal.push(RemoteInputEvent::MouseMove {
+            x_norm: 100,
+            y_norm: 200,
+        });
+        coal.push(RemoteInputEvent::MouseMove {
+            x_norm: 300,
+            y_norm: 400,
+        });
+        let (seq, batch) = coal.take_batch().expect("batch");
+        assert_eq!(seq, 1);
+        assert_eq!(batch.len(), 1);
+        assert_eq!(
+            batch[0],
+            RemoteInputEvent::MouseMove {
+                x_norm: 300,
+                y_norm: 400
+            }
+        );
+
+        // Portapapeles anti-bucle por hash BLAKE3.
+        let mut clip_a = ClipboardSyncTracker::new();
+        let mut clip_b = ClipboardSyncTracker::new();
+        let outgoing = clip_a.prepare_outgoing("hola laneco").unwrap().unwrap();
+        assert_eq!(clip_a.prepare_outgoing("hola laneco").unwrap(), None);
+        let applied_b = clip_b.accept_incoming(&outgoing).unwrap().unwrap();
+        // Si B intenta reenviar el mismo texto recibido, se bloquea el bucle.
+        assert_eq!(clip_b.prepare_outgoing(&applied_b).unwrap(), None);
+        // Un texto nuevo sí fluye de vuelta de B -> A.
+        let back = clip_b.prepare_outgoing("respuesta").unwrap().unwrap();
+        assert_eq!(
+            clip_a.accept_incoming(&back).unwrap().as_deref(),
+            Some("respuesta")
+        );
+        let too_big = "x".repeat(MAX_CLIPBOARD_SYNC_BYTES + 1);
+        assert!(clip_a.prepare_outgoing(&too_big).is_err());
+        clip_a.reset();
+        assert_eq!(
+            clip_a.prepare_outgoing("hola laneco").unwrap().as_deref(),
+            Some("hola laneco")
+        );
+    }
+
+    #[test]
+    fn input_stream_packet_roundtrip_and_limits() {
+        let pkt = RemoteInputPacket {
+            session_id: 42,
+            seq: 7,
+            events: vec![
+                RemoteInputEvent::MouseMove {
+                    x_norm: 1200,
+                    y_norm: 3400,
+                },
+                RemoteInputEvent::MouseButton {
+                    button: RemoteMouseButton::Left,
+                    pressed: true,
+                    x_norm: 1200,
+                    y_norm: 3400,
+                },
+            ],
+        };
+        let encoded = encode_remote_input_packet(&pkt).expect("encode ok");
+        assert_eq!(&encoded[0..4], &REMOTE_INPUT_MAGIC);
+        assert_eq!(REMOTE_INPUT_STREAM_TAG, "LNRCI");
+        let decoded = decode_remote_input_packet(&encoded).expect("decode ok");
+        assert_eq!(decoded, pkt);
+
+        let empty = RemoteInputPacket {
+            session_id: 1,
+            seq: 0,
+            events: Vec::new(),
+        };
+        assert!(encode_remote_input_packet(&empty).is_err());
+
+        let too_many = RemoteInputPacket {
+            session_id: 1,
+            seq: 0,
+            events: vec![RemoteInputEvent::ReleaseAll; MAX_INPUT_BATCH_EVENTS + 1],
+        };
+        assert!(encode_remote_input_packet(&too_many).is_err());
+
+        let mut bad_magic = encoded.clone();
+        bad_magic[0] = b'X';
+        assert!(decode_remote_input_packet(&bad_magic).is_err());
+        assert!(decode_remote_input_packet(&encoded[..6]).is_err());
+        let oversized = vec![0u8; MAX_REMOTE_INPUT_PACKET_BYTES + 1];
+        assert!(decode_remote_input_body(&oversized).is_err());
+    }
+
+    #[test]
+    fn input_coalescer_120hz_and_reliable_priority() {
+        let t0 = Instant::now();
+        let mut coal = RemoteInputCoalescer::default();
+        // Primer movimiento sale inmediatamente.
+        coal.push_timed(
+            RemoteInputEvent::MouseMove {
+                x_norm: 100,
+                y_norm: 100,
+            },
+            t0,
+        );
+        let (_, b1) = coal.take_batch_timed(t0).expect("first move");
+        assert_eq!(
+            b1,
+            vec![RemoteInputEvent::MouseMove {
+                x_norm: 100,
+                y_norm: 100
+            }]
+        );
+
+        // Movimientos en < 8 ms se retienen y coalescen al último valor.
+        coal.push_timed(
+            RemoteInputEvent::MouseMove {
+                x_norm: 200,
+                y_norm: 200,
+            },
+            t0 + Duration::from_millis(2),
+        );
+        coal.push_timed(
+            RemoteInputEvent::MouseMove {
+                x_norm: 500,
+                y_norm: 600,
+            },
+            t0 + Duration::from_millis(4),
+        );
+        assert!(
+            coal.take_batch_timed(t0 + Duration::from_millis(4))
+                .is_none()
+        );
+        assert!(coal.has_pending_move());
+
+        // Un clic fiable sale de inmediato y arrastra el último movimiento antes del clic.
+        coal.push_timed(
+            RemoteInputEvent::MouseButton {
+                button: RemoteMouseButton::Left,
+                pressed: true,
+                x_norm: 500,
+                y_norm: 600,
+            },
+            t0 + Duration::from_millis(5),
+        );
+        let (_, b2) = coal
+            .take_batch_timed(t0 + Duration::from_millis(5))
+            .expect("reliable click");
+        assert_eq!(b2.len(), 2);
+        assert_eq!(
+            b2[0],
+            RemoteInputEvent::MouseMove {
+                x_norm: 500,
+                y_norm: 600
+            }
+        );
+        assert!(matches!(b2[1], RemoteInputEvent::MouseButton { .. }));
+
+        // Transcurridos 8 ms desde el último movimiento, vuelve a fluir.
+        coal.push_timed(
+            RemoteInputEvent::MouseMove {
+                x_norm: 900,
+                y_norm: 900,
+            },
+            t0 + Duration::from_millis(14),
+        );
+        let (_, b3) = coal
+            .take_batch_timed(t0 + Duration::from_millis(14))
+            .expect("next 120Hz move");
+        assert_eq!(
+            b3,
+            vec![RemoteInputEvent::MouseMove {
+                x_norm: 900,
+                y_norm: 900
+            }]
+        );
+
+        // El flush final entrega el movimiento retenido dentro del intervalo.
+        coal.push_timed(
+            RemoteInputEvent::MouseMove {
+                x_norm: 999,
+                y_norm: 999,
+            },
+            t0 + Duration::from_millis(16),
+        );
+        assert!(
+            coal.take_batch_timed(t0 + Duration::from_millis(16))
+                .is_none()
+        );
+        let (_, bf) = coal
+            .flush_pending_move(t0 + Duration::from_millis(17))
+            .expect("flush final");
+        assert_eq!(
+            bf,
+            vec![RemoteInputEvent::MouseMove {
+                x_norm: 999,
+                y_norm: 999
+            }]
+        );
+    }
+
+    #[test]
+    fn adaptive_ladder_preserves_60fps_then_30_20_15() {
+        let t0 = Instant::now();
+        let mut hw = AdaptiveVideoController::new(t0);
+        let bad = AdaptiveFeedback {
+            is_hw_pair: true,
+            decoded_fps: 30,
+            decode_ms_avg_tenths: 280,
+            queue_len: 3,
+            dropped_total: 0,
+            rtt_ms: 100,
+        };
+        let mut observed_hw = Vec::new();
+        observed_hw.push(hw.scale_limits(1920, 1080, 60, 8_000, true));
+        let mut t = t0 + Duration::from_secs(5);
+        for _ in 0..6 {
+            for _ in 0..3 {
+                hw.apply_feedback(bad, t);
+                t += Duration::from_secs(3);
+            }
+            observed_hw.push(hw.scale_limits(1920, 1080, 60, 8_000, true));
+        }
+        assert_eq!(hw.level(), 6);
+        let fps_seq: Vec<u32> = observed_hw.iter().map(|x| x.2).collect();
+        assert_eq!(fps_seq, vec![60, 60, 60, 60, 30, 20, 15]);
+        assert!(observed_hw[3].0 < observed_hw[0].0);
+        assert!(observed_hw[3].3 < observed_hw[0].3);
+        for fps in fps_seq {
+            assert!(ALLOWED_FPS_LADDER.contains(&fps));
+        }
+        assert_eq!(format_remote_telemetry_suffix(0, 0, 0), "");
+        assert_eq!(
+            format_remote_telemetry_suffix(12, 45, 2),
+            "RTT 12 ms · dec 4.5 ms · adapt N2"
+        );
+    }
+
+    #[test]
+    fn switch_active_source_preserves_control_consent_and_blocks_windows() {
+        let t0 = Instant::now();
+        let mon0 = RemoteSourceInfo {
+            id: "mon:0".to_string(),
+            name: "Monitor 1 · 1920x1080".to_string(),
+            width: 1920,
+            height: 1080,
+            is_primary: true,
+            kind: RemoteSourceKind::Monitor,
+            dpi_scale_pct: 100,
+            origin_x: 0,
+            origin_y: 0,
+        };
+        let mon1 = RemoteSourceInfo {
+            id: "mon:1".to_string(),
+            name: "Monitor 2 · 1366x768".to_string(),
+            width: 1366,
+            height: 768,
+            is_primary: false,
+            kind: RemoteSourceKind::Monitor,
+            dpi_scale_pct: 125,
+            origin_x: -1366,
+            origin_y: 0,
+        };
+        let win = RemoteSourceInfo {
+            id: "win:1".to_string(),
+            name: "Ventana".to_string(),
+            width: 800,
+            height: 600,
+            is_primary: false,
+            kind: RemoteSourceKind::Window,
+            dpi_scale_pct: 100,
+            origin_x: 100,
+            origin_y: 100,
+        };
+
+        let mut host = RemoteSessionController::new();
+        let sid = host
+            .begin_outgoing(
+                true,
+                false,
+                "peer1",
+                "Peer1",
+                RemoteRequestKind::OfferToShare,
+                t0,
+            )
+            .unwrap();
+        host.enter_selecting_source_on_accept(sid).unwrap();
+        host.start_sharing(sid, mon0.clone(), "H.264".into(), t0)
+            .unwrap();
+        host.receive_control_request(sid, false, t0).unwrap();
+        host.grant_control_incoming(
+            sid,
+            RemoteControlPermissions {
+                allow_input: true,
+                allow_clipboard: true,
+            },
+            t0,
+        )
+        .unwrap();
+
+        // No puede escalar de ventana a monitor ni hacia una ventana.
+        assert!(host.switch_active_source(sid, win.clone()).is_err());
+
+        // Cambiar monitor -> mon1 preserva exactamente el consentimiento y permisos.
+        host.switch_active_source(sid, mon1.clone()).unwrap();
+        assert!(host.active_permissions().allow_input);
+        assert!(host.active_permissions().allow_clipboard);
+        assert!(matches!(
+            host.state(),
+            RemoteSessionState::ActiveSharing { source, .. } if source.id == "mon:1"
+        ));
+
+        // Si empezó compartiendo una ventana, SwitchMonitorRequest queda rechazado.
+        let mut host_win = RemoteSessionController::new();
+        let sid_w = host_win
+            .begin_outgoing(
+                true,
+                false,
+                "peer2",
+                "Peer2",
+                RemoteRequestKind::OfferToShare,
+                t0,
+            )
+            .unwrap();
+        host_win.enter_selecting_source_on_accept(sid_w).unwrap();
+        host_win
+            .start_sharing(sid_w, win, "H.264".into(), t0)
+            .unwrap();
+        assert!(host_win.switch_active_source(sid_w, mon1).is_err());
     }
 }

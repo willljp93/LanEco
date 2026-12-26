@@ -72,6 +72,25 @@ pub struct PollRecord {
     pub created_at_ms: u64,
 }
 
+pub const MAX_REMOTE_AUDIT_ENTRIES: usize = 200;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteAuditEntry {
+    pub id: i64,
+    pub session_id: u64,
+    pub peer_id_full: String,
+    pub peer_short_id: String,
+    pub peer_nick: String,
+    pub role: String,
+    pub access_level: String,
+    pub allow_input: bool,
+    pub allow_clipboard: bool,
+    pub started_at_ms: u64,
+    pub ended_at_ms: Option<u64>,
+    pub duration_secs: u64,
+    pub stop_reason: String,
+}
+
 pub fn lookup_reactions<'a>(
     map: &'a HashMap<(String, u64), Vec<ReactionSummary>>,
     sender_full: &str,
@@ -206,6 +225,24 @@ impl HistoryStore {
                 option_index INTEGER NOT NULL,
                 PRIMARY KEY (poll_id, voter_peer_id, option_index)
             );
+
+            CREATE TABLE IF NOT EXISTS remote_audit_log (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                session_id INTEGER NOT NULL,
+                peer_id_full TEXT NOT NULL,
+                peer_short_id TEXT NOT NULL,
+                peer_nick TEXT NOT NULL,
+                role TEXT NOT NULL,
+                access_level TEXT NOT NULL,
+                allow_input INTEGER NOT NULL DEFAULT 0,
+                allow_clipboard INTEGER NOT NULL DEFAULT 0,
+                started_at_ms INTEGER NOT NULL,
+                ended_at_ms INTEGER,
+                duration_secs INTEGER NOT NULL DEFAULT 0,
+                stop_reason TEXT NOT NULL DEFAULT ''
+            );
+            CREATE INDEX IF NOT EXISTS idx_remote_audit_started
+                ON remote_audit_log (started_at_ms DESC, id DESC);
             ",
         )
         .context("Error inicializando esquema SQLite de historial")?;
@@ -402,6 +439,149 @@ impl HistoryStore {
             params![self.max_messages as i64],
         )?;
         Ok(row_id)
+    }
+
+    pub fn record_remote_session_start(&self, entry: &RemoteAuditEntry) -> Result<i64> {
+        let Some(ref mutex) = self.conn else {
+            return Ok(0);
+        };
+        let guard = mutex
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Mutex de SQLite envenenado"))?;
+        guard.execute(
+            "INSERT INTO remote_audit_log (
+                session_id, peer_id_full, peer_short_id, peer_nick, role,
+                access_level, allow_input, allow_clipboard, started_at_ms,
+                ended_at_ms, duration_secs, stop_reason
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            params![
+                entry.session_id as i64,
+                entry.peer_id_full,
+                entry.peer_short_id,
+                entry.peer_nick,
+                entry.role,
+                entry.access_level,
+                i32::from(entry.allow_input),
+                i32::from(entry.allow_clipboard),
+                entry.started_at_ms as i64,
+                entry.ended_at_ms.map(|v| v as i64),
+                entry.duration_secs as i64,
+                entry.stop_reason,
+            ],
+        )?;
+        let row_id = guard.last_insert_rowid();
+        guard.execute(
+            "DELETE FROM remote_audit_log WHERE id NOT IN (SELECT id FROM remote_audit_log ORDER BY id DESC LIMIT ?1)",
+            params![MAX_REMOTE_AUDIT_ENTRIES as i64],
+        )?;
+        Ok(row_id)
+    }
+
+    pub fn update_remote_session_permissions(
+        &self,
+        row_id: i64,
+        access_level: &str,
+        allow_input: bool,
+        allow_clipboard: bool,
+    ) -> Result<()> {
+        if row_id <= 0 {
+            return Ok(());
+        }
+        let Some(ref mutex) = self.conn else {
+            return Ok(());
+        };
+        let guard = mutex
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Mutex de SQLite envenenado"))?;
+        guard.execute(
+            "UPDATE remote_audit_log
+             SET access_level = ?1,
+                 allow_input = CASE WHEN allow_input != 0 OR ?2 != 0 THEN 1 ELSE 0 END,
+                 allow_clipboard = CASE WHEN allow_clipboard != 0 OR ?3 != 0 THEN 1 ELSE 0 END
+             WHERE id = ?4",
+            params![
+                access_level,
+                i32::from(allow_input),
+                i32::from(allow_clipboard),
+                row_id,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn finish_remote_session(
+        &self,
+        row_id: i64,
+        ended_at_ms: u64,
+        duration_secs: u64,
+        stop_reason: &str,
+    ) -> Result<()> {
+        if row_id <= 0 {
+            return Ok(());
+        }
+        let Some(ref mutex) = self.conn else {
+            return Ok(());
+        };
+        let guard = mutex
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Mutex de SQLite envenenado"))?;
+        guard.execute(
+            "UPDATE remote_audit_log
+             SET ended_at_ms = ?1, duration_secs = ?2, stop_reason = ?3
+             WHERE id = ?4",
+            params![
+                ended_at_ms as i64,
+                duration_secs as i64,
+                stop_reason,
+                row_id
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn load_recent_remote_audit(&self, limit: usize) -> Result<Vec<RemoteAuditEntry>> {
+        let Some(ref mutex) = self.conn else {
+            return Ok(Vec::new());
+        };
+        let guard = mutex
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Mutex de SQLite envenenado"))?;
+        let mut stmt = guard.prepare(
+            "SELECT id, session_id, peer_id_full, peer_short_id, peer_nick, role,
+                    access_level, allow_input, allow_clipboard, started_at_ms,
+                    ended_at_ms, duration_secs, stop_reason
+             FROM remote_audit_log
+             ORDER BY started_at_ms DESC, id DESC
+             LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![limit.max(1) as i64], |row| {
+            let sid: i64 = row.get(1)?;
+            let ai: i32 = row.get(7)?;
+            let ac: i32 = row.get(8)?;
+            let start_ms: i64 = row.get(9)?;
+            let end_ms: Option<i64> = row.get(10)?;
+            let dur: i64 = row.get(11)?;
+            Ok(RemoteAuditEntry {
+                id: row.get(0)?,
+                session_id: sid.max(0) as u64,
+                peer_id_full: row.get(2)?,
+                peer_short_id: row.get(3)?,
+                peer_nick: row.get(4)?,
+                role: row.get(5)?,
+                access_level: row.get(6)?,
+                allow_input: ai != 0,
+                allow_clipboard: ac != 0,
+                started_at_ms: start_ms.max(0) as u64,
+                ended_at_ms: end_ms.map(|v| v.max(0) as u64),
+                duration_secs: dur.max(0) as u64,
+                stop_reason: row.get(12)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for item in rows.flatten() {
+            out.push(item);
+        }
+        Ok(out)
     }
 
     pub fn has_message_by_wire(
@@ -1799,5 +1979,81 @@ mod tests {
             .expect("unstar by wire");
         let reloaded2 = store.load_recent("channel", "#Main", 10).expect("reload 2");
         assert!(!reloaded2[0].is_starred);
+    }
+
+    #[test]
+    fn remote_audit_log_records_escalates_finishes_and_rotates() {
+        let store = HistoryStore::open_in_memory(100).expect("db");
+        let row_id = store
+            .record_remote_session_start(&RemoteAuditEntry {
+                id: 0,
+                session_id: 7,
+                peer_id_full: "abcd123400000000000000000000000000000000000000000000000000000001"
+                    .to_string(),
+                peer_short_id: "abcd1234".to_string(),
+                peer_nick: "Lenovo".to_string(),
+                role: "sharer".to_string(),
+                access_level: "view_only".to_string(),
+                allow_input: false,
+                allow_clipboard: false,
+                started_at_ms: 10_000,
+                ended_at_ms: None,
+                duration_secs: 0,
+                stop_reason: String::new(),
+            })
+            .expect("insert audit");
+        assert!(row_id > 0);
+
+        // Escalado a control remoto persiste ambos flags y nivel de acceso.
+        store
+            .update_remote_session_permissions(row_id, "control_input", true, false)
+            .expect("escalate input");
+        store
+            .update_remote_session_permissions(row_id, "control_input_clipboard", true, true)
+            .expect("escalate clipboard");
+        store
+            .finish_remote_session(row_id, 75_000, 65, "detenida con Ctrl+Alt+Fin")
+            .expect("finish audit");
+
+        let rows = store.load_recent_remote_audit(10).expect("load audit");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].peer_nick, "Lenovo");
+        assert_eq!(rows[0].peer_short_id, "abcd1234");
+        assert_eq!(rows[0].role, "sharer");
+        assert_eq!(rows[0].access_level, "control_input_clipboard");
+        assert!(rows[0].allow_input);
+        assert!(rows[0].allow_clipboard);
+        assert_eq!(rows[0].ended_at_ms, Some(75_000));
+        assert_eq!(rows[0].duration_secs, 65);
+        assert_eq!(rows[0].stop_reason, "detenida con Ctrl+Alt+Fin");
+
+        // Verificar rotación automática en MAX_REMOTE_AUDIT_ENTRIES.
+        for i in 0..MAX_REMOTE_AUDIT_ENTRIES + 5 {
+            store
+                .record_remote_session_start(&RemoteAuditEntry {
+                    id: 0,
+                    session_id: i as u64,
+                    peer_id_full: format!("full_{i}"),
+                    peer_short_id: format!("p{i:04}"),
+                    peer_nick: format!("Equipo {i}"),
+                    role: "viewer".to_string(),
+                    access_level: "view_only".to_string(),
+                    allow_input: false,
+                    allow_clipboard: false,
+                    started_at_ms: 100_000 + i as u64,
+                    ended_at_ms: Some(105_000 + i as u64),
+                    duration_secs: 5,
+                    stop_reason: "finalizada por el usuario".to_string(),
+                })
+                .expect("rotate insert");
+        }
+        let all = store
+            .load_recent_remote_audit(MAX_REMOTE_AUDIT_ENTRIES + 50)
+            .expect("load rotated");
+        assert_eq!(all.len(), MAX_REMOTE_AUDIT_ENTRIES);
+        assert_eq!(
+            all[0].peer_nick,
+            format!("Equipo {}", MAX_REMOTE_AUDIT_ENTRIES + 4)
+        );
     }
 }

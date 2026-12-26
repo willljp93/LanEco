@@ -27,8 +27,9 @@ use crate::core::protocol::{
     decode_envelope_body_allow_version_mismatch, encode_envelope,
 };
 use crate::core::remote::{
-    MAX_REMOTE_FRAME_BYTES, REMOTE_FRAME_HEADER_LEN, REMOTE_FRAME_MAGIC, RemoteControlPayload,
-    RemoteFrameHeader,
+    MAX_REMOTE_FRAME_BYTES, MAX_REMOTE_INPUT_PACKET_BYTES, REMOTE_FRAME_HEADER_LEN,
+    REMOTE_FRAME_MAGIC, REMOTE_INPUT_MAGIC, RemoteControlPayload, RemoteFrameHeader,
+    RemoteInputEvent, RemoteInputPacket, decode_remote_input_body, encode_remote_input_packet,
 };
 use anyhow::{Context, Result, anyhow};
 use quinn::{Connection, Endpoint, RecvStream, SendStream};
@@ -401,7 +402,14 @@ pub enum NetCommand {
         header: RemoteFrameHeader,
         payload: Vec<u8>,
     },
+    SendRemoteInput {
+        target_peer: PeerId,
+        session_id: u64,
+        seq: u32,
+        events: Vec<RemoteInputEvent>,
+    },
     SetAuthorizedRemoteSession(Option<(PeerId, u64)>),
+    SetAuthorizedRemoteInput(Option<(PeerId, u64)>),
     RediscoverPeers,
     ConnectStatic(SocketAddr),
     Shutdown,
@@ -642,6 +650,106 @@ impl RemoteVideoSlot {
 
 type RemoteVideoTx = RemoteVideoSlot;
 
+const MAX_PENDING_INPUT_BATCHES: usize = 64;
+
+struct RemoteInputQueued {
+    raw: Vec<u8>,
+    is_pure_move: bool,
+}
+
+struct RemoteInputSlotState {
+    pending: std::collections::VecDeque<RemoteInputQueued>,
+    closed: bool,
+}
+
+/// Canal prioritario por sesión para paquetes `LNRI` (`LNRCI`).
+/// Coalesce `MouseMove` puros (latest-move-wins) y nunca descarta clics, rueda, teclas ni `ReleaseAll`.
+#[derive(Clone)]
+struct RemoteInputSlot {
+    inner: Arc<std::sync::Mutex<RemoteInputSlotState>>,
+    notify: Arc<tokio::sync::Notify>,
+}
+
+impl RemoteInputSlot {
+    fn new() -> Self {
+        Self {
+            inner: Arc::new(std::sync::Mutex::new(RemoteInputSlotState {
+                pending: std::collections::VecDeque::with_capacity(8),
+                closed: false,
+            })),
+            notify: Arc::new(tokio::sync::Notify::new()),
+        }
+    }
+
+    fn is_closed(&self) -> bool {
+        self.inner.lock().map(|g| g.closed).unwrap_or(true)
+    }
+
+    fn same_slot(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.inner, &other.inner)
+    }
+
+    fn push_packet(&self, raw: Vec<u8>, is_pure_move: bool, is_release_all: bool) -> bool {
+        let mut guard = match self.inner.lock() {
+            Ok(g) => g,
+            Err(_) => return false,
+        };
+        if guard.closed {
+            return false;
+        }
+        if is_release_all {
+            guard.pending.retain(|item| !item.is_pure_move);
+        } else if is_pure_move
+            && let Some(pos) = guard.pending.iter().rposition(|item| item.is_pure_move)
+        {
+            guard.pending[pos].raw = raw;
+            self.notify.notify_one();
+            return true;
+        }
+        if guard.pending.len() >= MAX_PENDING_INPUT_BATCHES {
+            if is_pure_move {
+                return false;
+            }
+            if let Some(pos) = guard.pending.iter().position(|item| item.is_pure_move) {
+                guard.pending.remove(pos);
+            }
+        }
+        guard
+            .pending
+            .push_back(RemoteInputQueued { raw, is_pure_move });
+        drop(guard);
+        self.notify.notify_one();
+        true
+    }
+
+    async fn pop_wait(&self, timeout: Duration) -> Option<Vec<u8>> {
+        let deadline = tokio::time::Instant::now() + timeout;
+        loop {
+            let notified = self.notify.notified();
+            {
+                let mut guard = self.inner.lock().ok()?;
+                if let Some(item) = guard.pending.pop_front() {
+                    return Some(item.raw);
+                }
+                if guard.closed {
+                    return None;
+                }
+            }
+            if tokio::time::timeout_at(deadline, notified).await.is_err() {
+                return None;
+            }
+        }
+    }
+
+    fn close_and_drain(&self) {
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.closed = true;
+            guard.pending.clear();
+            self.notify.notify_waiters();
+        }
+    }
+}
+
 pub(super) struct SharedState {
     identity: NodeIdentity,
     network_cfg: NetworkConfig,
@@ -666,8 +774,10 @@ pub(super) struct SharedState {
     discovery_limiter: RwLock<DiscoveryRateLimiter>,
     uni_stream_sem: Arc<Semaphore>,
     authorized_remote_view: RwLock<Option<(PeerId, u64)>>,
+    authorized_remote_input: RwLock<Option<(PeerId, u64)>>,
     remote_in_flight: Arc<AtomicUsize>,
     remote_video_streams: RwLock<HashMap<(PeerId, u64), RemoteVideoTx>>,
+    remote_input_streams: RwLock<HashMap<(PeerId, u64), RemoteInputSlot>>,
     event_tx: mpsc::Sender<NetEvent>,
 }
 
@@ -786,8 +896,10 @@ impl P2pEngine {
             discovery_limiter: RwLock::new(DiscoveryRateLimiter::new()),
             uni_stream_sem: Arc::new(Semaphore::new(MAX_CONCURRENT_UNI_STREAMS_GLOBAL)),
             authorized_remote_view: RwLock::new(None),
+            authorized_remote_input: RwLock::new(None),
             remote_in_flight: Arc::new(AtomicUsize::new(0)),
             remote_video_streams: RwLock::new(HashMap::new()),
+            remote_input_streams: RwLock::new(HashMap::new()),
             event_tx,
         });
 
@@ -1658,8 +1770,142 @@ impl P2pEngine {
                                     }
                                 }
                             }
+                            NetCommand::SendRemoteInput {
+                                target_peer,
+                                session_id,
+                                seq,
+                                events,
+                            } => {
+                                let is_pure_move = events
+                                    .iter()
+                                    .all(|e| matches!(e, RemoteInputEvent::MouseMove { .. }));
+                                let is_release_all = events
+                                    .iter()
+                                    .any(|e| matches!(e, RemoteInputEvent::ReleaseAll));
+                                let pkt = RemoteInputPacket {
+                                    session_id,
+                                    seq,
+                                    events,
+                                };
+                                match encode_remote_input_packet(&pkt) {
+                                    Ok(raw) => {
+                                        let key = (target_peer, session_id);
+                                        let existing = state
+                                            .remote_input_streams
+                                            .read()
+                                            .await
+                                            .get(&key)
+                                            .cloned();
+                                        let slot_opt = match existing {
+                                            Some(tx) if !tx.is_closed() => Some(tx),
+                                            _ => {
+                                                let conn_opt = state
+                                                    .peers
+                                                    .read()
+                                                    .await
+                                                    .get(&target_peer)
+                                                    .map(|s| s.connection.clone());
+                                                if let Some(conn) = conn_opt {
+                                                    let slot = RemoteInputSlot::new();
+                                                    let slot_reg = slot.clone();
+                                                    let slot_w = slot.clone();
+                                                    let st_w = state.clone();
+                                                    state
+                                                        .remote_input_streams
+                                                        .write()
+                                                        .await
+                                                        .insert(key, slot.clone());
+                                                    tokio::spawn(async move {
+                                                        let open_res = tokio::time::timeout(
+                                                            Duration::from_millis(400),
+                                                            conn.open_uni(),
+                                                        )
+                                                        .await;
+                                                        if let Ok(Ok(mut send)) = open_res {
+                                                            while let Some(body) = slot_w
+                                                                .pop_wait(Duration::from_secs(10))
+                                                                .await
+                                                            {
+                                                                let wr = tokio::time::timeout(
+                                                                    Duration::from_millis(250),
+                                                                    send.write_all(&body),
+                                                                )
+                                                                .await;
+                                                                match wr {
+                                                                    Ok(Ok(())) => {}
+                                                                    Ok(Err(e)) => {
+                                                                        let _ = send
+                                                                            .reset(0u32.into());
+                                                                        warn!(
+                                                                            peer = %target_peer.short_hex(),
+                                                                            error = %e,
+                                                                            "Fallo stream entrada remota QUIC"
+                                                                        );
+                                                                        break;
+                                                                    }
+                                                                    Err(_) => {
+                                                                        let _ = send
+                                                                            .reset(0u32.into());
+                                                                        warn!(
+                                                                            peer = %target_peer.short_hex(),
+                                                                            "Timeout stream entrada remota QUIC"
+                                                                        );
+                                                                        break;
+                                                                    }
+                                                                }
+                                                            }
+                                                            let _ = send.finish();
+                                                        } else {
+                                                            warn!(
+                                                                peer = %target_peer.short_hex(),
+                                                                "No se pudo abrir stream entrada remota QUIC"
+                                                            );
+                                                        }
+                                                        slot_w.close_and_drain();
+                                                        let mut map = st_w
+                                                            .remote_input_streams
+                                                            .write()
+                                                            .await;
+                                                        if map
+                                                            .get(&key)
+                                                            .is_some_and(|c| c.same_slot(&slot_reg))
+                                                        {
+                                                            map.remove(&key);
+                                                        }
+                                                    });
+                                                    Some(slot)
+                                                } else {
+                                                    None
+                                                }
+                                            }
+                                        };
+                                        if let Some(slot) = slot_opt {
+                                            let _ =
+                                                slot.push_packet(raw, is_pure_move, is_release_all);
+                                        }
+                                    }
+                                    Err(err) => {
+                                        warn!(
+                                            peer = %target_peer.short_hex(),
+                                            seq,
+                                            error = err,
+                                            "Paquete de entrada remota inválido descartado"
+                                        );
+                                    }
+                                }
+                            }
                             NetCommand::SetAuthorizedRemoteSession(session) => {
                                 *state.authorized_remote_view.write().await = session;
+                            }
+                            NetCommand::SetAuthorizedRemoteInput(session) => {
+                                *state.authorized_remote_input.write().await = session;
+                                if session.is_none() {
+                                    let mut map = state.remote_input_streams.write().await;
+                                    for slot in map.values() {
+                                        slot.close_and_drain();
+                                    }
+                                    map.clear();
+                                }
                             }
                             NetCommand::ConnectStatic(addr) => {
                                 if !static_targets.contains(&addr) {
@@ -2333,6 +2579,74 @@ async fn run_peer_session(
                         .await;
                         if uni_recv.read_exact(&mut prefix).await.is_err()
                             || prefix != REMOTE_FRAME_MAGIC
+                        {
+                            break;
+                        }
+                    }
+                } else if prefix == REMOTE_INPUT_MAGIC {
+                    loop {
+                        let mut len_buf = [0u8; 4];
+                        if uni_recv.read_exact(&mut len_buf).await.is_err() {
+                            break;
+                        }
+                        let len = u32::from_be_bytes(len_buf) as usize;
+                        if len == 0 || len > MAX_REMOTE_INPUT_PACKET_BYTES {
+                            break;
+                        }
+                        let peer_authorized = st
+                            .authorized_remote_input
+                            .read()
+                            .await
+                            .is_some_and(|(auth_peer, _)| auth_peer == peer_id);
+                        if !peer_authorized {
+                            debug!(
+                                peer = %peer_id.short_hex(),
+                                "Stream de entrada remota LNRI rechazado sin control autorizado"
+                            );
+                            let _ = uni_recv.stop(0u32.into());
+                            break;
+                        }
+                        let mut body = vec![0u8; len];
+                        if uni_recv.read_exact(&mut body).await.is_err() {
+                            break;
+                        }
+                        let Ok(pkt) = decode_remote_input_body(&body) else {
+                            break;
+                        };
+                        let session_authorized =
+                            st.authorized_remote_input.read().await.is_some_and(
+                                |(auth_peer, auth_sid)| {
+                                    auth_peer == peer_id && auth_sid == pkt.session_id
+                                },
+                            );
+                        if !session_authorized {
+                            debug!(
+                                peer = %peer_id.short_hex(),
+                                session_id = pkt.session_id,
+                                "Paquete LNRI rechazado por session_id no autorizado"
+                            );
+                            let _ = uni_recv.stop(0u32.into());
+                            break;
+                        }
+                        let from_nick = st
+                            .peers
+                            .read()
+                            .await
+                            .get(&peer_id)
+                            .map(|s| s.info.nickname.clone())
+                            .unwrap_or_else(|| peer_id.short_hex());
+                        st.emit(NetEvent::RemoteControlReceived {
+                            from_peer: peer_id,
+                            from_nick,
+                            payload: RemoteControlPayload::InputEventBatch {
+                                session_id: pkt.session_id,
+                                seq: pkt.seq,
+                                events: pkt.events,
+                            },
+                        })
+                        .await;
+                        if uni_recv.read_exact(&mut prefix).await.is_err()
+                            || prefix != REMOTE_INPUT_MAGIC
                         {
                             break;
                         }
@@ -3333,6 +3647,12 @@ async fn cleanup_peer_session_state(state: &SharedState, peer_id: PeerId) {
         }
     }
     {
+        let mut auth_in = state.authorized_remote_input.write().await;
+        if auth_in.is_some_and(|(auth_peer, _)| auth_peer == peer_id) {
+            *auth_in = None;
+        }
+    }
+    {
         let mut streams = state.remote_video_streams.write().await;
         let keys: Vec<(PeerId, u64)> = streams
             .keys()
@@ -3345,6 +3665,19 @@ async fn cleanup_peer_session_state(state: &SharedState, peer_id: PeerId) {
                 if drained > 0 {
                     state.remote_in_flight.fetch_sub(drained, Ordering::Relaxed);
                 }
+            }
+        }
+    }
+    {
+        let mut in_streams = state.remote_input_streams.write().await;
+        let keys: Vec<(PeerId, u64)> = in_streams
+            .keys()
+            .copied()
+            .filter(|(pid, _)| *pid == peer_id)
+            .collect();
+        for key in keys {
+            if let Some(slot) = in_streams.remove(&key) {
+                slot.close_and_drain();
             }
         }
     }
@@ -3979,8 +4312,10 @@ mod tests {
             discovery_limiter: RwLock::new(DiscoveryRateLimiter::new()),
             uni_stream_sem: Arc::new(Semaphore::new(MAX_CONCURRENT_UNI_STREAMS_GLOBAL)),
             authorized_remote_view: RwLock::new(None),
+            authorized_remote_input: RwLock::new(None),
             remote_in_flight: Arc::new(AtomicUsize::new(0)),
             remote_video_streams: RwLock::new(HashMap::new()),
+            remote_input_streams: RwLock::new(HashMap::new()),
             event_tx,
         });
 

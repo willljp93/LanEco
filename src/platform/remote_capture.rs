@@ -444,11 +444,12 @@ mod impl_os {
     use windows::Win32::System::Com::{
         COINIT_MULTITHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize,
     };
+    use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
     use windows::Win32::System::Variant::VARIANT;
     use windows::Win32::UI::WindowsAndMessaging::{
         EnumWindows, GetDesktopWindow, GetWindowRect, GetWindowTextW, IsIconic, IsWindowVisible,
     };
-    use windows::core::{BOOL, GUID, Interface};
+    use windows::core::{BOOL, GUID, Interface, s, w};
 
     // GUIDs estándar de <codecapi.h> para configuración de latencia baja y keyframe por demanda.
     const CODECAPI_RATE_CONTROL_MODE: GUID =
@@ -793,6 +794,7 @@ mod impl_os {
         right: i32,
         bottom: i32,
         is_primary: bool,
+        dpi_scale_pct: u32,
     }
 
     unsafe extern "system" fn enum_mon_cb(
@@ -814,12 +816,73 @@ mod impl_os {
                 right: r.right,
                 bottom: r.bottom,
                 is_primary: (info.dwFlags & 1) != 0,
+                dpi_scale_pct: get_monitor_dpi_scale_pct(hmon),
             });
         }
         BOOL(1)
     }
 
+    fn ensure_per_monitor_dpi_v2() {
+        type SetThreadDpiAwarenessContextFn = unsafe extern "system" fn(isize) -> isize;
+        const DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2: isize = -4;
+        static FN_CACHE: OnceLock<Option<SetThreadDpiAwarenessContextFn>> = OnceLock::new();
+        if let Some(f) = FN_CACHE.get_or_init(|| unsafe {
+            let user32 = GetModuleHandleW(w!("user32.dll")).ok()?;
+            let proc_addr = GetProcAddress(user32, s!("SetThreadDpiAwarenessContext"))?;
+            Some(std::mem::transmute::<
+                unsafe extern "system" fn() -> isize,
+                SetThreadDpiAwarenessContextFn,
+            >(proc_addr))
+        }) {
+            unsafe {
+                let _ = f(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            }
+        }
+    }
+
+    fn get_monitor_dpi_scale_pct(hmon: HMONITOR) -> u32 {
+        type GetDpiForMonitorFn = unsafe extern "system" fn(isize, i32, *mut u32, *mut u32) -> i32;
+        const MDT_EFFECTIVE_DPI: i32 = 0;
+        static FN_CACHE: OnceLock<Option<GetDpiForMonitorFn>> = OnceLock::new();
+        if let Some(f) = FN_CACHE.get_or_init(|| unsafe {
+            let shcore = LoadLibraryW(w!("shcore.dll")).ok()?;
+            let proc_addr = GetProcAddress(shcore, s!("GetDpiForMonitor"))?;
+            Some(std::mem::transmute::<
+                unsafe extern "system" fn() -> isize,
+                GetDpiForMonitorFn,
+            >(proc_addr))
+        }) {
+            let mut dpi_x = 96u32;
+            let mut dpi_y = 96u32;
+            let hr = unsafe { f(hmon.0 as isize, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y) };
+            if hr == 0 && dpi_x > 0 {
+                return ((dpi_x as f32 * 100.0) / 96.0).round().clamp(50.0, 500.0) as u32;
+            }
+        }
+        100
+    }
+
+    fn get_window_dpi_scale_pct(hwnd: HWND) -> u32 {
+        type GetDpiForWindowFn = unsafe extern "system" fn(HWND) -> u32;
+        static FN_CACHE: OnceLock<Option<GetDpiForWindowFn>> = OnceLock::new();
+        if let Some(f) = FN_CACHE.get_or_init(|| unsafe {
+            let user32 = GetModuleHandleW(w!("user32.dll")).ok()?;
+            let proc_addr = GetProcAddress(user32, s!("GetDpiForWindow"))?;
+            Some(std::mem::transmute::<
+                unsafe extern "system" fn() -> isize,
+                GetDpiForWindowFn,
+            >(proc_addr))
+        }) {
+            let dpi = unsafe { f(hwnd) };
+            if dpi > 0 {
+                return ((dpi as f32 * 100.0) / 96.0).round().clamp(50.0, 500.0) as u32;
+            }
+        }
+        100
+    }
+
     fn collect_monitors() -> Vec<MonEntry> {
+        ensure_per_monitor_dpi_v2();
         let mut entries: Vec<MonEntry> = Vec::new();
         let ptr = &mut entries as *mut Vec<MonEntry>;
         unsafe {
@@ -847,7 +910,9 @@ mod impl_os {
                     height: h,
                     is_primary: m.is_primary,
                     kind: RemoteSourceKind::Monitor,
-                    dpi_scale_pct: 100,
+                    dpi_scale_pct: m.dpi_scale_pct,
+                    origin_x: m.left,
+                    origin_y: m.top,
                 }
             })
             .collect()
@@ -891,12 +956,15 @@ mod impl_os {
             height: h,
             is_primary: false,
             kind: RemoteSourceKind::Window,
-            dpi_scale_pct: 100,
+            dpi_scale_pct: get_window_dpi_scale_pct(hwnd),
+            origin_x: rect.left,
+            origin_y: rect.top,
         });
         BOOL(1)
     }
 
     pub fn enumerate_windows() -> Vec<RemoteSourceInfo> {
+        ensure_per_monitor_dpi_v2();
         let mut ctx = WinEnumCtx { out: Vec::new() };
         let ptr = &mut ctx as *mut WinEnumCtx;
         unsafe {
@@ -1166,6 +1234,7 @@ mod impl_os {
         staging_w: u32,
         staging_h: u32,
         output_rect: RECT,
+        dirty_buf: Vec<u8>,
     }
 
     impl DxgiCaptureSession {
@@ -1279,6 +1348,7 @@ mod impl_os {
                 staging_w: 0,
                 staging_h: 0,
                 output_rect,
+                dirty_buf: Vec::new(),
             })
         }
 
@@ -1331,6 +1401,57 @@ mod impl_os {
                     return Err(anyhow!("DXGI_ACCESS_LOST"));
                 }
                 return Err(anyhow!("Error AcquireNextFrame: {err}"));
+            }
+
+            if frame_info.TotalMetadataBufferSize == 0
+                && frame_info.LastPresentTime == 0
+                && frame_info.LastMouseUpdateTime == 0
+            {
+                unsafe {
+                    let _ = self.duplication.ReleaseFrame();
+                }
+                return Ok(DxgiFrameResult::Unchanged);
+            }
+
+            if frame_info.TotalMetadataBufferSize > 0
+                && let Some(crop) = crop_rect
+            {
+                let buf_bytes = frame_info.TotalMetadataBufferSize as usize;
+                if buf_bytes <= 1024 * 1024 {
+                    if self.dirty_buf.len() < buf_bytes {
+                        self.dirty_buf.resize(buf_bytes, 0);
+                    }
+                    let mut req: u32 = 0;
+                    let dirty_res = unsafe {
+                        self.duplication.GetFrameDirtyRects(
+                            self.dirty_buf.len() as u32,
+                            self.dirty_buf.as_mut_ptr() as *mut RECT,
+                            &mut req,
+                        )
+                    };
+                    if dirty_res.is_ok() {
+                        let rect_sz = std::mem::size_of::<RECT>();
+                        let count = (req as usize) / rect_sz;
+                        if count > 0 {
+                            let rects_slice = unsafe {
+                                std::slice::from_raw_parts(
+                                    self.dirty_buf.as_ptr() as *const RECT,
+                                    count,
+                                )
+                            };
+                            let tuples: Vec<(i32, i32, i32, i32)> = rects_slice
+                                .iter()
+                                .map(|r| (r.left, r.top, r.right, r.bottom))
+                                .collect();
+                            if !rects_intersect_crop(&tuples, crop) {
+                                unsafe {
+                                    let _ = self.duplication.ReleaseFrame();
+                                }
+                                return Ok(DxgiFrameResult::Unchanged);
+                            }
+                        }
+                    }
+                }
             }
 
             let tex_res = resource.and_then(|r| r.cast::<ID3D11Texture2D>().ok());
@@ -3421,6 +3542,8 @@ mod impl_os {
             is_primary: true,
             kind: RemoteSourceKind::Monitor,
             dpi_scale_pct: 100,
+            origin_x: 0,
+            origin_y: 0,
         }]
     }
 
@@ -3585,6 +3708,30 @@ pub use impl_os::{
     enumerate_windows,
 };
 
+/// Determina si algún rectángulo sucio DXGI `(left, top, right, bottom)` interseca el recorte
+/// `(cx, cy, cw, ch)` de la ventana o región compartida.
+#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+pub(crate) fn rects_intersect_crop(
+    rects: &[(i32, i32, i32, i32)],
+    crop: (u32, u32, u32, u32),
+) -> bool {
+    let (cx, cy, cw, ch) = crop;
+    let c_left = cx as i64;
+    let c_top = cy as i64;
+    let c_right = c_left.saturating_add(cw as i64);
+    let c_bottom = c_top.saturating_add(ch as i64);
+    if c_right <= c_left || c_bottom <= c_top {
+        return false;
+    }
+    rects.iter().any(|&(left, top, right, bottom)| {
+        let l = left as i64;
+        let t = top as i64;
+        let r = right as i64;
+        let b = bottom as i64;
+        r > l && b > t && l < c_right && r > c_left && t < c_bottom && b > c_top
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3659,5 +3806,21 @@ mod tests {
         assert!(rgba[0] > 200);
         assert!(rgba[1] < 40);
         assert!(rgba[2] < 40);
+    }
+
+    #[test]
+    fn dxgi_dirty_rects_intersect_crop_accurately() {
+        let crop = (100, 100, 400, 300);
+        assert!(!rects_intersect_crop(&[], crop));
+        assert!(!rects_intersect_crop(&[(0, 0, 100, 100)], crop));
+        assert!(!rects_intersect_crop(&[(500, 100, 700, 400)], crop));
+        assert!(!rects_intersect_crop(&[(150, 150, 150, 200)], crop));
+        assert!(rects_intersect_crop(&[(50, 50, 150, 150)], crop));
+        assert!(rects_intersect_crop(&[(200, 200, 300, 250)], crop));
+        assert!(rects_intersect_crop(&[(0, 0, 1920, 1080)], crop));
+        assert!(!rects_intersect_crop(
+            &[(0, 0, 1920, 1080)],
+            (10, 10, 0, 100)
+        ));
     }
 }

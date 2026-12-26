@@ -30,19 +30,22 @@ use core::net::{
 };
 use core::protocol::{CAP_REMOTE_DESKTOP, ChatScope, PeerId, PresenceStatus, VoiceSignalKind};
 use core::remote::{
-    AccelPreference, AdaptiveFeedback, AdaptiveVideoController, CodecCaps, CodecPreference,
-    FirstFrameWatchdog, FramePushOutcome, NegotiatedCodec, REMOTE_FLAG_KEYFRAME,
-    REMOTE_FLAG_RAW_FALLBACK, REMOTE_FLAG_SW_FALLBACK, RemoteControlPayload, RemoteDiagInput,
-    RemoteDropStats, RemoteFrameHeader, RemoteQuality, RemoteRequestKind, RemoteSessionController,
-    RemoteSessionState, RemoteSourceInfo, RemoteSourceKind, RemoteStatsDetailInput,
-    RemoteStopReason, StaleFrameSlot, VideoCodec, WatchdogAction, available_manual_codec_options,
-    codec_option_label, explain_codec_negotiation, format_codec_probe_summary,
-    format_duration_mmss, format_remote_diagnostics, format_remote_stats,
-    format_remote_stats_detailed, negotiate_codec,
+    AccelPreference, AdaptiveFeedback, AdaptiveVideoController, ClipboardSyncTracker, CodecCaps,
+    CodecPreference, FirstFrameWatchdog, FramePushOutcome, NegotiatedCodec, REMOTE_FLAG_KEYFRAME,
+    REMOTE_FLAG_RAW_FALLBACK, REMOTE_FLAG_SW_FALLBACK, RemoteControlPayload,
+    RemoteControlPermissions, RemoteDiagInput, RemoteDropStats, RemoteFrameHeader,
+    RemoteInputCoalescer, RemoteInputEvent, RemoteQuality, RemoteRequestKind,
+    RemoteSessionController, RemoteSessionState, RemoteSourceInfo, RemoteSourceKind,
+    RemoteStatsDetailInput, RemoteStopReason, RemoteSystemCombo, StaleFrameSlot, VideoCodec,
+    WatchdogAction, available_manual_codec_options, codec_option_label, explain_codec_negotiation,
+    format_codec_probe_summary, format_duration_mmss, format_remote_diagnostics,
+    format_remote_stats, format_remote_stats_detailed, format_remote_telemetry_suffix,
+    map_canonical_key_to_win32, map_viewer_pointer_to_norm, negotiate_codec,
+    parse_viewer_mouse_button,
 };
 use core::storage::{
     DELIVERY_ACKED, DELIVERY_QUEUED, DELIVERY_SENT, HistoryStore, PollRecord, ReactionSummary,
-    StoredMessage, lookup_reactions,
+    RemoteAuditEntry, StoredMessage, lookup_reactions,
 };
 use message_codec::*;
 use platform::audio::{
@@ -53,6 +56,7 @@ use platform::remote_capture::{
     RemoteCapturePipeline, RemoteDecoderPipeline, detect_local_codec_caps, enumerate_monitors,
     enumerate_windows,
 };
+use platform::remote_input::{InputInjectOutcome, RemoteInputInjector};
 use platform::tray::{TrayAction, TrayController, TrayPeerEntry};
 use platform::windows::{
     LayeredPillEvent, LiveMicCapture, WinSystemEvent, apply_window_geometry_by_title,
@@ -67,11 +71,11 @@ use platform::windows::{
     parse_hotkey_spec, position_and_round_pill_window, read_clipboard_text,
     register_windows_toast_identity, request_firewall_rule_uac, resolve_profile_paths,
     reveal_in_explorer, save_clipboard_image_to_temp, set_explorer_context_menu,
-    set_remote_stop_hotkey_active, set_window_appearance_by_title, set_window_icon_by_title,
-    set_windows_startup, shake_window_by_title, show_fatal_error_dialog, show_layered_pill,
-    show_toast_notification, start_system_event_listener, start_voice_recording,
-    stop_and_save_voice_recording, system_ram_mb, try_acquire_profile_mutex, update_layered_pill,
-    windows_accent_color_rgb,
+    set_remote_control_brake_hotkey_active, set_remote_stop_hotkey_active,
+    set_window_appearance_by_title, set_window_icon_by_title, set_windows_startup,
+    shake_window_by_title, show_fatal_error_dialog, show_layered_pill, show_toast_notification,
+    start_system_event_listener, start_voice_recording, stop_and_save_voice_recording,
+    system_ram_mb, try_acquire_profile_mutex, update_layered_pill, windows_accent_color_rgb,
 };
 use rand::Rng;
 use rand::rand_core::UnwrapErr;
@@ -86,7 +90,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tracing::{debug, error, info, warn};
@@ -231,6 +235,23 @@ struct RemoteShared {
     viewer_weak: Option<Weak<RemoteViewerWindow>>,
     pill_weak: Option<Weak<RemoteSharePill>>,
     tray: Option<TrayController>,
+    audit_store: Option<HistoryStore>,
+    active_audit_row_id: Option<i64>,
+    input_injector: RemoteInputInjector,
+    active_share_source: Option<RemoteSourceInfo>,
+    active_share_negotiated: Option<NegotiatedCodec>,
+    share_seq: Arc<AtomicU32>,
+    capture_thread: Option<std::thread::JoinHandle<()>>,
+    clipboard_tracker: ClipboardSyncTracker,
+    input_coalescer: RemoteInputCoalescer,
+    clipboard_auto_sync: bool,
+    control_pending: bool,
+    last_frame_w: u32,
+    last_frame_h: u32,
+    last_rtt_ms: u32,
+    pending_move_flush: Arc<AtomicBool>,
+    viewer_monitor_count: usize,
+    viewer_monitor_idx: usize,
 }
 
 impl Default for RemoteShared {
@@ -280,6 +301,23 @@ impl Default for RemoteShared {
             viewer_weak: None,
             pill_weak: None,
             tray: None,
+            audit_store: None,
+            active_audit_row_id: None,
+            input_injector: RemoteInputInjector::new(),
+            active_share_source: None,
+            active_share_negotiated: None,
+            share_seq: Arc::new(AtomicU32::new(0)),
+            capture_thread: None,
+            clipboard_tracker: ClipboardSyncTracker::new(),
+            input_coalescer: RemoteInputCoalescer::default(),
+            clipboard_auto_sync: false,
+            control_pending: false,
+            last_frame_w: 0,
+            last_frame_h: 0,
+            last_rtt_ms: 0,
+            pending_move_flush: Arc::new(AtomicBool::new(false)),
+            viewer_monitor_count: 0,
+            viewer_monitor_idx: 0,
         }
     }
 }
@@ -308,8 +346,24 @@ fn remote_matches_peer_and_session(rs: &RemoteShared, from_peer: PeerId, session
 
 fn clear_remote_ui_and_hide(ui: &MainWindow, remote: &Arc<Mutex<RemoteShared>>) {
     set_remote_stop_hotkey_active(false);
+    set_remote_control_brake_hotkey_active(false);
     let (vw, pw, tray_opt) = if let Ok(mut rs) = remote.lock() {
+        rs.input_injector.release_all_pressed();
+        rs.input_injector.clear_elevation_state();
+        rs.active_share_source = None;
+        rs.active_share_negotiated = None;
+        rs.clipboard_tracker.reset();
+        rs.input_coalescer.clear();
+        rs.clipboard_auto_sync = false;
+        rs.control_pending = false;
+        rs.last_frame_w = 0;
+        rs.last_frame_h = 0;
+        rs.last_rtt_ms = 0;
+        rs.pending_move_flush.store(false, Ordering::Release);
+        rs.viewer_monitor_count = 0;
+        rs.viewer_monitor_idx = 0;
         rs.capture_stop.store(true, Ordering::SeqCst);
+        let _ = rs.capture_thread.take();
         rs.force_keyframe.store(false, Ordering::Relaxed);
         rs.force_h264_sw.store(false, Ordering::Relaxed);
         rs.first_frame_watchdog = None;
@@ -358,12 +412,28 @@ fn clear_remote_ui_and_hide(ui: &MainWindow, remote: &Arc<Mutex<RemoteShared>>) 
     ui.set_remote_viewer_stats("".into());
     ui.set_remote_viewer_image(Image::default());
     ui.set_remote_consent_visible(false);
+    ui.set_remote_control_consent_visible(false);
+    ui.set_remote_control_allow_clipboard(false);
+    ui.set_remote_control_active(false);
+    ui.set_remote_control_pending(false);
+    ui.set_remote_clipboard_allowed(false);
+    ui.set_remote_clipboard_auto_sync(false);
+    ui.set_remote_input_captured(false);
+    ui.set_remote_multi_monitor(false);
+    ui.set_remote_control_banner("".into());
     ui.set_remote_picker_visible(false);
     ui.set_remote_menu_open(false);
     if let Ok(rs) = remote.lock() {
         rs.decode_queue.clear();
     }
     if let Some(w) = vw.and_then(|x| x.upgrade()) {
+        w.set_control_active(false);
+        w.set_control_pending(false);
+        w.set_clipboard_allowed(false);
+        w.set_clipboard_auto_sync(false);
+        w.set_input_captured(false);
+        w.set_multi_monitor(false);
+        w.set_control_banner("".into());
         if w.get_is_fullscreen() {
             w.set_is_fullscreen(false);
             w.window().set_fullscreen(false);
@@ -372,6 +442,7 @@ fn clear_remote_ui_and_hide(ui: &MainWindow, remote: &Arc<Mutex<RemoteShared>>) 
     }
     hide_layered_pill();
     if let Some(p) = pw.and_then(|x| x.upgrade()) {
+        p.set_control_active(false);
         let _ = p.hide();
     }
     if let Some(tc) = tray_opt {
@@ -389,15 +460,28 @@ fn stop_remote_session_clean(
 ) {
     let info = if let Ok(mut rs) = remote.lock() {
         let peer_opt = rs.active_peer_id;
+        let audit_row_id = rs.active_audit_row_id.take();
+        let audit_store = rs.audit_store.clone();
         let stopped = rs.ctrl.stop(reason.clone(), Instant::now());
-        stopped.map(|(sid, short, secs)| (sid, short, secs, peer_opt))
+        stopped.map(|(sid, short, secs)| (sid, short, secs, peer_opt, audit_row_id, audit_store))
     } else {
         None
     };
     clear_remote_ui_and_hide(ui, remote);
-    if let Some((sid, _short, secs, peer_opt)) = info {
+    if let Some((sid, _short, secs, peer_opt, audit_row_id, audit_store)) = info {
+        if let (Some(row_id), Some(store)) = (audit_row_id, audit_store) {
+            if let Err(err) =
+                store.finish_remote_session(row_id, now_unix_ms(), secs, reason.chat_label())
+            {
+                warn!(error = %err, "No se pudo cerrar el registro de auditoría remota");
+            }
+            sync_remote_audit_to_ui(ui, &store);
+        }
         let hc_auth = p2p.clone();
         rt.spawn(async move {
+            let _ = hc_auth
+                .send_command(NetCommand::SetAuthorizedRemoteInput(None))
+                .await;
             let _ = hc_auth
                 .send_command(NetCommand::SetAuthorizedRemoteSession(None))
                 .await;
@@ -427,6 +511,477 @@ fn stop_remote_session_clean(
             "Asistencia remota",
             format!("Sesión {}{dur_note}.", reason.chat_label()),
         );
+    }
+}
+
+fn revoke_remote_control_clean(
+    ui: &MainWindow,
+    remote: &Arc<Mutex<RemoteShared>>,
+    p2p: &core::net::P2pHandle,
+    rt: &tokio::runtime::Handle,
+    reason_text: &str,
+) {
+    set_remote_control_brake_hotkey_active(false);
+    let (info, vw, pw) = if let Ok(mut rs) = remote.lock() {
+        rs.input_injector.release_all_pressed();
+        rs.input_injector.clear_elevation_state();
+        rs.clipboard_tracker.reset();
+        rs.input_coalescer.clear();
+        rs.clipboard_auto_sync = false;
+        rs.control_pending = false;
+        let pair = (|| {
+            let sid = rs.ctrl.active_session_id()?;
+            let tp = rs.active_peer_id?;
+            rs.ctrl.revoke_control(sid)?;
+            Some((sid, tp))
+        })();
+        (pair, rs.viewer_weak.clone(), rs.pill_weak.clone())
+    } else {
+        (None, None, None)
+    };
+    ui.set_remote_control_consent_visible(false);
+    ui.set_remote_control_allow_clipboard(false);
+    ui.set_remote_control_active(false);
+    ui.set_remote_control_pending(false);
+    ui.set_remote_clipboard_allowed(false);
+    ui.set_remote_clipboard_auto_sync(false);
+    ui.set_remote_input_captured(false);
+    ui.set_remote_control_banner("".into());
+    if let Some(w) = vw.and_then(|x| x.upgrade()) {
+        w.set_control_active(false);
+        w.set_control_pending(false);
+        w.set_clipboard_allowed(false);
+        w.set_clipboard_auto_sync(false);
+        w.set_input_captured(false);
+        w.set_control_banner("".into());
+    }
+    if let Some(p) = pw.and_then(|x| x.upgrade()) {
+        p.set_control_active(false);
+    }
+    if ui.get_remote_is_sharing() && ui.get_remote_active() {
+        let pill_peer = ui.get_remote_share_peer().to_string();
+        let dur = ui.get_remote_share_duration().to_string();
+        let pill_dark = match ui.get_settings().theme_index {
+            2 => true,
+            1 => false,
+            _ => is_windows_dark_mode(),
+        };
+        update_layered_pill(&pill_peer, &dur, pill_dark, false);
+    }
+    if let Some((sid, tp)) = info {
+        let hc = p2p.clone();
+        let reason = reason_text.to_string();
+        rt.spawn(async move {
+            let _ = hc
+                .send_command(NetCommand::SetAuthorizedRemoteInput(None))
+                .await;
+            let _ = hc
+                .send_command(NetCommand::SendRemoteControl {
+                    target_peer: tp,
+                    payload: RemoteControlPayload::ControlRevoke {
+                        session_id: sid,
+                        reason,
+                    },
+                })
+                .await;
+        });
+        system_chat(
+            ui,
+            "Asistencia remota",
+            format!("Control remoto detenido ({reason_text}). La sesión continúa en Solo ver."),
+        );
+    }
+}
+
+fn send_remote_input_events(
+    remote: &Arc<Mutex<RemoteShared>>,
+    p2p: &core::net::P2pHandle,
+    rt: &tokio::runtime::Handle,
+    events: impl IntoIterator<Item = RemoteInputEvent>,
+) {
+    let now = Instant::now();
+    let batch = remote.lock().ok().and_then(|mut rs| {
+        if !matches!(rs.ctrl.state(), RemoteSessionState::ActiveViewing { .. })
+            || !rs.ctrl.active_permissions().allow_input
+        {
+            return None;
+        }
+        let sid = rs.ctrl.active_session_id()?;
+        let tp = rs.active_peer_id?;
+        for ev in events {
+            rs.input_coalescer.push_timed(ev, now);
+        }
+        let out = rs.input_coalescer.take_batch_timed(now);
+        rs.pending_move_flush
+            .store(rs.input_coalescer.has_pending_move(), Ordering::Release);
+        out.map(|(seq, batch_events)| (sid, tp, seq, batch_events))
+    });
+    if let Some((sid, tp, seq, batch_events)) = batch {
+        let hc = p2p.clone();
+        rt.spawn(async move {
+            let _ = hc
+                .send_command(NetCommand::SendRemoteInput {
+                    target_peer: tp,
+                    session_id: sid,
+                    seq,
+                    events: batch_events,
+                })
+                .await;
+        });
+    }
+}
+
+fn send_remote_release_all(
+    remote: &Arc<Mutex<RemoteShared>>,
+    p2p: &core::net::P2pHandle,
+    rt: &tokio::runtime::Handle,
+) {
+    let now = Instant::now();
+    let info = remote.lock().ok().and_then(|mut rs| {
+        rs.input_coalescer.clear();
+        rs.pending_move_flush.store(false, Ordering::Release);
+        if !matches!(rs.ctrl.state(), RemoteSessionState::ActiveViewing { .. })
+            || !rs.ctrl.active_permissions().allow_input
+        {
+            return None;
+        }
+        let sid = rs.ctrl.active_session_id()?;
+        let tp = rs.active_peer_id?;
+        rs.input_coalescer
+            .push_timed(RemoteInputEvent::ReleaseAll, now);
+        let (seq, batch_events) = rs.input_coalescer.take_batch_timed(now)?;
+        Some((sid, tp, seq, batch_events))
+    });
+    if let Some((sid, tp, seq, batch_events)) = info {
+        let hc = p2p.clone();
+        rt.spawn(async move {
+            let _ = hc
+                .send_command(NetCommand::SendRemoteInput {
+                    target_peer: tp,
+                    session_id: sid,
+                    seq,
+                    events: batch_events,
+                })
+                .await;
+        });
+    }
+}
+
+fn send_remote_clipboard_if_changed(
+    ui: &MainWindow,
+    remote: &Arc<Mutex<RemoteShared>>,
+    p2p: &core::net::P2pHandle,
+    rt: &tokio::runtime::Handle,
+    manual: bool,
+) {
+    let allowed = remote
+        .lock()
+        .ok()
+        .is_some_and(|rs| rs.ctrl.active_permissions().allow_clipboard);
+    if !allowed {
+        if manual {
+            system_chat(
+                ui,
+                "Asistencia remota",
+                "El portapapeles compartido no está habilitado en esta sesión.".to_string(),
+            );
+        }
+        return;
+    }
+    let text = match read_clipboard_text() {
+        Ok(t) => t,
+        Err(err) => {
+            if manual {
+                system_chat(
+                    ui,
+                    "Asistencia remota",
+                    format!("No se pudo leer el portapapeles local: {err}"),
+                );
+            }
+            return;
+        }
+    };
+    let send_info = remote.lock().ok().and_then(|mut rs| {
+        if !rs.ctrl.active_permissions().allow_clipboard {
+            return None;
+        }
+        let sid = rs.ctrl.active_session_id()?;
+        let tp = rs.active_peer_id?;
+        match rs.clipboard_tracker.prepare_outgoing(&text) {
+            Ok(Some(clean)) => Some(Ok((sid, tp, clean))),
+            Ok(None) => None,
+            Err(msg) => Some(Err(msg)),
+        }
+    });
+    match send_info {
+        Some(Ok((sid, tp, clean))) => {
+            let hc = p2p.clone();
+            rt.spawn(async move {
+                let _ = hc
+                    .send_command(NetCommand::SendRemoteControl {
+                        target_peer: tp,
+                        payload: RemoteControlPayload::ClipboardSync {
+                            session_id: sid,
+                            text: clean,
+                        },
+                    })
+                    .await;
+            });
+            if manual {
+                system_chat(
+                    ui,
+                    "Asistencia remota",
+                    "Portapapeles de texto enviado al equipo remoto.".to_string(),
+                );
+            }
+        }
+        Some(Err(msg)) => {
+            if manual {
+                system_chat(ui, "Asistencia remota", msg.to_string());
+            }
+        }
+        None => {}
+    }
+}
+
+fn handle_remote_request_control(
+    ui: &MainWindow,
+    remote: &Arc<Mutex<RemoteShared>>,
+    p2p: &core::net::P2pHandle,
+    rt: &tokio::runtime::Handle,
+) {
+    let req = remote.lock().ok().and_then(|mut rs| {
+        let sid = rs.ctrl.active_session_id()?;
+        let tp = rs.active_peer_id?;
+        match rs.ctrl.request_control(sid, true, Instant::now()) {
+            Ok(()) => {
+                rs.control_pending = true;
+                Some(Ok((sid, tp, rs.viewer_weak.clone())))
+            }
+            Err(e) => Some(Err(e)),
+        }
+    });
+    match req {
+        Some(Ok((sid, tp, vw))) => {
+            ui.set_remote_control_pending(true);
+            if let Some(w) = vw.and_then(|x| x.upgrade()) {
+                w.set_control_pending(true);
+            }
+            let hc = p2p.clone();
+            rt.spawn(async move {
+                let _ = hc
+                    .send_command(NetCommand::SendRemoteControl {
+                        target_peer: tp,
+                        payload: RemoteControlPayload::ControlRequest {
+                            session_id: sid,
+                            want_clipboard: true,
+                        },
+                    })
+                    .await;
+            });
+            system_chat(
+                ui,
+                "Asistencia remota",
+                "Solicitud de control remoto enviada. Esperando aceptación...".to_string(),
+            );
+        }
+        Some(Err(e)) => system_chat(ui, "Asistencia remota", e),
+        None => {}
+    }
+}
+
+fn handle_remote_switch_monitor(
+    remote: &Arc<Mutex<RemoteShared>>,
+    p2p: &core::net::P2pHandle,
+    rt: &tokio::runtime::Handle,
+) {
+    let req = remote.lock().ok().and_then(|mut rs| {
+        if !matches!(rs.ctrl.state(), RemoteSessionState::ActiveViewing { .. })
+            || rs.viewer_monitor_count < 2
+        {
+            return None;
+        }
+        let sid = rs.ctrl.active_session_id()?;
+        let tp = rs.active_peer_id?;
+        rs.viewer_monitor_idx = (rs.viewer_monitor_idx + 1) % rs.viewer_monitor_count;
+        let next_idx = rs.viewer_monitor_idx;
+        Some((sid, tp, format!("mon:{next_idx}")))
+    });
+    if let Some((sid, tp, source_id)) = req {
+        let hc = p2p.clone();
+        rt.spawn(async move {
+            let _ = hc
+                .send_command(NetCommand::SendRemoteControl {
+                    target_peer: tp,
+                    payload: RemoteControlPayload::SwitchMonitorRequest {
+                        session_id: sid,
+                        source_id,
+                    },
+                })
+                .await;
+        });
+    }
+}
+
+fn handle_remote_pointer_moved(
+    ui: &MainWindow,
+    remote: &Arc<Mutex<RemoteShared>>,
+    p2p: &core::net::P2pHandle,
+    rt: &tokio::runtime::Handle,
+    px: f32,
+    py: f32,
+    view_w: f32,
+    view_h: f32,
+) {
+    let fit_mode = ui.get_remote_viewer_fit();
+    let norm = remote.lock().ok().and_then(|rs| {
+        if !matches!(rs.ctrl.state(), RemoteSessionState::ActiveViewing { .. })
+            || !rs.ctrl.active_permissions().allow_input
+        {
+            return None;
+        }
+        map_viewer_pointer_to_norm(
+            px,
+            py,
+            view_w,
+            view_h,
+            rs.last_frame_w as f32,
+            rs.last_frame_h as f32,
+            fit_mode,
+        )
+    });
+    if let Some((x_norm, y_norm)) = norm {
+        send_remote_input_events(
+            remote,
+            p2p,
+            rt,
+            [RemoteInputEvent::MouseMove { x_norm, y_norm }],
+        );
+    }
+}
+
+fn handle_remote_pointer_button(
+    ui: &MainWindow,
+    remote: &Arc<Mutex<RemoteShared>>,
+    p2p: &core::net::P2pHandle,
+    rt: &tokio::runtime::Handle,
+    btn_name: &str,
+    pressed: bool,
+    px: f32,
+    py: f32,
+    view_w: f32,
+    view_h: f32,
+) {
+    let Some(button) = parse_viewer_mouse_button(btn_name) else {
+        return;
+    };
+    let fit_mode = ui.get_remote_viewer_fit();
+    let norm = remote.lock().ok().and_then(|rs| {
+        if !matches!(rs.ctrl.state(), RemoteSessionState::ActiveViewing { .. })
+            || !rs.ctrl.active_permissions().allow_input
+        {
+            return None;
+        }
+        map_viewer_pointer_to_norm(
+            px,
+            py,
+            view_w,
+            view_h,
+            rs.last_frame_w as f32,
+            rs.last_frame_h as f32,
+            fit_mode,
+        )
+    });
+    if let Some((x_norm, y_norm)) = norm {
+        send_remote_input_events(
+            remote,
+            p2p,
+            rt,
+            [RemoteInputEvent::MouseButton {
+                button,
+                pressed,
+                x_norm,
+                y_norm,
+            }],
+        );
+    }
+}
+
+fn handle_remote_pointer_wheel(
+    remote: &Arc<Mutex<RemoteShared>>,
+    p2p: &core::net::P2pHandle,
+    rt: &tokio::runtime::Handle,
+    dx: f32,
+    dy: f32,
+) {
+    let scale = |v: f32| -> i16 {
+        if !v.is_finite() || v == 0.0 {
+            return 0;
+        }
+        let scaled = (v * 3.0).round().clamp(-32000.0, 32000.0) as i16;
+        if scaled == 0 {
+            if v > 0.0 { 120 } else { -120 }
+        } else {
+            scaled
+        }
+    };
+    let delta_x = scale(dx);
+    let delta_y = scale(dy);
+    if delta_x == 0 && delta_y == 0 {
+        return;
+    }
+    send_remote_input_events(
+        remote,
+        p2p,
+        rt,
+        [RemoteInputEvent::MouseWheel { delta_x, delta_y }],
+    );
+}
+
+fn handle_remote_key_event(
+    remote: &Arc<Mutex<RemoteShared>>,
+    p2p: &core::net::P2pHandle,
+    rt: &tokio::runtime::Handle,
+    code: &str,
+    pressed: bool,
+) {
+    let Some((scancode, virtual_key, extended)) = map_canonical_key_to_win32(code) else {
+        return;
+    };
+    send_remote_input_events(
+        remote,
+        p2p,
+        rt,
+        [RemoteInputEvent::Key {
+            scancode,
+            virtual_key,
+            extended,
+            pressed,
+        }],
+    );
+}
+
+fn handle_remote_send_combo(
+    remote: &Arc<Mutex<RemoteShared>>,
+    p2p: &core::net::P2pHandle,
+    rt: &tokio::runtime::Handle,
+    combo_id: &str,
+) {
+    let Some(combo) = RemoteSystemCombo::from_id(combo_id) else {
+        return;
+    };
+    send_remote_input_events(remote, p2p, rt, combo.to_events());
+}
+
+fn set_remote_banner_both(ui: &MainWindow, remote: &Arc<Mutex<RemoteShared>>, banner: &str) {
+    ui.set_remote_control_banner(banner.into());
+    if let Some(w) = remote
+        .lock()
+        .ok()
+        .and_then(|rs| rs.viewer_weak.clone())
+        .and_then(|x| x.upgrade())
+    {
+        w.set_control_banner(banner.into());
     }
 }
 
@@ -844,6 +1399,46 @@ fn sync_remote_sources_to_ui(ui: &MainWindow, sources: &[RemoteSourceInfo]) {
     ui.set_remote_selected_source_idx(0);
 }
 
+fn format_remote_audit_role(role: &str, had_control: bool) -> &'static str {
+    match (role, had_control) {
+        ("viewer", true) => "Controlaste",
+        ("sharer", true) => "Te controlaron",
+        ("viewer", false) => "Viste pantalla",
+        ("sharer", false) => "Compartiste",
+        _ => "Sesión",
+    }
+}
+
+fn format_remote_audit_access(access_level: &str) -> &'static str {
+    match access_level {
+        "control_input_clipboard" => "Ratón, teclado y portapapeles",
+        "control_input" => "Ratón y teclado",
+        "control_clipboard" => "Solo portapapeles",
+        _ => "Solo ver",
+    }
+}
+
+fn sync_remote_audit_to_ui(ui: &MainWindow, hist: &HistoryStore) {
+    let entries = hist.load_recent_remote_audit(30).unwrap_or_default();
+    let items: Vec<RemoteAuditItem> = entries
+        .into_iter()
+        .map(|e| {
+            let had_control = e.allow_input || e.allow_clipboard;
+            RemoteAuditItem {
+                peer_nick: e.peer_nick.into(),
+                peer_short_id: e.peer_short_id.into(),
+                role_label: format_remote_audit_role(&e.role, had_control).into(),
+                access_label: format_remote_audit_access(&e.access_level).into(),
+                time_label: format_full_datetime_local(e.started_at_ms).into(),
+                duration_label: format_duration_mmss(e.duration_secs).into(),
+                stop_reason: e.stop_reason.into(),
+                had_control,
+            }
+        })
+        .collect();
+    ui.set_remote_audit_entries(ModelRc::new(VecModel::from(items)));
+}
+
 struct RemoteCaptureLaunch {
     session_id: u64,
     target_peer: PeerId,
@@ -853,6 +1448,8 @@ struct RemoteCaptureLaunch {
     quality_atom: Arc<AtomicU8>,
     force_keyframe: Arc<AtomicBool>,
     force_h264_sw: Arc<AtomicBool>,
+    seq_atom: Arc<AtomicU32>,
+    prev_thread: Option<std::thread::JoinHandle<()>>,
     p2p: core::net::P2pHandle,
     rt_handle: tokio::runtime::Handle,
     remote_arc: Arc<Mutex<RemoteShared>>,
@@ -880,7 +1477,7 @@ fn send_remote_notice(
     });
 }
 
-fn spawn_remote_capture_thread(cfg: RemoteCaptureLaunch) {
+fn spawn_remote_capture_thread(cfg: RemoteCaptureLaunch) -> Option<std::thread::JoinHandle<()>> {
     let RemoteCaptureLaunch {
         session_id,
         target_peer,
@@ -890,14 +1487,22 @@ fn spawn_remote_capture_thread(cfg: RemoteCaptureLaunch) {
         quality_atom,
         force_keyframe,
         force_h264_sw,
+        seq_atom,
+        prev_thread,
         p2p,
         rt_handle,
         remote_arc,
         ui_weak,
     } = cfg;
-    let _ = std::thread::Builder::new()
+    std::thread::Builder::new()
         .name("laneco-remote-cap".to_string())
         .spawn(move || {
+            if let Some(prev) = prev_thread {
+                let _ = prev.join();
+            }
+            if stop_flag.load(Ordering::Acquire) {
+                return;
+            }
             let src_w = source.width;
             let src_h = source.height;
             let mut active_negotiated = negotiated.clone();
@@ -910,7 +1515,7 @@ fn spawn_remote_capture_thread(cfg: RemoteCaptureLaunch) {
                 enc_hw = pipeline.active_encode_hw(),
                 src_w,
                 src_h,
-                "Iniciada captura remota (solo ver)"
+                "Iniciada captura remota"
             );
             let flush_notices = |pipe: &mut RemoteCapturePipeline,
                                  active_neg: &mut NegotiatedCodec| {
@@ -940,6 +1545,7 @@ fn spawn_remote_capture_thread(cfg: RemoteCaptureLaunch) {
                         rs.last_dec_hw = sw_neg.decode_hw;
                         rs.last_codec_summary = summary;
                         rs.last_diag_error = pipe.last_error().to_string();
+                        rs.active_share_negotiated = Some(sw_neg.clone());
                     }
                     let hc = p2p.clone();
                     let note_send = notice.clone();
@@ -969,7 +1575,8 @@ fn spawn_remote_capture_thread(cfg: RemoteCaptureLaunch) {
             let mut diag_window_frames: u32 = 0;
             let mut last_logged_diag_key = String::new();
             let mut first_frame_logged = false;
-            let mut seq: u32 = 0;
+            let mut seq: u32 = seq_atom.load(Ordering::Acquire);
+            let mut emitted_here: u32 = 0;
             let mut black_streak: u32 = 0;
             let mut black_notified = false;
             let mut raw_notified = false;
@@ -998,8 +1605,10 @@ fn spawn_remote_capture_thread(cfg: RemoteCaptureLaunch) {
                 let enc_recreated = pipeline.reconfigure_quality(max_w, max_h, fps, kbps);
 
                 let periodic_kf = seq.is_multiple_of(fps.max(10) * 5);
-                let force_kf =
-                    force_keyframe.swap(false, Ordering::AcqRel) || periodic_kf || enc_recreated;
+                let force_kf = emitted_here == 0
+                    || force_keyframe.swap(false, Ordering::AcqRel)
+                    || periodic_kf
+                    || enc_recreated;
                 let inflight_limit = if force_kf { 4 } else { 3 };
                 if p2p.remote_in_flight() >= inflight_limit {
                     std::thread::sleep(Duration::from_millis(2));
@@ -1116,6 +1725,8 @@ fn spawn_remote_capture_thread(cfg: RemoteCaptureLaunch) {
                         }) {
                             Ok(()) => {
                                 seq = seq.wrapping_add(1);
+                                seq_atom.store(seq, Ordering::Release);
+                                emitted_here = emitted_here.saturating_add(1);
                             }
                             Err(_) => {
                                 if let Ok(mut rs) = remote_arc.lock() {
@@ -1134,6 +1745,9 @@ fn spawn_remote_capture_thread(cfg: RemoteCaptureLaunch) {
                         flush_notices(&mut pipeline, &mut active_negotiated);
                     }
                     Err(err) => {
+                        if stop_flag.load(Ordering::Acquire) {
+                            break;
+                        }
                         stop_flag.store(true, Ordering::SeqCst);
                         let err_msg = format!("No se pudo capturar la pantalla: {err}");
                         error!(session_id, error = %err, "Fallo en captura remota");
@@ -1170,10 +1784,16 @@ fn spawn_remote_capture_thread(cfg: RemoteCaptureLaunch) {
 
                 let elapsed = tick_start.elapsed();
                 if elapsed < frame_budget {
-                    std::thread::sleep(frame_budget - elapsed);
+                    let mut rem = frame_budget - elapsed;
+                    while !rem.is_zero() && !stop_flag.load(Ordering::Relaxed) {
+                        let slice = rem.min(Duration::from_millis(5));
+                        std::thread::sleep(slice);
+                        rem = rem.saturating_sub(slice);
+                    }
                 }
             }
-        });
+        })
+        .ok()
 }
 
 fn compute_auto_dnd(cfg: &AppConfig, own_title: &str) -> bool {
@@ -4082,7 +4702,11 @@ fn run() -> Result<()> {
     let dnd_auto_active = Arc::new(AtomicBool::new(false));
     let voice_state = Arc::new(Mutex::new(VoiceCallSession::default()));
     let live_voice_playback: Arc<Mutex<Option<LiveVoicePlayback>>> = Arc::new(Mutex::new(None));
-    let remote_state = Arc::new(Mutex::new(RemoteShared::default()));
+    let remote_state = Arc::new(Mutex::new(RemoteShared {
+        audit_store: Some(history.clone()),
+        ..RemoteShared::default()
+    }));
+    sync_remote_audit_to_ui(&main_window, &history);
     let explorer_state = Arc::new(Mutex::new(ExplorerQueueState::default()));
     let remote_viewer_owner: Rc<RefCell<Option<Rc<RemoteViewerWindow>>>> =
         Rc::new(RefCell::new(None));
@@ -4810,6 +5434,23 @@ fn run() -> Result<()> {
                                         &rt_h,
                                         RemoteStopReason::EmergencyHotkey,
                                         true,
+                                    );
+                                }
+                            });
+                        }
+                        WinSystemEvent::RemoteControlBrakeHotkey => {
+                            let ui_w = ui_weak_hk.clone();
+                            let r_hk = remote_hk.clone();
+                            let h = h_hk.clone();
+                            let rt_h = rt_hk.clone();
+                            let _ = slint::invoke_from_event_loop(move || {
+                                if let Some(ui) = ui_w.upgrade() {
+                                    revoke_remote_control_clean(
+                                        &ui,
+                                        &r_hk,
+                                        &h,
+                                        &rt_h,
+                                        "Freno de emergencia Ctrl+Alt+Shift+L",
                                     );
                                 }
                             });
@@ -10609,6 +11250,126 @@ fn run() -> Result<()> {
                         w.window().set_fullscreen(next);
                     }
                 });
+                {
+                    let ui_rc = ui_weak_vw.clone();
+                    let r_rc = remote_vw.clone();
+                    let p_rc = p2p_vw.clone();
+                    let rt_rc = rt_vw.clone();
+                    win.on_request_control_requested(move || {
+                        if let Some(ui) = ui_rc.upgrade() {
+                            handle_remote_request_control(&ui, &r_rc, &p_rc, &rt_rc);
+                        }
+                    });
+                }
+                {
+                    let ui_rv = ui_weak_vw.clone();
+                    let r_rv = remote_vw.clone();
+                    let p_rv = p2p_vw.clone();
+                    let rt_rv = rt_vw.clone();
+                    win.on_revoke_control_requested(move || {
+                        if let Some(ui) = ui_rv.upgrade() {
+                            revoke_remote_control_clean(
+                                &ui,
+                                &r_rv,
+                                &p_rv,
+                                &rt_rv,
+                                "Control detenido desde el visor",
+                            );
+                        }
+                    });
+                }
+                {
+                    let r_sm = remote_vw.clone();
+                    let p_sm = p2p_vw.clone();
+                    let rt_sm = rt_vw.clone();
+                    win.on_switch_monitor_requested(move || {
+                        handle_remote_switch_monitor(&r_sm, &p_sm, &rt_sm);
+                    });
+                }
+                {
+                    let ui_sc = ui_weak_vw.clone();
+                    let r_sc = remote_vw.clone();
+                    let p_sc = p2p_vw.clone();
+                    let rt_sc = rt_vw.clone();
+                    win.on_send_clipboard_requested(move || {
+                        if let Some(ui) = ui_sc.upgrade() {
+                            send_remote_clipboard_if_changed(&ui, &r_sc, &p_sc, &rt_sc, true);
+                        }
+                    });
+                }
+                {
+                    let ui_tc = ui_weak_vw.clone();
+                    let r_tc = remote_vw.clone();
+                    win.on_toggle_clipboard_auto_requested(move |enabled| {
+                        if let Ok(mut rs) = r_tc.lock() {
+                            rs.clipboard_auto_sync =
+                                enabled && rs.ctrl.active_permissions().allow_clipboard;
+                        }
+                        if let Some(ui) = ui_tc.upgrade() {
+                            ui.set_remote_clipboard_auto_sync(enabled);
+                        }
+                    });
+                }
+                {
+                    let r_cb = remote_vw.clone();
+                    let p_cb = p2p_vw.clone();
+                    let rt_cb = rt_vw.clone();
+                    win.on_send_combo_requested(move |combo_id| {
+                        handle_remote_send_combo(&r_cb, &p_cb, &rt_cb, &combo_id);
+                    });
+                }
+                {
+                    let ui_rl = ui_weak_vw.clone();
+                    let r_rl = remote_vw.clone();
+                    let p_rl = p2p_vw.clone();
+                    let rt_rl = rt_vw.clone();
+                    win.on_release_capture_requested(move || {
+                        if let Some(ui) = ui_rl.upgrade() {
+                            ui.set_remote_input_captured(false);
+                        }
+                        send_remote_release_all(&r_rl, &p_rl, &rt_rl);
+                    });
+                }
+                {
+                    let ui_pm = ui_weak_vw.clone();
+                    let r_pm = remote_vw.clone();
+                    let p_pm = p2p_vw.clone();
+                    let rt_pm = rt_vw.clone();
+                    win.on_pointer_moved(move |x, y, w, h| {
+                        if let Some(ui) = ui_pm.upgrade() {
+                            handle_remote_pointer_moved(&ui, &r_pm, &p_pm, &rt_pm, x, y, w, h);
+                        }
+                    });
+                }
+                {
+                    let ui_pb = ui_weak_vw.clone();
+                    let r_pb = remote_vw.clone();
+                    let p_pb = p2p_vw.clone();
+                    let rt_pb = rt_vw.clone();
+                    win.on_pointer_button(move |btn, pressed, x, y, w, h| {
+                        if let Some(ui) = ui_pb.upgrade() {
+                            handle_remote_pointer_button(
+                                &ui, &r_pb, &p_pb, &rt_pb, &btn, pressed, x, y, w, h,
+                            );
+                        }
+                    });
+                }
+                {
+                    let r_pw = remote_vw.clone();
+                    let p_pw = p2p_vw.clone();
+                    let rt_pw = rt_vw.clone();
+                    win.on_pointer_wheel(move |dx, dy| {
+                        handle_remote_pointer_wheel(&r_pw, &p_pw, &rt_pw, dx, dy);
+                    });
+                }
+                {
+                    let r_ke = remote_vw.clone();
+                    let p_ke = p2p_vw.clone();
+                    let rt_ke = rt_vw.clone();
+                    win.on_key_event(move |code, pressed| {
+                        handle_remote_key_event(&r_ke, &p_ke, &rt_ke, &code, pressed);
+                    });
+                }
                 let ui_cl = ui_weak_vw.clone();
                 let r_cl = remote_vw.clone();
                 let p_cl = p2p_vw.clone();
@@ -10799,6 +11560,21 @@ fn run() -> Result<()> {
                             &rt_st,
                             RemoteStopReason::UserButton,
                             true,
+                        );
+                    }
+                });
+                let ui_rv = ui_weak_pl.clone();
+                let r_rv = remote_pl.clone();
+                let p_rv = p2p_pl.clone();
+                let rt_rv = rt_pl.clone();
+                pill.on_revoke_control_requested(move || {
+                    if let Some(ui) = ui_rv.upgrade() {
+                        revoke_remote_control_clean(
+                            &ui,
+                            &r_rv,
+                            &p_rv,
+                            &rt_rv,
+                            "Control detenido desde la píldora flotante",
                         );
                     }
                 });
@@ -11145,10 +11921,16 @@ fn run() -> Result<()> {
                     let q_atom = Arc::new(AtomicU8::new(def_q.to_index().max(0) as u8));
                     let kf_atom = Arc::new(AtomicBool::new(true));
                     let force_sw_atom = Arc::new(AtomicBool::new(false));
+                    let seq_atom = Arc::new(AtomicU32::new(0));
+                    let prev_thread = rs.capture_thread.take();
+                    rs.capture_stop.store(true, Ordering::SeqCst);
                     rs.capture_stop = stop_flag.clone();
                     rs.capture_quality = q_atom.clone();
                     rs.force_keyframe = kf_atom.clone();
                     rs.force_h264_sw = force_sw_atom.clone();
+                    rs.share_seq = seq_atom.clone();
+                    rs.active_share_source = Some(src.clone());
+                    rs.active_share_negotiated = Some(neg.clone());
                     rs.adaptive = AdaptiveVideoController::new(Instant::now());
                     rs.last_codec = neg.codec;
                     rs.last_enc_hw = neg.encode_hw;
@@ -11158,6 +11940,33 @@ fn run() -> Result<()> {
                     rs.capture_backend.clear();
                     rs.last_diag_error.clear();
                     rs.diag_summary.clear();
+                    if let Some(store) = rs.audit_store.clone() {
+                        let peer_short = tp.short_hex();
+                        let entry = RemoteAuditEntry {
+                            id: 0,
+                            session_id: sid,
+                            peer_id_full: tp.to_string(),
+                            peer_short_id: peer_short,
+                            peer_nick: pnick.clone(),
+                            role: "sharer".to_string(),
+                            access_level: RemoteControlPermissions::view_only()
+                                .access_code()
+                                .to_string(),
+                            allow_input: false,
+                            allow_clipboard: false,
+                            started_at_ms: now_unix_ms(),
+                            ended_at_ms: None,
+                            duration_secs: 0,
+                            stop_reason: String::new(),
+                        };
+                        match store.record_remote_session_start(&entry) {
+                            Ok(row_id) if row_id > 0 => rs.active_audit_row_id = Some(row_id),
+                            Ok(_) => {}
+                            Err(err) => {
+                                warn!(error = %err, "No se pudo registrar inicio de sesión compartida");
+                            }
+                        }
+                    }
                     Some(Ok((
                         sid,
                         tp,
@@ -11168,6 +11977,8 @@ fn run() -> Result<()> {
                         q_atom,
                         kf_atom,
                         force_sw_atom,
+                        seq_atom,
+                        prev_thread,
                     )))
                 });
                 match prep {
@@ -11181,6 +11992,8 @@ fn run() -> Result<()> {
                         q_atom,
                         kf_atom,
                         force_sw_atom,
+                        seq_atom,
+                        prev_thread,
                     ))) => {
                         set_remote_stop_hotkey_active(true);
                         ui.set_remote_active(true);
@@ -11192,6 +12005,10 @@ fn run() -> Result<()> {
                             && let Some(ref tc) = rs.tray
                         {
                             tc.set_remote_sharing(Some(pnick.clone()));
+                        }
+                        if let Some(store) = rem_r.lock().ok().and_then(|rs| rs.audit_store.clone())
+                        {
+                            sync_remote_audit_to_ui(&ui, &store);
                         }
                         let (pill_x, pill_y, pill_min, pill_dark, show_ind) = cfg_r
                             .lock()
@@ -11247,6 +12064,23 @@ fn run() -> Result<()> {
                                             }
                                         });
                                     }
+                                    LayeredPillEvent::RevokeControlClicked => {
+                                        let u = ui_lp.clone();
+                                        let r = rem_lp.clone();
+                                        let p = p2p_lp.clone();
+                                        let rt_e = rt_lp.clone();
+                                        let _ = slint::invoke_from_event_loop(move || {
+                                            if let Some(ui) = u.upgrade() {
+                                                revoke_remote_control_clean(
+                                                    &ui,
+                                                    &r,
+                                                    &p,
+                                                    &rt_e,
+                                                    "Control detenido desde la píldora flotante",
+                                                );
+                                            }
+                                        });
+                                    }
                                     LayeredPillEvent::Moved { x, y } => {
                                         if let Ok(mut c) = cfg_lp.lock() {
                                             c.remote.pill_x = Some(x);
@@ -11266,6 +12100,7 @@ fn run() -> Result<()> {
                                 let pill = make_pill();
                                 pill.set_peer_nick(pnick.clone().into());
                                 pill.set_duration_text("00:00".into());
+                                pill.set_control_active(false);
                                 pill.set_pill_minimized(pill_min);
                                 let _ = pill.show();
                                 slint::Timer::single_shot(Duration::from_millis(40), move || {
@@ -11279,6 +12114,20 @@ fn run() -> Result<()> {
                             hide_layered_pill();
                         }
                         let fallback_note = neg.fallback_notice.clone();
+                        let monitors = enumerate_monitors();
+                        let mon_layout = if src.kind == RemoteSourceKind::Monitor
+                            && monitors.len() > 1
+                        {
+                            let count = monitors.len().min(u8::MAX as usize) as u8;
+                            let active_idx = monitors
+                                .iter()
+                                .position(|m| m.id == src.id)
+                                .unwrap_or(0)
+                                .min(u8::MAX as usize) as u8;
+                            Some((count, active_idx))
+                        } else {
+                            None
+                        };
                         let hc = p2p_r.clone();
                         let sc = sharer_caps;
                         let neg_send = neg.clone();
@@ -11296,6 +12145,18 @@ fn run() -> Result<()> {
                                     },
                                 })
                                 .await;
+                            if let Some((monitor_count, active_index)) = mon_layout {
+                                let _ = hc
+                                    .send_command(NetCommand::SendRemoteControl {
+                                        target_peer: tp,
+                                        payload: RemoteControlPayload::MonitorLayout {
+                                            session_id: sid,
+                                            monitor_count,
+                                            active_index,
+                                        },
+                                    })
+                                    .await;
+                            }
                             if let Some(message) = note_send {
                                 let _ = hc
                                     .send_command(NetCommand::SendRemoteControl {
@@ -11311,7 +12172,7 @@ fn run() -> Result<()> {
                         if let Some(note) = fallback_note {
                             system_chat(&ui, "Asistencia remota", note);
                         }
-                        spawn_remote_capture_thread(RemoteCaptureLaunch {
+                        let cap_handle = spawn_remote_capture_thread(RemoteCaptureLaunch {
                             session_id: sid,
                             target_peer: tp,
                             source: src,
@@ -11320,11 +12181,16 @@ fn run() -> Result<()> {
                             quality_atom: q_atom,
                             force_keyframe: kf_atom,
                             force_h264_sw: force_sw_atom,
+                            seq_atom,
+                            prev_thread,
                             p2p: p2p_r.clone(),
                             rt_handle: rt_r.clone(),
                             remote_arc: rem_r.clone(),
                             ui_weak: ui_w.clone(),
                         });
+                        if let Ok(mut rs) = rem_r.lock() {
+                            rs.capture_thread = cap_handle;
+                        }
                         system_chat(
                             &ui,
                             "Asistencia remota",
@@ -11402,6 +12268,13 @@ fn run() -> Result<()> {
                 vw.set_quality_index(ui.get_remote_viewer_quality_index());
                 vw.set_fit_mode(ui.get_remote_viewer_fit());
                 vw.set_zoom_level(ui.get_remote_viewer_zoom());
+                vw.set_control_active(ui.get_remote_control_active());
+                vw.set_control_pending(ui.get_remote_control_pending());
+                vw.set_clipboard_allowed(ui.get_remote_clipboard_allowed());
+                vw.set_clipboard_auto_sync(ui.get_remote_clipboard_auto_sync());
+                vw.set_input_captured(false);
+                vw.set_control_banner(ui.get_remote_control_banner());
+                vw.set_multi_monitor(ui.get_remote_multi_monitor());
                 let _ = vw.show();
                 let (mat, is_dark) = cfg_r
                     .lock()
@@ -11518,7 +12391,334 @@ fn run() -> Result<()> {
                 }
             });
         }
+
+        {
+            let ui_w = main_window.as_weak();
+            let rem_r = remote_state.clone();
+            let p2p_r = p2p_handle.clone();
+            let rt_r = rt.handle().clone();
+            main_window.on_remote_accept_control_clicked(move |allow_clipboard| {
+                let Some(ui) = ui_w.upgrade() else {
+                    return;
+                };
+                ui.set_remote_control_consent_visible(false);
+                ui.set_remote_control_allow_clipboard(false);
+                let perms = RemoteControlPermissions {
+                    allow_input: true,
+                    allow_clipboard,
+                };
+                let granted = rem_r.lock().ok().and_then(|mut rs| {
+                    let sid = rs.ctrl.active_session_id()?;
+                    let tp = rs.active_peer_id?;
+                    match rs.ctrl.grant_control_incoming(sid, perms, Instant::now()) {
+                        Ok((pnick, gperms)) => {
+                            if let (Some(row_id), Some(store)) =
+                                (rs.active_audit_row_id, rs.audit_store.clone())
+                                && let Err(err) = store.update_remote_session_permissions(
+                                    row_id,
+                                    gperms.access_code(),
+                                    gperms.allow_input,
+                                    gperms.allow_clipboard,
+                                )
+                            {
+                                warn!(error = %err, "No se pudo actualizar auditoría al conceder control");
+                            }
+                            Some(Ok((sid, tp, pnick, gperms, rs.audit_store.clone())))
+                        }
+                        Err(e) => Some(Err(e)),
+                    }
+                });
+                match granted {
+                    Some(Ok((sid, tp, pnick, gperms, store_opt))) => {
+                        set_remote_control_brake_hotkey_active(true);
+                        ui.set_remote_control_active(true);
+                        ui.set_remote_clipboard_allowed(gperms.allow_clipboard);
+                        if let Ok(mut rs) = rem_r.lock() {
+                            rs.clipboard_tracker.reset();
+                            rs.clipboard_auto_sync = false;
+                            if let Some(p) = rs.pill_weak.clone().and_then(|x| x.upgrade()) {
+                                p.set_control_active(true);
+                            }
+                        }
+                        if ui.get_remote_is_sharing() && ui.get_remote_active() {
+                            let pill_peer = ui.get_remote_share_peer().to_string();
+                            let dur = ui.get_remote_share_duration().to_string();
+                            let pill_dark = match ui.get_settings().theme_index {
+                                2 => true,
+                                1 => false,
+                                _ => is_windows_dark_mode(),
+                            };
+                            update_layered_pill(&pill_peer, &dur, pill_dark, true);
+                        }
+                        if let Some(store) = store_opt {
+                            sync_remote_audit_to_ui(&ui, &store);
+                        }
+                        let hc = p2p_r.clone();
+                        let auth_input = if gperms.allow_input {
+                            Some((tp, sid))
+                        } else {
+                            None
+                        };
+                        rt_r.spawn(async move {
+                            let _ = hc
+                                .send_command(NetCommand::SetAuthorizedRemoteInput(auth_input))
+                                .await;
+                            let _ = hc
+                                .send_command(NetCommand::SendRemoteControl {
+                                    target_peer: tp,
+                                    payload: RemoteControlPayload::ControlGrant {
+                                        session_id: sid,
+                                        allow_input: gperms.allow_input,
+                                        allow_clipboard: gperms.allow_clipboard,
+                                    },
+                                })
+                                .await;
+                        });
+                        system_chat(
+                            &ui,
+                            "Asistencia remota",
+                            format!(
+                                "Control remoto concedido a {pnick} ({}). Pulsa Ctrl+Alt+Shift+L para frenar el control o Ctrl+Alt+Fin para detener la sesión.",
+                                gperms.summary_label()
+                            ),
+                        );
+                    }
+                    Some(Err(e)) => system_chat(&ui, "Asistencia remota", e),
+                    None => {}
+                }
+            });
+        }
+
+        {
+            let ui_w = main_window.as_weak();
+            let rem_r = remote_state.clone();
+            let p2p_r = p2p_handle.clone();
+            let rt_r = rt.handle().clone();
+            main_window.on_remote_reject_control_clicked(move || {
+                let Some(ui) = ui_w.upgrade() else {
+                    return;
+                };
+                ui.set_remote_control_consent_visible(false);
+                ui.set_remote_control_allow_clipboard(false);
+                ui.set_remote_control_pending(false);
+                ui.set_remote_clipboard_allowed(false);
+                ui.set_remote_clipboard_auto_sync(false);
+                set_remote_control_brake_hotkey_active(false);
+                let info = rem_r.lock().ok().and_then(|mut rs| {
+                    rs.input_injector.release_all_pressed();
+                    rs.input_injector.clear_elevation_state();
+                    rs.clipboard_tracker.reset();
+                    rs.clipboard_auto_sync = false;
+                    rs.control_pending = false;
+                    let sid = rs.ctrl.active_session_id()?;
+                    let tp = rs.active_peer_id?;
+                    rs.ctrl.revoke_control(sid)?;
+                    Some((sid, tp))
+                });
+                if let Some((sid, tp)) = info {
+                    let hc = p2p_r.clone();
+                    rt_r.spawn(async move {
+                        let _ = hc
+                            .send_command(NetCommand::SetAuthorizedRemoteInput(None))
+                            .await;
+                        let _ = hc
+                            .send_command(NetCommand::SendRemoteControl {
+                                target_peer: tp,
+                                payload: RemoteControlPayload::ControlRevoke {
+                                    session_id: sid,
+                                    reason: "Solicitud de control rechazada".to_string(),
+                                },
+                            })
+                            .await;
+                    });
+                }
+                system_chat(
+                    &ui,
+                    "Asistencia remota",
+                    "Solicitud de control remoto rechazada. La sesión sigue en Solo ver."
+                        .to_string(),
+                );
+            });
+        }
+
+        {
+            let ui_w = main_window.as_weak();
+            let rem_r = remote_state.clone();
+            let p2p_r = p2p_handle.clone();
+            let rt_r = rt.handle().clone();
+            main_window.on_remote_revoke_control_clicked(move || {
+                let Some(ui) = ui_w.upgrade() else {
+                    return;
+                };
+                revoke_remote_control_clean(
+                    &ui,
+                    &rem_r,
+                    &p2p_r,
+                    &rt_r,
+                    "Control revocado por el usuario",
+                );
+            });
+        }
+
+        {
+            let ui_w = main_window.as_weak();
+            let rem_r = remote_state.clone();
+            let p2p_r = p2p_handle.clone();
+            let rt_r = rt.handle().clone();
+            main_window.on_remote_request_control_clicked(move || {
+                if let Some(ui) = ui_w.upgrade() {
+                    handle_remote_request_control(&ui, &rem_r, &p2p_r, &rt_r);
+                }
+            });
+        }
+
+        {
+            let rem_r = remote_state.clone();
+            let p2p_r = p2p_handle.clone();
+            let rt_r = rt.handle().clone();
+            main_window.on_remote_switch_monitor_clicked(move || {
+                handle_remote_switch_monitor(&rem_r, &p2p_r, &rt_r);
+            });
+        }
+
+        {
+            let ui_w = main_window.as_weak();
+            let rem_r = remote_state.clone();
+            let p2p_r = p2p_handle.clone();
+            let rt_r = rt.handle().clone();
+            main_window.on_remote_send_clipboard_clicked(move || {
+                if let Some(ui) = ui_w.upgrade() {
+                    send_remote_clipboard_if_changed(&ui, &rem_r, &p2p_r, &rt_r, true);
+                }
+            });
+        }
+
+        {
+            let rem_r = remote_state.clone();
+            main_window.on_remote_toggle_clipboard_auto_clicked(move |enabled| {
+                let vw = rem_r.lock().ok().and_then(|mut rs| {
+                    rs.clipboard_auto_sync =
+                        enabled && rs.ctrl.active_permissions().allow_clipboard;
+                    rs.viewer_weak.clone()
+                });
+                if let Some(w) = vw.and_then(|x| x.upgrade()) {
+                    w.set_clipboard_auto_sync(enabled);
+                }
+            });
+        }
+
+        {
+            let rem_r = remote_state.clone();
+            let p2p_r = p2p_handle.clone();
+            let rt_r = rt.handle().clone();
+            main_window.on_remote_send_combo_clicked(move |combo_id| {
+                handle_remote_send_combo(&rem_r, &p2p_r, &rt_r, &combo_id);
+            });
+        }
+
+        {
+            let rem_r = remote_state.clone();
+            let p2p_r = p2p_handle.clone();
+            let rt_r = rt.handle().clone();
+            main_window.on_remote_release_capture_clicked(move || {
+                send_remote_release_all(&rem_r, &p2p_r, &rt_r);
+            });
+        }
+
+        {
+            let ui_w = main_window.as_weak();
+            let rem_r = remote_state.clone();
+            let p2p_r = p2p_handle.clone();
+            let rt_r = rt.handle().clone();
+            main_window.on_remote_pointer_moved(move |x, y, w, h| {
+                if let Some(ui) = ui_w.upgrade() {
+                    handle_remote_pointer_moved(&ui, &rem_r, &p2p_r, &rt_r, x, y, w, h);
+                }
+            });
+        }
+
+        {
+            let ui_w = main_window.as_weak();
+            let rem_r = remote_state.clone();
+            let p2p_r = p2p_handle.clone();
+            let rt_r = rt.handle().clone();
+            main_window.on_remote_pointer_button(move |btn, pressed, x, y, w, h| {
+                if let Some(ui) = ui_w.upgrade() {
+                    handle_remote_pointer_button(
+                        &ui, &rem_r, &p2p_r, &rt_r, &btn, pressed, x, y, w, h,
+                    );
+                }
+            });
+        }
+
+        {
+            let rem_r = remote_state.clone();
+            let p2p_r = p2p_handle.clone();
+            let rt_r = rt.handle().clone();
+            main_window.on_remote_pointer_wheel(move |dx, dy| {
+                handle_remote_pointer_wheel(&rem_r, &p2p_r, &rt_r, dx, dy);
+            });
+        }
+
+        {
+            let rem_r = remote_state.clone();
+            let p2p_r = p2p_handle.clone();
+            let rt_r = rt.handle().clone();
+            main_window.on_remote_key_event(move |code, pressed| {
+                handle_remote_key_event(&rem_r, &p2p_r, &rt_r, &code, pressed);
+            });
+        }
     }
+
+    let _remote_move_flush_timer = {
+        let timer = slint::Timer::default();
+        let flag = remote_state
+            .lock()
+            .map(|rs| rs.pending_move_flush.clone())
+            .unwrap_or_else(|_| Arc::new(AtomicBool::new(false)));
+        let rem_m = remote_state.clone();
+        let p2p_m = p2p_handle.clone();
+        let rt_m = rt.handle().clone();
+        timer.start(
+            slint::TimerMode::Repeated,
+            Duration::from_millis(16),
+            move || {
+                if !flag.load(Ordering::Acquire) {
+                    return;
+                }
+                let now = Instant::now();
+                let batch = rem_m.lock().ok().and_then(|mut rs| {
+                    if !matches!(rs.ctrl.state(), RemoteSessionState::ActiveViewing { .. })
+                        || !rs.ctrl.active_permissions().allow_input
+                    {
+                        rs.input_coalescer.clear();
+                        rs.pending_move_flush.store(false, Ordering::Release);
+                        return None;
+                    }
+                    let sid = rs.ctrl.active_session_id()?;
+                    let tp = rs.active_peer_id?;
+                    let out = rs.input_coalescer.flush_pending_move(now);
+                    rs.pending_move_flush
+                        .store(rs.input_coalescer.has_pending_move(), Ordering::Release);
+                    out.map(|(seq, events)| (sid, tp, seq, events))
+                });
+                if let Some((sid, tp, seq, events)) = batch {
+                    let hc = p2p_m.clone();
+                    rt_m.spawn(async move {
+                        let _ = hc
+                            .send_command(NetCommand::SendRemoteInput {
+                                target_peer: tp,
+                                session_id: sid,
+                                seq,
+                                events,
+                            })
+                            .await;
+                    });
+                }
+            },
+        );
+        timer
+    };
 
     let _remote_timer = {
         let timer = slint::Timer::default();
@@ -11534,117 +12734,156 @@ fn run() -> Result<()> {
                     return;
                 };
                 let now = Instant::now();
-                let (expired, rem_secs, share_info, stats_info, wd_event) = if let Ok(mut rs) =
-                    rem_t.lock()
-                {
-                    if rs.ctrl.is_idle() {
-                        return;
-                    }
-                    let exp = rs.ctrl.expire_if_needed(now);
-                    let secs = rs.ctrl.remaining_request_secs(now);
-                    let sh = match rs.ctrl.state() {
-                        RemoteSessionState::ActiveSharing { started_at, .. } => Some((
-                            format_duration_mmss(now.duration_since(*started_at).as_secs()),
-                            rs.pill_weak.clone(),
-                            rs.show_indicator,
-                        )),
-                        _ => None,
-                    };
-                    let st = match rs.ctrl.state() {
-                        RemoteSessionState::ActiveViewing { .. } => {
-                            let base_label = if rs.rx_frames == 0 && rs.drops.total() == 0 {
-                                format_remote_stats(
-                                    rs.last_codec,
-                                    rs.last_enc_hw,
-                                    rs.last_dec_hw,
-                                    &rs.last_res_label,
-                                    rs.last_fps,
-                                    0,
-                                )
-                            } else {
-                                format_remote_stats_detailed(RemoteStatsDetailInput {
-                                    codec: rs.last_codec,
-                                    enc_hw: rs.last_enc_hw,
-                                    dec_hw: rs.last_dec_hw,
-                                    res_label: &rs.last_res_label,
-                                    real_fps: rs.last_fps,
-                                    rx_frames: rs.rx_frames,
-                                    decoded_frames: rs.decoded_frames,
-                                    drops: rs.drops,
-                                })
-                            };
-                            let label = if rs.probe_summary.is_empty() {
-                                base_label
-                            } else {
-                                format!("{base_label} · {}", rs.probe_summary)
-                            };
-                            if label != rs.last_stats_text {
-                                rs.last_stats_text = label.clone();
-                                Some((label, rs.viewer_weak.clone()))
-                            } else {
-                                None
-                            }
+                let (
+                    expired,
+                    rem_secs,
+                    ctrl_exp,
+                    ctrl_rem_secs,
+                    share_info,
+                    stats_info,
+                    wd_event,
+                    elev_event,
+                ) =
+                    if let Ok(mut rs) = rem_t.lock() {
+                        if rs.ctrl.is_idle() {
+                            return;
                         }
-                        _ => None,
-                    };
-                    let wd_ev = if let RemoteSessionState::ActiveViewing { session_id, .. } =
-                        rs.ctrl.state()
-                    {
-                        let sid = *session_id;
-                        let tp_opt = rs.active_peer_id;
-                        let action = rs
-                            .first_frame_watchdog
-                            .as_mut()
-                            .map(|w| w.poll(now))
-                            .unwrap_or(WatchdogAction::None);
-                        match (action, tp_opt) {
-                            (WatchdogAction::RequestKeyframe, Some(tp)) => Some((
-                                sid,
-                                tp,
-                                WatchdogAction::RequestKeyframe,
-                                rs.viewer_weak.clone(),
+                        let exp = rs.ctrl.expire_if_needed(now);
+                        let ctrl_exp = rs.ctrl.expire_control_if_needed(now);
+                        let ctrl_secs = rs.ctrl.remaining_control_request_secs(now);
+                        let secs = rs.ctrl.remaining_request_secs(now);
+                        let sh = match rs.ctrl.state() {
+                            RemoteSessionState::ActiveSharing { started_at, .. } => Some((
+                                format_duration_mmss(now.duration_since(*started_at).as_secs()),
+                                rs.pill_weak.clone(),
+                                rs.show_indicator,
+                                rs.ctrl.active_permissions().allow_input,
                             )),
-                            (WatchdogAction::RenegotiateH264, Some(tp)) => {
-                                rs.last_codec = VideoCodec::H264;
-                                rs.last_enc_hw = false;
-                                rs.last_dec_hw = false;
-                                rs.expected_seq = 0;
-                                rs.rx_frames = 0;
-                                rs.rx_keyframes = 0;
-                                rs.decoded_frames = 0;
-                                rs.decode_none = 0;
-                                rs.decode_errors = 0;
-                                rs.drops = RemoteDropStats::default();
-                                rs.decode_ms_ema = 0.0;
-                                rs.decode_warmup_frames = 0;
-                                rs.decoded_slot = StaleFrameSlot::default();
-                                rs.decode_queue.clear();
-                                rs.last_diag_error =
-                                    "Sin imagen tras 6 s; renegociando a H.264 SW".to_string();
-                                if let Ok(mut dec) = rs.decoder.lock() {
-                                    *dec = Some(RemoteDecoderPipeline::new(
-                                        VideoCodec::H264,
-                                        false,
-                                        1280,
-                                        720,
-                                    ));
+                            _ => None,
+                        };
+                        let st = match rs.ctrl.state() {
+                            RemoteSessionState::ActiveViewing { .. } => {
+                                let base_label = if rs.rx_frames == 0 && rs.drops.total() == 0 {
+                                    format_remote_stats(
+                                        rs.last_codec,
+                                        rs.last_enc_hw,
+                                        rs.last_dec_hw,
+                                        &rs.last_res_label,
+                                        rs.last_fps,
+                                        0,
+                                    )
+                                } else {
+                                    format_remote_stats_detailed(RemoteStatsDetailInput {
+                                        codec: rs.last_codec,
+                                        enc_hw: rs.last_enc_hw,
+                                        dec_hw: rs.last_dec_hw,
+                                        res_label: &rs.last_res_label,
+                                        real_fps: rs.last_fps,
+                                        rx_frames: rs.rx_frames,
+                                        decoded_frames: rs.decoded_frames,
+                                        drops: rs.drops,
+                                    })
+                                };
+                                let telemetry = format_remote_telemetry_suffix(
+                                    rs.last_rtt_ms,
+                                    (rs.decode_ms_ema.max(0.0) * 10.0).round() as u32,
+                                    rs.adaptive.level(),
+                                );
+                                let mut label = base_label;
+                                if !telemetry.is_empty() {
+                                    label = format!("{label} · {telemetry}");
                                 }
-                                Some((
-                                    sid,
-                                    tp,
-                                    WatchdogAction::RenegotiateH264,
-                                    rs.viewer_weak.clone(),
-                                ))
+                                if !rs.probe_summary.is_empty() {
+                                    label = format!("{label} · {}", rs.probe_summary);
+                                }
+                                if label != rs.last_stats_text {
+                                    rs.last_stats_text = label.clone();
+                                    Some((label, rs.viewer_weak.clone()))
+                                } else {
+                                    None
+                                }
                             }
                             _ => None,
-                        }
+                        };
+                        let wd_ev =
+                            if let RemoteSessionState::ActiveViewing { session_id, .. } =
+                                rs.ctrl.state()
+                            {
+                                let sid = *session_id;
+                                let tp_opt = rs.active_peer_id;
+                                let action = rs
+                                    .first_frame_watchdog
+                                    .as_mut()
+                                    .map(|w| w.poll(now))
+                                    .unwrap_or(WatchdogAction::None);
+                                match (action, tp_opt) {
+                                    (WatchdogAction::RequestKeyframe, Some(tp)) => Some((
+                                        sid,
+                                        tp,
+                                        WatchdogAction::RequestKeyframe,
+                                        rs.viewer_weak.clone(),
+                                    )),
+                                    (WatchdogAction::RenegotiateH264, Some(tp)) => {
+                                        rs.last_codec = VideoCodec::H264;
+                                        rs.last_enc_hw = false;
+                                        rs.last_dec_hw = false;
+                                        rs.expected_seq = 0;
+                                        rs.rx_frames = 0;
+                                        rs.rx_keyframes = 0;
+                                        rs.decoded_frames = 0;
+                                        rs.decode_none = 0;
+                                        rs.decode_errors = 0;
+                                        rs.drops = RemoteDropStats::default();
+                                        rs.decode_ms_ema = 0.0;
+                                        rs.decode_warmup_frames = 0;
+                                        rs.decoded_slot = StaleFrameSlot::default();
+                                        rs.decode_queue.clear();
+                                        rs.last_diag_error =
+                                            "Sin imagen tras 6 s; renegociando a H.264 SW"
+                                                .to_string();
+                                        if let Ok(mut dec) = rs.decoder.lock() {
+                                            *dec = Some(RemoteDecoderPipeline::new(
+                                                VideoCodec::H264,
+                                                false,
+                                                1280,
+                                                720,
+                                            ));
+                                        }
+                                        Some((
+                                            sid,
+                                            tp,
+                                            WatchdogAction::RenegotiateH264,
+                                            rs.viewer_weak.clone(),
+                                        ))
+                                    }
+                                    _ => None,
+                                }
+                            } else {
+                                None
+                            };
+                        let elev_ev = if matches!(
+                            rs.ctrl.state(),
+                            RemoteSessionState::ActiveSharing { .. }
+                        ) && rs.ctrl.active_permissions().allow_input
+                        {
+                            if rs.input_injector.poll_watchdog(now) {
+                                warn!("Watchdog de entrada remota: teclas/botones retenidos liberados tras inactividad");
+                            }
+                            let prev_reason = rs.input_injector.last_elevation_reason();
+                            rs.input_injector
+                                .poll_elevation_state()
+                                .and_then(|new_reason| {
+                                    let sid = rs.ctrl.active_session_id()?;
+                                    let tp = rs.active_peer_id?;
+                                    Some((sid, tp, new_reason, prev_reason))
+                                })
+                        } else {
+                            None
+                        };
+                        (exp, secs, ctrl_exp, ctrl_secs, sh, st, wd_ev, elev_ev)
                     } else {
-                        None
+                        return;
                     };
-                    (exp, secs, sh, st, wd_ev)
-                } else {
-                    return;
-                };
                 if expired.is_some() {
                     stop_remote_session_clean(
                         &ui,
@@ -11661,10 +12900,30 @@ fn run() -> Result<()> {
                     );
                     return;
                 }
+                if ctrl_exp.is_some() {
+                    if let Ok(mut rs) = rem_t.lock() {
+                        rs.control_pending = false;
+                        if let Some(w) = rs.viewer_weak.clone().and_then(|x| x.upgrade()) {
+                            w.set_control_pending(false);
+                        }
+                    }
+                    ui.set_remote_control_consent_visible(false);
+                    ui.set_remote_control_allow_clipboard(false);
+                    ui.set_remote_control_pending(false);
+                    system_chat(
+                        &ui,
+                        "Asistencia remota",
+                        "La solicitud de control remoto expiró. La sesión sigue en Solo ver."
+                            .to_string(),
+                    );
+                }
                 if ui.get_remote_consent_visible() {
                     ui.set_remote_consent_secs(rem_secs as i32);
                 }
-                if let Some((dur, pw, show_ind)) = share_info {
+                if ui.get_remote_control_consent_visible() {
+                    ui.set_remote_control_consent_secs(ctrl_rem_secs as i32);
+                }
+                if let Some((dur, pw, show_ind, ctrl_active)) = share_info {
                     ui.set_remote_share_duration(dur.clone().into());
                     if show_ind {
                         let pill_peer = ui.get_remote_share_peer().to_string();
@@ -11673,11 +12932,43 @@ fn run() -> Result<()> {
                             1 => false,
                             _ => is_windows_dark_mode(),
                         };
-                        update_layered_pill(&pill_peer, &dur, pill_dark);
+                        update_layered_pill(&pill_peer, &dur, pill_dark, ctrl_active);
                         if let Some(p) = pw.and_then(|x| x.upgrade()) {
                             p.set_duration_text(dur.into());
+                            p.set_control_active(ctrl_active);
                         }
                     }
+                }
+                if rem_t
+                    .lock()
+                    .ok()
+                    .is_some_and(|rs| rs.clipboard_auto_sync && rs.ctrl.active_permissions().allow_clipboard)
+                {
+                    send_remote_clipboard_if_changed(&ui, &rem_t, &p2p_t, &rt_t, false);
+                }
+                if let Some((sid, tp, new_reason, prev_reason)) = elev_event {
+                    let (active, reason, banner) = match new_reason {
+                        Some(r) => (true, r, r.user_message().to_string()),
+                        None => (
+                            false,
+                            prev_reason.unwrap_or(RemoteElevationReason::ElevatedForegroundWindow),
+                            String::new(),
+                        ),
+                    };
+                    set_remote_banner_both(&ui, &rem_t, &banner);
+                    let hc = p2p_t.clone();
+                    rt_t.spawn(async move {
+                        let _ = hc
+                            .send_command(NetCommand::SendRemoteControl {
+                                target_peer: tp,
+                                payload: RemoteControlPayload::ElevationWarning {
+                                    session_id: sid,
+                                    active,
+                                    reason,
+                                },
+                            })
+                            .await;
+                    });
                 }
                 if let Some((label, vw)) = stats_info {
                     ui.set_remote_viewer_stats(label.clone().into());
@@ -11871,6 +13162,8 @@ fn run() -> Result<()> {
                                     } else {
                                         rs.last_fps
                                     };
+                                    let rtt_now = p2p_dec.peer_rtt_ms(&from_peer);
+                                    rs.last_rtt_ms = rtt_now;
                                     rs.last_feedback_sent = Some(now_fb);
                                     Some((
                                         from_peer,
@@ -11883,7 +13176,7 @@ fn run() -> Result<()> {
                                             queue_len: u32::try_from(rs.decode_queue.len())
                                                 .unwrap_or(u32::MAX),
                                             dropped_total: rs.drops.total(),
-                                            rtt_ms: p2p_dec.peer_rtt_ms(&from_peer),
+                                            rtt_ms: rtt_now,
                                         },
                                     ))
                                 } else {
@@ -11973,6 +13266,8 @@ fn run() -> Result<()> {
                                             rs.fps_window_frames = 0;
                                             rs.fps_window_start = Instant::now();
                                         }
+                                        rs.last_frame_w = w;
+                                        rs.last_frame_h = h;
                                         rs.last_res_label = format!("{w}x{h}");
                                         (rs.viewer_detached, rs.viewer_weak.clone())
                                     } else {
@@ -14276,6 +15571,11 @@ fn run() -> Result<()> {
                                     let hc_auth = p2p_ui.clone();
                                     rt_ui.spawn(async move {
                                         let _ = hc_auth
+                                            .send_command(NetCommand::SetAuthorizedRemoteInput(
+                                                None,
+                                            ))
+                                            .await;
+                                        let _ = hc_auth
                                             .send_command(NetCommand::SetAuthorizedRemoteSession(
                                                 None,
                                             ))
@@ -14365,12 +15665,60 @@ fn run() -> Result<()> {
                                                     negotiated.target_height,
                                                 ));
                                             }
+                                            rs.last_frame_w = negotiated.target_width;
+                                            rs.last_frame_h = negotiated.target_height;
+                                            rs.clipboard_tracker.reset();
+                                            rs.input_coalescer.clear();
+                                            rs.clipboard_auto_sync = false;
+                                            rs.control_pending = false;
+                                            rs.viewer_quality = RemoteQuality::from_index(def_q);
+                                            rs.viewer_monitor_count = 0;
+                                            rs.viewer_monitor_idx = 0;
                                             rs.viewer_detached = false;
+                                            if let Some(store) = rs.audit_store.clone() {
+                                                let entry = RemoteAuditEntry {
+                                                    id: 0,
+                                                    session_id,
+                                                    peer_id_full: from_peer.to_string(),
+                                                    peer_short_id: from_peer.short_hex(),
+                                                    peer_nick: from_nick.clone(),
+                                                    role: "viewer".to_string(),
+                                                    access_level:
+                                                        RemoteControlPermissions::view_only()
+                                                            .access_code()
+                                                            .to_string(),
+                                                    allow_input: false,
+                                                    allow_clipboard: false,
+                                                    started_at_ms: now_unix_ms(),
+                                                    ended_at_ms: None,
+                                                    duration_secs: 0,
+                                                    stop_reason: String::new(),
+                                                };
+                                                match store.record_remote_session_start(&entry) {
+                                                    Ok(row_id) if row_id > 0 => {
+                                                        rs.active_audit_row_id = Some(row_id);
+                                                    }
+                                                    Ok(_) => {}
+                                                    Err(err) => {
+                                                        warn!(
+                                                            error = %err,
+                                                            "No se pudo registrar inicio de sesión remota"
+                                                        );
+                                                    }
+                                                }
+                                            }
                                         }
                                         r.is_ok()
                                     })
                                     .unwrap_or(false);
                                 if ok {
+                                    if let Some(store) = remote_ui
+                                        .lock()
+                                        .ok()
+                                        .and_then(|rs| rs.audit_store.clone())
+                                    {
+                                        sync_remote_audit_to_ui(&ui, &store);
+                                    }
                                     let hc_auth = p2p_ui.clone();
                                     rt_ui.spawn(async move {
                                         let _ = hc_auth
@@ -14401,6 +15749,13 @@ fn run() -> Result<()> {
                                     );
                                     ui.set_remote_viewer_show_stats(show_stats);
                                     ui.set_remote_viewer_quality_index(def_q);
+                                    ui.set_remote_control_active(false);
+                                    ui.set_remote_control_pending(false);
+                                    ui.set_remote_clipboard_allowed(false);
+                                    ui.set_remote_clipboard_auto_sync(false);
+                                    ui.set_remote_input_captured(false);
+                                    ui.set_remote_multi_monitor(false);
+                                    ui.set_remote_control_banner("".into());
                                     system_chat(
                                         &ui,
                                         "Asistencia remota",
@@ -14533,7 +15888,59 @@ fn run() -> Result<()> {
                                     system_chat(&ui, "Asistencia remota", notice);
                                 }
                             }
-                            RemoteControlPayload::SourceChanged { .. } => {}
+                            RemoteControlPayload::SourceChanged { session_id, source } => {
+                                let updated = remote_ui.lock().ok().and_then(|mut rs| {
+                                    if !remote_matches_peer_and_session(&rs, from_peer, session_id) {
+                                        return None;
+                                    }
+                                    rs.ctrl.switch_active_source(session_id, source.clone()).ok()?;
+                                    rs.last_frame_w = source.width;
+                                    rs.last_frame_h = source.height;
+                                    rs.expected_seq = 0;
+                                    rs.decoded_slot = StaleFrameSlot::default();
+                                    rs.decode_queue.clear();
+                                    if let Some(idx_str) = source.id.strip_prefix("mon:")
+                                        && let Ok(idx) = idx_str.parse::<usize>()
+                                    {
+                                        rs.viewer_monitor_idx = idx;
+                                    }
+                                    let q_dec = rs.viewer_quality;
+                                    let dummy_neg = NegotiatedCodec {
+                                        codec: rs.last_codec,
+                                        encode_hw: rs.last_enc_hw,
+                                        decode_hw: rs.last_dec_hw,
+                                        target_width: source.width.max(320),
+                                        target_height: source.height.max(240),
+                                        target_fps: if rs.last_dec_hw { 60 } else { 30 },
+                                        bitrate_kbps: 4_000,
+                                        fallback_notice: None,
+                                    };
+                                    let (dw, dh, _, _) = q_dec.profile_limits_for_source(
+                                        &dummy_neg,
+                                        source.width,
+                                        source.height,
+                                    );
+                                    if let Ok(mut dec) = rs.decoder.lock() {
+                                        *dec = Some(RemoteDecoderPipeline::new(
+                                            rs.last_codec,
+                                            rs.last_dec_hw,
+                                            dw,
+                                            dh,
+                                        ));
+                                    }
+                                    Some((source.name, rs.viewer_weak.clone()))
+                                });
+                                if let Some((sname, vw)) = updated {
+                                    let title = format!("Viendo a {from_nick} · {sname}");
+                                    let status = format!("Monitor cambiado a {sname}");
+                                    ui.set_remote_viewer_title(title.clone().into());
+                                    ui.set_remote_viewer_status(status.clone().into());
+                                    if let Some(w) = vw.and_then(|x| x.upgrade()) {
+                                        w.set_viewer_title(title.into());
+                                        w.set_status_text(status.into());
+                                    }
+                                }
+                            }
                             RemoteControlPayload::Feedback {
                                 session_id,
                                 decoded_fps,
@@ -14578,6 +15985,559 @@ fn run() -> Result<()> {
                                             rtt_ms,
                                             "Ajuste adaptativo de vídeo remoto"
                                         );
+                                    }
+                                }
+                            }
+                            RemoteControlPayload::ControlRequest {
+                                session_id,
+                                want_clipboard,
+                            } => {
+                                let res = remote_ui.lock().ok().map(|mut rs| {
+                                    if !remote_matches_peer_and_session(&rs, from_peer, session_id)
+                                    {
+                                        return Err(
+                                            "La solicitud de control no coincide con la sesión activa."
+                                                .to_string(),
+                                        );
+                                    }
+                                    rs.ctrl.receive_control_request(
+                                        session_id,
+                                        want_clipboard,
+                                        Instant::now(),
+                                    )
+                                });
+                                match res {
+                                    Some(Ok(pnick)) => {
+                                        ui.set_remote_control_consent_initials(
+                                            avatar_initials(&pnick).into(),
+                                        );
+                                        ui.set_remote_control_consent_peer(pnick.into());
+                                        ui.set_remote_control_consent_secs(45);
+                                        // El portapapeles siempre inicia desmarcado por seguridad.
+                                        ui.set_remote_control_allow_clipboard(false);
+                                        ui.set_remote_control_consent_visible(true);
+                                    }
+                                    Some(Err(reason)) => {
+                                        let hc = p2p_ui.clone();
+                                        rt_ui.spawn(async move {
+                                            let _ = hc
+                                                .send_command(NetCommand::SendRemoteControl {
+                                                    target_peer: from_peer,
+                                                    payload: RemoteControlPayload::ControlRevoke {
+                                                        session_id,
+                                                        reason,
+                                                    },
+                                                })
+                                                .await;
+                                        });
+                                    }
+                                    None => {}
+                                }
+                            }
+                            RemoteControlPayload::ControlGrant {
+                                session_id,
+                                allow_input,
+                                allow_clipboard,
+                            } => {
+                                let perms = RemoteControlPermissions {
+                                    allow_input,
+                                    allow_clipboard,
+                                };
+                                let applied = remote_ui.lock().ok().and_then(|mut rs| {
+                                    if !remote_matches_peer_and_session(&rs, from_peer, session_id)
+                                    {
+                                        return None;
+                                    }
+                                    match rs.ctrl.apply_control_grant_on_viewer(session_id, perms) {
+                                        Ok(gperms) => {
+                                            if let (Some(row_id), Some(store)) =
+                                                (rs.active_audit_row_id, rs.audit_store.clone())
+                                                && let Err(err) = store
+                                                    .update_remote_session_permissions(
+                                                        row_id,
+                                                        gperms.access_code(),
+                                                        gperms.allow_input,
+                                                        gperms.allow_clipboard,
+                                                    )
+                                            {
+                                                warn!(
+                                                    error = %err,
+                                                    "No se pudo actualizar auditoría remota en el visor"
+                                                );
+                                            }
+                                            Some(Ok((gperms, rs.audit_store.clone())))
+                                        }
+                                        Err(e) => Some(Err(e)),
+                                    }
+                                });
+                                match applied {
+                                    Some(Ok((gperms, store_opt))) => {
+                                        let vw = remote_ui.lock().ok().and_then(|mut rs| {
+                                            rs.control_pending = false;
+                                            rs.clipboard_tracker.reset();
+                                            rs.clipboard_auto_sync = false;
+                                            rs.viewer_weak.clone()
+                                        });
+                                        ui.set_remote_control_active(gperms.allow_input);
+                                        ui.set_remote_control_pending(false);
+                                        ui.set_remote_clipboard_allowed(gperms.allow_clipboard);
+                                        ui.set_remote_clipboard_auto_sync(false);
+                                        if let Some(w) = vw.and_then(|x| x.upgrade()) {
+                                            w.set_control_active(gperms.allow_input);
+                                            w.set_control_pending(false);
+                                            w.set_clipboard_allowed(gperms.allow_clipboard);
+                                            w.set_clipboard_auto_sync(false);
+                                        }
+                                        if let Some(store) = store_opt {
+                                            sync_remote_audit_to_ui(&ui, &store);
+                                        }
+                                        system_chat(
+                                            &ui,
+                                            "Asistencia remota",
+                                            format!(
+                                                "{from_nick} concedió control remoto ({}).",
+                                                gperms.summary_label()
+                                            ),
+                                        );
+                                    }
+                                    Some(Err(err)) => {
+                                        warn!(
+                                            session_id,
+                                            error = %err,
+                                            "ControlGrant ignorado por estado inválido"
+                                        );
+                                    }
+                                    None => {}
+                                }
+                            }
+                            RemoteControlPayload::ControlRevoke { session_id, reason } => {
+                                let (revoked, vw, pw) = remote_ui
+                                    .lock()
+                                    .ok()
+                                    .map(|mut rs| {
+                                        if remote_matches_peer_and_session(
+                                            &rs, from_peer, session_id,
+                                        ) {
+                                            rs.input_injector.release_all_pressed();
+                                            rs.input_injector.clear_elevation_state();
+                                            rs.clipboard_tracker.reset();
+                                            rs.input_coalescer.clear();
+                                            rs.clipboard_auto_sync = false;
+                                            rs.control_pending = false;
+                                            let r = rs.ctrl.revoke_control(session_id).is_some();
+                                            (r, rs.viewer_weak.clone(), rs.pill_weak.clone())
+                                        } else {
+                                            (false, None, None)
+                                        }
+                                    })
+                                    .unwrap_or((false, None, None));
+                                if revoked {
+                                    let hc_in = p2p_ui.clone();
+                                    rt_ui.spawn(async move {
+                                        let _ = hc_in
+                                            .send_command(NetCommand::SetAuthorizedRemoteInput(
+                                                None,
+                                            ))
+                                            .await;
+                                    });
+                                    set_remote_control_brake_hotkey_active(false);
+                                    ui.set_remote_control_consent_visible(false);
+                                    ui.set_remote_control_allow_clipboard(false);
+                                    ui.set_remote_control_active(false);
+                                    ui.set_remote_control_pending(false);
+                                    ui.set_remote_clipboard_allowed(false);
+                                    ui.set_remote_clipboard_auto_sync(false);
+                                    ui.set_remote_input_captured(false);
+                                    ui.set_remote_control_banner("".into());
+                                    if let Some(w) = vw.and_then(|x| x.upgrade()) {
+                                        w.set_control_active(false);
+                                        w.set_control_pending(false);
+                                        w.set_clipboard_allowed(false);
+                                        w.set_clipboard_auto_sync(false);
+                                        w.set_input_captured(false);
+                                        w.set_control_banner("".into());
+                                    }
+                                    if let Some(p) = pw.and_then(|x| x.upgrade()) {
+                                        p.set_control_active(false);
+                                    }
+                                    if ui.get_remote_is_sharing() && ui.get_remote_active() {
+                                        let pill_peer = ui.get_remote_share_peer().to_string();
+                                        let dur = ui.get_remote_share_duration().to_string();
+                                        let pill_dark = match ui.get_settings().theme_index {
+                                            2 => true,
+                                            1 => false,
+                                            _ => is_windows_dark_mode(),
+                                        };
+                                        update_layered_pill(&pill_peer, &dur, pill_dark, false);
+                                    }
+                                    system_chat(
+                                        &ui,
+                                        "Asistencia remota",
+                                        format!(
+                                            "Control remoto desactivado ({reason}). La vista continúa en Solo ver."
+                                        ),
+                                    );
+                                }
+                            }
+                            RemoteControlPayload::InputEventBatch {
+                                session_id,
+                                seq,
+                                events,
+                            } => {
+                                let outcome_info = remote_ui.lock().ok().map(|mut rs| {
+                                    if !remote_matches_peer_and_session(&rs, from_peer, session_id)
+                                        || rs
+                                            .ctrl
+                                            .authorize_input_batch(&short, session_id, &events)
+                                            .is_err()
+                                    {
+                                        return (
+                                            InputInjectOutcome::RejectedNoConsent,
+                                            None,
+                                            None,
+                                        );
+                                    }
+                                    let Some(src) = rs.active_share_source.clone() else {
+                                        return (
+                                            InputInjectOutcome::IgnoredOutOfScope,
+                                            None,
+                                            None,
+                                        );
+                                    };
+                                    let prev_elev = rs.input_injector.last_elevation_reason();
+                                    let allow_input = rs.ctrl.active_permissions().allow_input;
+                                    let out = rs.input_injector.apply_authorized_batch(
+                                        &src,
+                                        allow_input,
+                                        &events,
+                                        Instant::now(),
+                                    );
+                                    let new_elev = rs.input_injector.last_elevation_reason();
+                                    (out, prev_elev, new_elev)
+                                });
+                                match outcome_info {
+                                    Some((
+                                        InputInjectOutcome::EmergencyBrakeTriggered,
+                                        _,
+                                        _,
+                                    )) => {
+                                        revoke_remote_control_clean(
+                                            &ui,
+                                            &remote_ui,
+                                            &p2p_ui,
+                                            &rt_ui,
+                                            "Freno de emergencia Ctrl+Alt+Shift+L",
+                                        );
+                                    }
+                                    Some((
+                                        InputInjectOutcome::BlockedElevation(reason),
+                                        prev_elev,
+                                        _,
+                                    )) => {
+                                        if prev_elev != Some(reason) {
+                                            set_remote_banner_both(
+                                                &ui,
+                                                &remote_ui,
+                                                reason.user_message(),
+                                            );
+                                            let hc = p2p_ui.clone();
+                                            rt_ui.spawn(async move {
+                                                let _ = hc
+                                                    .send_command(NetCommand::SendRemoteControl {
+                                                        target_peer: from_peer,
+                                                        payload:
+                                                            RemoteControlPayload::ElevationWarning {
+                                                                session_id,
+                                                                active: true,
+                                                                reason,
+                                                            },
+                                                    })
+                                                    .await;
+                                            });
+                                        }
+                                    }
+                                    Some((
+                                        InputInjectOutcome::Injected(count),
+                                        Some(prev_reason),
+                                        None,
+                                    )) => {
+                                        debug!(
+                                            session_id,
+                                            seq,
+                                            count,
+                                            "Lote de entrada remota inyectado"
+                                        );
+                                        set_remote_banner_both(&ui, &remote_ui, "");
+                                        let hc = p2p_ui.clone();
+                                        rt_ui.spawn(async move {
+                                            let _ = hc
+                                                .send_command(NetCommand::SendRemoteControl {
+                                                    target_peer: from_peer,
+                                                    payload:
+                                                        RemoteControlPayload::ElevationWarning {
+                                                            session_id,
+                                                            active: false,
+                                                            reason: prev_reason,
+                                                        },
+                                                })
+                                                .await;
+                                        });
+                                    }
+                                    Some((InputInjectOutcome::Injected(count), _, _)) => {
+                                        debug!(
+                                            session_id,
+                                            seq,
+                                            count,
+                                            "Lote de entrada remota inyectado"
+                                        );
+                                    }
+                                    Some((InputInjectOutcome::RateLimited, _, _)) => {
+                                        warn!(
+                                            session_id,
+                                            seq,
+                                            peer = %short,
+                                            "Lote de entrada remota limitado por tasa"
+                                        );
+                                    }
+                                    Some((InputInjectOutcome::IgnoredOutOfScope, _, _)) => {
+                                        debug!(
+                                            session_id,
+                                            seq,
+                                            "Entrada remota fuera de foco o ámbito de ventana"
+                                        );
+                                    }
+                                    Some((InputInjectOutcome::RejectedNoConsent, _, _)) => {
+                                        warn!(
+                                            session_id,
+                                            seq,
+                                            peer = %short,
+                                            "Lote de entrada remota rechazado sin permiso activo"
+                                        );
+                                    }
+                                    None => {}
+                                }
+                            }
+                            RemoteControlPayload::ClipboardSync { session_id, text } => {
+                                let accepted = remote_ui.lock().ok().and_then(|mut rs| {
+                                    if !remote_matches_peer_and_session(&rs, from_peer, session_id)
+                                        || rs
+                                            .ctrl
+                                            .authorize_clipboard_sync(&short, session_id, &text)
+                                            .is_err()
+                                    {
+                                        warn!(
+                                            session_id,
+                                            peer = %short,
+                                            bytes = text.len(),
+                                            "Sincronización de portapapeles remoto rechazada"
+                                        );
+                                        return None;
+                                    }
+                                    match rs.clipboard_tracker.accept_incoming(&text) {
+                                        Ok(Some(clean)) => Some(clean),
+                                        Ok(None) => None,
+                                        Err(msg) => {
+                                            warn!(session_id, peer = %short, err = msg, "Portapapeles remoto inválido");
+                                            None
+                                        }
+                                    }
+                                });
+                                if let Some(clean) = accepted {
+                                    if let Err(err) = copy_text_to_clipboard(&clean) {
+                                        warn!(error = %err, "No se pudo aplicar portapapeles remoto");
+                                    } else {
+                                        debug!(
+                                            session_id,
+                                            peer = %short,
+                                            bytes = clean.len(),
+                                            "Portapapeles remoto aplicado con anti-bucle BLAKE3"
+                                        );
+                                    }
+                                }
+                            }
+                            RemoteControlPayload::SwitchMonitorRequest {
+                                session_id,
+                                source_id,
+                            } => {
+                                let switch_plan = remote_ui.lock().ok().and_then(|mut rs| {
+                                    if !remote_matches_peer_and_session(&rs, from_peer, session_id)
+                                        || !matches!(
+                                            rs.ctrl.state(),
+                                            RemoteSessionState::ActiveSharing { .. }
+                                        )
+                                    {
+                                        return None;
+                                    }
+                                    let cur_src = rs.active_share_source.clone()?;
+                                    if cur_src.kind != RemoteSourceKind::Monitor {
+                                        return None;
+                                    }
+                                    let monitors = enumerate_monitors();
+                                    let mon_count = monitors.len().min(u8::MAX as usize) as u8;
+                                    let (next_idx, next_src) = monitors
+                                        .iter()
+                                        .enumerate()
+                                        .find(|(_, m)| m.id == source_id)
+                                        .or_else(|| {
+                                            source_id
+                                                .strip_prefix("mon:")
+                                                .and_then(|s| s.parse::<usize>().ok())
+                                                .and_then(|idx| {
+                                                    monitors.get(idx).map(|m| (idx, m))
+                                                })
+                                        })?;
+                                    let next_src = next_src.clone();
+                                    if next_src.id == cur_src.id {
+                                        return Some(Err((mon_count, next_idx as u8)));
+                                    }
+                                    rs.ctrl
+                                        .switch_active_source(session_id, next_src.clone())
+                                        .ok()?;
+                                    // Libera cualquier tecla/botón activo antes de cambiar de sistema de coordenadas.
+                                    rs.input_injector.release_all_pressed();
+                                    rs.capture_stop.store(true, Ordering::SeqCst);
+                                    let prev_thread = rs.capture_thread.take();
+                                    let stop_flag = Arc::new(AtomicBool::new(false));
+                                    let kf_atom = Arc::new(AtomicBool::new(true));
+                                    rs.capture_stop = stop_flag.clone();
+                                    rs.force_keyframe = kf_atom.clone();
+                                    let q_atom = rs.capture_quality.clone();
+                                    let force_sw_atom = rs.force_h264_sw.clone();
+                                    let seq_atom = rs.share_seq.clone();
+                                    let mut neg = rs.active_share_negotiated.clone()?;
+                                    neg.fallback_notice = None;
+                                    rs.active_share_source = Some(next_src.clone());
+                                    rs.last_diag_error.clear();
+                                    Some(Ok((
+                                        next_src,
+                                        neg,
+                                        stop_flag,
+                                        q_atom,
+                                        kf_atom,
+                                        force_sw_atom,
+                                        seq_atom,
+                                        prev_thread,
+                                        mon_count,
+                                        next_idx as u8,
+                                    )))
+                                });
+                                match switch_plan {
+                                    Some(Ok((
+                                        next_src,
+                                        neg,
+                                        stop_flag,
+                                        q_atom,
+                                        kf_atom,
+                                        force_sw_atom,
+                                        seq_atom,
+                                        prev_thread,
+                                        mon_count,
+                                        next_idx,
+                                    ))) => {
+                                        let cap_handle =
+                                            spawn_remote_capture_thread(RemoteCaptureLaunch {
+                                                session_id,
+                                                target_peer: from_peer,
+                                                source: next_src.clone(),
+                                                negotiated: neg,
+                                                stop_flag,
+                                                quality_atom: q_atom,
+                                                force_keyframe: kf_atom,
+                                                force_h264_sw: force_sw_atom,
+                                                seq_atom,
+                                                prev_thread,
+                                                p2p: p2p_ui.clone(),
+                                                rt_handle: rt_ui.clone(),
+                                                remote_arc: remote_ui.clone(),
+                                                ui_weak: ui_weak_events.clone(),
+                                            });
+                                        if let Ok(mut rs) = remote_ui.lock() {
+                                            rs.capture_thread = cap_handle;
+                                        }
+                                        let hc = p2p_ui.clone();
+                                        let s_name = next_src.name.clone();
+                                        rt_ui.spawn(async move {
+                                            let _ = hc
+                                                .send_command(NetCommand::SendRemoteControl {
+                                                    target_peer: from_peer,
+                                                    payload: RemoteControlPayload::SourceChanged {
+                                                        session_id,
+                                                        source: next_src,
+                                                    },
+                                                })
+                                                .await;
+                                            let _ = hc
+                                                .send_command(NetCommand::SendRemoteControl {
+                                                    target_peer: from_peer,
+                                                    payload: RemoteControlPayload::MonitorLayout {
+                                                        session_id,
+                                                        monitor_count: mon_count,
+                                                        active_index: next_idx,
+                                                    },
+                                                })
+                                                .await;
+                                        });
+                                        info!(
+                                            session_id,
+                                            monitor = %s_name,
+                                            "Captura DXGI reiniciada en caliente en otro monitor"
+                                        );
+                                    }
+                                    Some(Err((monitor_count, active_index))) => {
+                                        let hc = p2p_ui.clone();
+                                        rt_ui.spawn(async move {
+                                            let _ = hc
+                                                .send_command(NetCommand::SendRemoteControl {
+                                                    target_peer: from_peer,
+                                                    payload: RemoteControlPayload::MonitorLayout {
+                                                        session_id,
+                                                        monitor_count,
+                                                        active_index,
+                                                    },
+                                                })
+                                                .await;
+                                        });
+                                    }
+                                    None => {}
+                                }
+                            }
+                            RemoteControlPayload::ElevationWarning {
+                                session_id,
+                                active,
+                                reason,
+                            } => {
+                                let matched = remote_ui
+                                    .lock()
+                                    .map(|rs| {
+                                        remote_matches_peer_and_session(&rs, from_peer, session_id)
+                                    })
+                                    .unwrap_or(false);
+                                if matched {
+                                    set_remote_banner_both(
+                                        &ui,
+                                        &remote_ui,
+                                        if active { reason.user_message() } else { "" },
+                                    );
+                                }
+                            }
+                            RemoteControlPayload::MonitorLayout {
+                                session_id,
+                                monitor_count,
+                                active_index,
+                            } => {
+                                let vw_opt = remote_ui.lock().ok().and_then(|mut rs| {
+                                    if !remote_matches_peer_and_session(&rs, from_peer, session_id) {
+                                        return None;
+                                    }
+                                    rs.viewer_monitor_count = monitor_count as usize;
+                                    rs.viewer_monitor_idx = (active_index as usize)
+                                        .min(rs.viewer_monitor_count.saturating_sub(1));
+                                    Some((monitor_count > 1, rs.viewer_weak.clone()))
+                                });
+                                if let Some((multi, vw)) = vw_opt {
+                                    ui.set_remote_multi_monitor(multi);
+                                    if let Some(w) = vw.and_then(|x| x.upgrade()) {
+                                        w.set_multi_monitor(multi);
                                     }
                                 }
                             }
@@ -15183,6 +17143,74 @@ mod ui_regression_tests {
 
         let cmds_rs = include_str!("core/commands.rs");
         assert!(cmds_rs.contains("\"/remote\""));
+    }
+
+    #[test]
+    fn remote_phase2b_input_injector_invariants() {
+        let input_rs = include_str!("platform/remote_input.rs");
+        assert!(input_rs.contains("SendInput"));
+        assert!(input_rs.contains("KEYEVENTF_SCANCODE"));
+        assert!(input_rs.contains("MOUSEEVENTF_VIRTUALDESK"));
+        assert!(input_rs.contains("SM_XVIRTUALSCREEN"));
+        assert!(input_rs.contains("OpenInputDesktop"));
+        assert!(input_rs.contains("TokenElevation"));
+
+        let win_rs = include_str!("platform/windows.rs");
+        assert!(win_rs.contains("set_remote_control_brake_hotkey_active"));
+        assert!(win_rs.contains("RemoteControlBrakeHotkey"));
+    }
+
+    #[test]
+    fn remote_phase2c_viewer_and_pill_invariants() {
+        let app_slint = include_str!("../ui/app.slint");
+        let chat_slint = include_str!("../ui/ChatView.slint");
+        let remote_rs = include_str!("core/remote.rs");
+        let win_rs = include_str!("platform/windows.rs");
+
+        for ui_src in [app_slint, chat_slint] {
+            assert!(ui_src.contains("Solicitar control"));
+            assert!(ui_src.contains("Detener control"));
+            assert!(ui_src.contains("Desconectar"));
+            assert!(ui_src.contains("Ctrl+Alt+Fin"));
+            assert!(ui_src.contains("scroll-event"));
+            assert!(ui_src.contains("key-released"));
+        }
+        assert!(app_slint.contains("revoke-control-requested"));
+        assert!(win_rs.contains("RevokeControlClicked"));
+        assert!(win_rs.contains("PILL_CTRL_CORE_W"));
+        assert!(remote_rs.contains("ClipboardSyncTracker"));
+        assert!(remote_rs.contains("blake3::hash"));
+        assert!(!remote_rs.contains("SendInput"));
+    }
+
+    #[test]
+    fn remote_phase2d_invariants() {
+        let remote_rs = include_str!("core/remote.rs");
+        let net_rs = include_str!("core/net/mod.rs");
+        let capture_rs = include_str!("platform/remote_capture.rs");
+        let main_rs = include_str!("main.rs");
+        let app_slint = include_str!("../ui/app.slint");
+        let chat_slint = include_str!("../ui/ChatView.slint");
+
+        assert!(remote_rs.contains("REMOTE_INPUT_STREAM_TAG"));
+        assert!(remote_rs.contains("LNRCI"));
+        assert!(remote_rs.contains("REMOTE_INPUT_MAGIC"));
+        assert!(remote_rs.contains("ALLOWED_FPS_LADDER"));
+        assert!(remote_rs.contains("format_remote_telemetry_suffix"));
+        assert!(net_rs.contains("SendRemoteInput"));
+        assert!(net_rs.contains("SetAuthorizedRemoteInput"));
+        assert!(net_rs.contains("REMOTE_INPUT_MAGIC"));
+        assert!(capture_rs.contains("GetFrameDirtyRects"));
+        assert!(capture_rs.contains("rects_intersect_crop"));
+        assert!(main_rs.contains("SetAuthorizedRemoteInput"));
+        assert!(main_rs.contains("SendRemoteInput"));
+        assert!(main_rs.contains("switch_active_source"));
+        assert!(main_rs.contains("RemoteControlPayload::MonitorLayout"));
+        assert!(main_rs.contains("RemoteControlPayload::SourceChanged"));
+        assert!(app_slint.contains("\"Controlando\""));
+        assert!(chat_slint.contains("\"Controlando\""));
+        assert!(!remote_rs.contains("SendInput"));
+        assert!(!capture_rs.contains("SendInput"));
     }
 
     #[test]

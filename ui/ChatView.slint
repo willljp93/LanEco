@@ -79,6 +79,14 @@ export component ChatView inherits Rectangle {
     in-out property <bool> remote-viewer-fit: true;
     in-out property <float> remote-viewer-zoom: 1.0;
     in-out property <bool> remote-viewer-maximized: false;
+    in property <bool> remote-control-active: false;
+    in property <bool> remote-control-pending: false;
+    in property <bool> remote-clipboard-allowed: false;
+    in-out property <bool> remote-clipboard-auto-sync: false;
+    in-out property <bool> remote-input-captured: false;
+    in property <string> remote-control-banner: "";
+    in property <bool> remote-multi-monitor: false;
+    private property <bool> remote-combos-open: false;
 
     callback send-input(string);
     callback typing-edited(string);
@@ -130,6 +138,17 @@ export component ChatView inherits Rectangle {
     callback remote-attach-viewer-clicked();
     callback remote-stop-clicked();
     callback remote-quality-changed(int);
+    callback remote-request-control-clicked();
+    callback remote-revoke-control-clicked();
+    callback remote-switch-monitor-clicked();
+    callback remote-send-clipboard-clicked();
+    callback remote-toggle-clipboard-auto-clicked(bool);
+    callback remote-send-combo-clicked(string);
+    callback remote-release-capture-clicked();
+    callback remote-pointer-moved(float, float, float, float);
+    callback remote-pointer-button(string, bool, float, float, float, float);
+    callback remote-pointer-wheel(float, float);
+    callback remote-key-event(string, bool);
     callback react-message-clicked(int, string, string);
     callback pin-message-clicked(int, string, bool);
     callback star-message-clicked(int, string, bool);
@@ -1883,12 +1902,12 @@ export component ChatView inherits Rectangle {
                                                     width: 24px;
                                                     height: 24px;
                                                     border-radius: Theme.radius-sm;
-                                                    background: Theme.bg-selected;
+                                                    background: root.remote-control-active ? #F59E0B26 : Theme.bg-selected;
                                                     FluentIcon {
                                                         width: 14px;
                                                         height: 14px;
-                                                        icon-name: "eye";
-                                                        icon-color: Theme.accent-ink;
+                                                        icon-name: root.remote-control-active ? "shield" : "eye";
+                                                        icon-color: root.remote-control-active ? #D97706 : Theme.accent-ink;
                                                     }
                                                 }
                                             }
@@ -1908,12 +1927,12 @@ export component ChatView inherits Rectangle {
                                                     height: 20px;
                                                     preferred-width: rvc-ro.preferred-width + 12px;
                                                     border-radius: Theme.radius-xs;
-                                                    background: Theme.bg-surface-alt;
+                                                    background: root.remote-control-active ? #F59E0B26 : Theme.bg-surface-alt;
                                                     border-width: 1px;
-                                                    border-color: Theme.border-subtle;
+                                                    border-color: root.remote-control-active ? #F59E0B66 : Theme.border-subtle;
                                                     rvc-ro := Text {
-                                                        text: "Solo ver";
-                                                        color: Theme.text-secondary;
+                                                        text: root.remote-control-active ? "Controlando" : root.remote-control-pending ? "Solicitando…" : "Solo ver";
+                                                        color: root.remote-control-active ? (Theme.is-dark ? #FCD34D : #B45309) : Theme.text-secondary;
                                                         font-size: 10px;
                                                         font-weight: 600;
                                                         horizontal-alignment: center;
@@ -1928,6 +1947,26 @@ export component ChatView inherits Rectangle {
                                             HorizontalLayout {
                                                 spacing: 5px;
                                                 alignment: center;
+                                                if !root.remote-control-active: ViewerToolButton {
+                                                    icon-name: "shield";
+                                                    label: root.remote-control-pending ? "Esperando…" : "Solicitar control";
+                                                    tooltip: "Pedir permiso para controlar ratón y teclado";
+                                                    enabled: !root.remote-control-pending;
+                                                    clicked => { root.remote-request-control-clicked(); }
+                                                    hover-changed(s, t, x, y) => { root.viewer-hover-tip(s, t, x, y); }
+                                                }
+                                                if root.remote-control-active: ViewerToolButton {
+                                                    icon-name: "lock";
+                                                    label: "Detener control";
+                                                    tooltip: "Volver inmediatamente al modo Solo ver";
+                                                    active: true;
+                                                    clicked => {
+                                                        root.remote-input-captured = false;
+                                                        root.remote-combos-open = false;
+                                                        root.remote-revoke-control-clicked();
+                                                    }
+                                                    hover-changed(s, t, x, y) => { root.viewer-hover-tip(s, t, x, y); }
+                                                }
                                                 ViewerToolButton {
                                                     icon-name: "poll";
                                                     tooltip: root.remote-viewer-show-stats ? "Ocultar estadísticas" : "Mostrar estadísticas";
@@ -1945,7 +1984,10 @@ export component ChatView inherits Rectangle {
                                                 ViewerToolButton {
                                                     icon-name: "external";
                                                     tooltip: "Separar a ventana propia";
-                                                    clicked => { root.remote-detach-viewer-clicked(); }
+                                                    clicked => {
+                                                        root.remote-input-captured = false;
+                                                        root.remote-detach-viewer-clicked();
+                                                    }
                                                     hover-changed(s, t, x, y) => { root.viewer-hover-tip(s, t, x, y); }
                                                 }
                                                 ViewerToolButton {
@@ -1953,10 +1995,39 @@ export component ChatView inherits Rectangle {
                                                     label: "Desconectar";
                                                     tooltip: "Terminar la sesión remota";
                                                     danger: true;
-                                                    clicked => { root.remote-stop-clicked(); }
+                                                    clicked => {
+                                                        root.remote-input-captured = false;
+                                                        root.remote-stop-clicked();
+                                                    }
                                                     hover-changed(s, t, x, y) => { root.viewer-hover-tip(s, t, x, y); }
                                                 }
                                             }
+                                        }
+                                    }
+                                }
+
+                                if root.remote-control-banner != "": Rectangle {
+                                    height: 30px;
+                                    background: Theme.is-dark ? #78350F99 : #FEF3C7;
+                                    border-width: 0px;
+                                    HorizontalLayout {
+                                        padding-left: 10px;
+                                        padding-right: 10px;
+                                        spacing: 6px;
+                                        alignment: center;
+                                        FluentIcon {
+                                            width: 14px;
+                                            height: 14px;
+                                            icon-name: "shield-alert";
+                                            icon-color: Theme.is-dark ? #FCD34D : #B45309;
+                                        }
+                                        Text {
+                                            text: root.remote-control-banner;
+                                            color: Theme.is-dark ? #FEF3C7 : #92400E;
+                                            font-size: 11px;
+                                            font-weight: 600;
+                                            overflow: elide;
+                                            vertical-alignment: center;
                                         }
                                     }
                                 }
@@ -1966,9 +2037,9 @@ export component ChatView inherits Rectangle {
                                     background: Theme.divider;
                                 }
 
-                                Rectangle {
+                                rv-canvas := Rectangle {
                                     height: root.remote-viewer-maximized
-                                        ? Math.max(270px, chat-scroll.visible-height - 140px)
+                                        ? Math.max(270px, chat-scroll.visible-height - 170px)
                                         : 260px;
                                     background: Theme.is-dark ? #0B0D12 : #111827;
                                     clip: true;
@@ -1980,6 +2051,130 @@ export component ChatView inherits Rectangle {
                                         y: (parent.height - self.height) / 2;
                                         source: root.remote-viewer-image;
                                         image-fit: root.remote-viewer-fit ? contain : fill;
+                                    }
+
+                                    rv-input-scope := FocusScope {
+                                        x: 0px;
+                                        y: 0px;
+                                        width: parent.width;
+                                        height: parent.height;
+                                        enabled: root.remote-control-active;
+
+                                        function map-key(t: string) -> string {
+                                            if (t == Key.Escape) { return "Escape"; }
+                                            if (t == Key.Backspace) { return "Backspace"; }
+                                            if (t == Key.Tab) { return "Tab"; }
+                                            if (t == Key.Return) { return "Enter"; }
+                                            if (t == Key.Delete) { return "Delete"; }
+                                            if (t == Key.Insert) { return "Insert"; }
+                                            if (t == Key.Home) { return "Home"; }
+                                            if (t == Key.End) { return "End"; }
+                                            if (t == Key.PageUp) { return "PageUp"; }
+                                            if (t == Key.PageDown) { return "PageDown"; }
+                                            if (t == Key.UpArrow) { return "ArrowUp"; }
+                                            if (t == Key.DownArrow) { return "ArrowDown"; }
+                                            if (t == Key.LeftArrow) { return "ArrowLeft"; }
+                                            if (t == Key.RightArrow) { return "ArrowRight"; }
+                                            if (t == Key.Shift || t == Key.ShiftR) { return "Shift"; }
+                                            if (t == Key.Control || t == Key.ControlR) { return "Control"; }
+                                            if (t == Key.Alt || t == Key.AltGr) { return "Alt"; }
+                                            if (t == Key.Meta || t == Key.MetaR) { return "Meta"; }
+                                            if (t == Key.F1) { return "F1"; }
+                                            if (t == Key.F2) { return "F2"; }
+                                            if (t == Key.F3) { return "F3"; }
+                                            if (t == Key.F4) { return "F4"; }
+                                            if (t == Key.F5) { return "F5"; }
+                                            if (t == Key.F6) { return "F6"; }
+                                            if (t == Key.F7) { return "F7"; }
+                                            if (t == Key.F8) { return "F8"; }
+                                            if (t == Key.F9) { return "F9"; }
+                                            if (t == Key.F10) { return "F10"; }
+                                            if (t == Key.F11) { return "F11"; }
+                                            if (t == Key.F12) { return "F12"; }
+                                            return t;
+                                        }
+
+                                        changed has-focus => {
+                                            root.remote-input-captured = self.has-focus && root.remote-control-active;
+                                            if (!self.has-focus) {
+                                                root.remote-release-capture-clicked();
+                                            }
+                                        }
+
+                                        key-pressed(ev) => {
+                                            if (!root.remote-control-active || !root.remote-input-captured) {
+                                                return EventResult.reject;
+                                            }
+                                            if (ev.modifiers.control && ev.modifiers.alt && ev.text == Key.Escape) {
+                                                root.remote-input-captured = false;
+                                                root.remote-release-capture-clicked();
+                                                return EventResult.accept;
+                                            }
+                                            if (ev.modifiers.control && ev.modifiers.alt && (ev.text == Key.Alt || ev.text == Key.Control)) {
+                                                root.remote-input-captured = false;
+                                                root.remote-release-capture-clicked();
+                                                return EventResult.accept;
+                                            }
+                                            root.remote-key-event(self.map-key(ev.text), true);
+                                            return EventResult.accept;
+                                        }
+
+                                        key-released(ev) => {
+                                            if (!root.remote-control-active || !root.remote-input-captured) {
+                                                return EventResult.reject;
+                                            }
+                                            root.remote-key-event(self.map-key(ev.text), false);
+                                            return EventResult.accept;
+                                        }
+
+                                        TouchArea {
+                                            enabled: root.remote-control-active;
+                                            mouse-cursor: root.remote-control-active ? crosshair : default;
+
+                                            moved => {
+                                                if (root.remote-control-active) {
+                                                    root.remote-pointer-moved(
+                                                        self.mouse-x / 1px,
+                                                        self.mouse-y / 1px,
+                                                        self.width / 1px,
+                                                        self.height / 1px
+                                                    );
+                                                }
+                                            }
+
+                                            pointer-event(ev) => {
+                                                if (!root.remote-control-active) {
+                                                    return;
+                                                }
+                                                if (ev.kind == PointerEventKind.down) {
+                                                    rv-input-scope.focus();
+                                                    root.remote-input-captured = true;
+                                                }
+                                                if (ev.kind == PointerEventKind.down || ev.kind == PointerEventKind.up) {
+                                                    root.remote-pointer-button(
+                                                        ev.button == PointerEventButton.left ? "left"
+                                                            : ev.button == PointerEventButton.right ? "right"
+                                                            : ev.button == PointerEventButton.middle ? "middle"
+                                                            : ev.button == PointerEventButton.back ? "back"
+                                                            : ev.button == PointerEventButton.forward ? "forward"
+                                                            : "",
+                                                        ev.kind == PointerEventKind.down,
+                                                        self.mouse-x / 1px,
+                                                        self.mouse-y / 1px,
+                                                        self.width / 1px,
+                                                        self.height / 1px
+                                                    );
+                                                }
+                                            }
+
+                                            scroll-event(ev) => {
+                                                if (!root.remote-control-active) {
+                                                    return EventResult.reject;
+                                                }
+                                                root.remote-pointer-wheel(ev.delta-x / 1px, ev.delta-y / 1px);
+                                                return EventResult.accept;
+                                            }
+                                        }
                                     }
 
                                     if root.remote-viewer-show-stats && root.remote-viewer-stats != "": Rectangle {
@@ -2017,6 +2212,23 @@ export component ChatView inherits Rectangle {
                                             vertical-alignment: center;
                                             overflow: elide;
                                         }
+                                    }
+                                }
+
+                                if root.remote-control-active && root.remote-combos-open: Rectangle {
+                                    height: 36px;
+                                    background: Theme.surface-med;
+                                    HorizontalLayout {
+                                        padding-left: 10px;
+                                        padding-right: 10px;
+                                        spacing: 5px;
+                                        alignment: start;
+                                        ViewerToolButton { label: "Alt+Tab"; clicked => { root.remote-send-combo-clicked("alt-tab"); } }
+                                        ViewerToolButton { label: "Win+R"; clicked => { root.remote-send-combo-clicked("win-r"); } }
+                                        ViewerToolButton { label: "Ctrl+Shift+Esc"; clicked => { root.remote-send-combo-clicked("ctrl-shift-esc"); } }
+                                        ViewerToolButton { label: "Win+D"; clicked => { root.remote-send-combo-clicked("win-d"); } }
+                                        ViewerToolButton { label: "Ctrl+C"; clicked => { root.remote-send-combo-clicked("ctrl-c"); } }
+                                        ViewerToolButton { label: "Ctrl+V"; clicked => { root.remote-send-combo-clicked("ctrl-v"); } }
                                     }
                                 }
 
@@ -2075,6 +2287,44 @@ export component ChatView inherits Rectangle {
                                                     }
                                                     hover-changed(s, t, x, y) => { root.viewer-hover-tip(s, t, x, y); }
                                                 }
+                                                if root.remote-multi-monitor: ViewerToolButton {
+                                                    icon-name: "monitor";
+                                                    tooltip: "Cambiar al siguiente monitor remoto";
+                                                    clicked => { root.remote-switch-monitor-clicked(); }
+                                                    hover-changed(s, t, x, y) => { root.viewer-hover-tip(s, t, x, y); }
+                                                }
+                                                if root.remote-control-active: ViewerToolButton {
+                                                    label: "Atajos";
+                                                    active: root.remote-combos-open;
+                                                    tooltip: "Enviar combinaciones seguras de Windows";
+                                                    clicked => { root.remote-combos-open = !root.remote-combos-open; }
+                                                    hover-changed(s, t, x, y) => { root.viewer-hover-tip(s, t, x, y); }
+                                                }
+                                                if root.remote-clipboard-allowed: ViewerToolButton {
+                                                    icon-name: "clipboard";
+                                                    tooltip: "Enviar portapapeles de texto al equipo remoto";
+                                                    clicked => { root.remote-send-clipboard-clicked(); }
+                                                    hover-changed(s, t, x, y) => { root.viewer-hover-tip(s, t, x, y); }
+                                                }
+                                                if root.remote-clipboard-allowed: ViewerToolButton {
+                                                    icon-name: "transfer";
+                                                    active: root.remote-clipboard-auto-sync;
+                                                    tooltip: root.remote-clipboard-auto-sync ? "Desactivar sincronización automática de portapapeles" : "Activar sincronización automática de portapapeles";
+                                                    clicked => {
+                                                        root.remote-clipboard-auto-sync = !root.remote-clipboard-auto-sync;
+                                                        root.remote-toggle-clipboard-auto-clicked(root.remote-clipboard-auto-sync);
+                                                    }
+                                                    hover-changed(s, t, x, y) => { root.viewer-hover-tip(s, t, x, y); }
+                                                }
+                                                if root.remote-input-captured: ViewerToolButton {
+                                                    icon-name: "close";
+                                                    tooltip: "Soltar captura de teclado y ratón (Ctrl+Alt)";
+                                                    clicked => {
+                                                        root.remote-input-captured = false;
+                                                        root.remote-release-capture-clicked();
+                                                    }
+                                                    hover-changed(s, t, x, y) => { root.viewer-hover-tip(s, t, x, y); }
+                                                }
                                             }
                                         }
 
@@ -2129,6 +2379,34 @@ export component ChatView inherits Rectangle {
                                                     }
                                                 }
                                             }
+                                        }
+                                    }
+                                }
+
+                                Rectangle {
+                                    height: 24px;
+                                    background: Theme.bg-surface-alt;
+                                    HorizontalLayout {
+                                        padding-left: 12px;
+                                        padding-right: 12px;
+                                        spacing: 10px;
+                                        alignment: space-between;
+                                        Text {
+                                            text: (root.remote-control-active
+                                                ? (root.remote-input-captured ? "Controlando · Capturando teclado y ratón" : "Controlando · Haz clic en la imagen para controlar")
+                                                : "Modo Solo ver")
+                                                + " · Portapapeles: "
+                                                + (!root.remote-clipboard-allowed ? "bloqueado" : root.remote-clipboard-auto-sync ? "auto" : "manual");
+                                            color: Theme.text-secondary;
+                                            font-size: 10px;
+                                            overflow: elide;
+                                            vertical-alignment: center;
+                                        }
+                                        Text {
+                                            text: "Ctrl+Alt suelta foco · Ctrl+Alt+Fin cierra";
+                                            color: Theme.text-muted;
+                                            font-size: 10px;
+                                            vertical-alignment: center;
                                         }
                                     }
                                 }
