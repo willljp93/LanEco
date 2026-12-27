@@ -13233,7 +13233,7 @@ fn run() -> Result<()> {
                     return;
                 };
                 if let Ok(mut rs) = rem_r.lock() {
-                    rs.uac_confirm.request();
+                    rs.uac_confirm.request_confirm();
                 }
                 ui.set_remote_relaunch_confirm_visible(true);
                 ui.set_remote_control_banner(
@@ -13253,7 +13253,7 @@ fn run() -> Result<()> {
                 };
                 let confirmed = rem_rc
                     .lock()
-                    .map(|mut rs| rs.uac_confirm.consume_confirmed())
+                    .map(|mut rs| rs.uac_confirm.confirm_and_take())
                     .unwrap_or(false);
                 ui.set_remote_relaunch_confirm_visible(false);
                 if !confirmed {
@@ -17830,11 +17830,12 @@ fn main() {
 #[cfg(test)]
 mod ui_regression_tests {
     use super::{
-        EXPLORER_IPC_FILE, PEER_NOTICE_COOLDOWN_SECS, PeerNoticeTracker, TransferIdRegistry,
-        author_color_rgb, compute_accent_variants, enqueue_explorer_paths, format_day_label,
-        format_explorer_summary, format_full_datetime_from_ms, format_local_time_from_ms,
+        EXPLORER_IPC_FILE, PEER_NOTICE_COOLDOWN_SECS, PeerId, PeerNoticeTracker, RemoteInputEvent,
+        TofuDecision, TransferIdRegistry, UacRelaunchConfirmState, author_color_rgb,
+        compute_accent_variants, enqueue_explorer_paths, format_day_label, format_explorer_summary,
+        format_full_datetime_from_ms, format_local_time_from_ms, is_peer_trust_strictly_verified,
         parse_full_ts_day_and_minutes, read_ipc_descriptor, recompute_message_groups,
-        write_ipc_descriptor,
+        verify_full_peer_id_match, write_ipc_descriptor,
     };
     use crate::core::config::TimeFormat;
     use slint::Model;
@@ -18686,7 +18687,7 @@ mod ui_regression_tests {
         );
         assert_eq!(
             guard.check_batch(p1, 42, 5, 1000, &move_ev, 1010),
-            crate::core::remote::HostInputDecision::Allow
+            crate::core::remote::HostInputDecision::Accept
         );
         assert_eq!(
             guard.check_batch(p1, 42, 4, 1005, &move_ev, 1015),
@@ -18698,7 +18699,7 @@ mod ui_regression_tests {
         );
         assert_eq!(
             guard.check_batch(p1, 42, 6, 1000, &[RemoteInputEvent::ReleaseAll], 1400),
-            crate::core::remote::HostInputDecision::AllowReleaseAll
+            crate::core::remote::HostInputDecision::AcceptReleaseAll
         );
 
         // Comportamiento real: coincidencia exacta de PeerId completo y freno ante spoofing corto.
@@ -18708,19 +18709,21 @@ mod ui_regression_tests {
 
         // Comportamiento real: confirmación en la app antes de invocar UAC.
         let mut uac = UacRelaunchConfirmState::default();
-        assert!(!uac.consume_confirmed());
-        uac.request();
+        assert!(!uac.confirm_and_take());
+        uac.request_confirm();
         uac.cancel();
-        assert!(!uac.consume_confirmed());
-        uac.request();
-        assert!(uac.consume_confirmed());
-        assert!(!uac.consume_confirmed());
+        assert!(!uac.confirm_and_take());
+        uac.request_confirm();
+        assert!(uac.confirm_and_take());
+        assert!(!uac.confirm_and_take());
 
         // Comportamiento real: solo VerifiedPinned habilita privilegios estrictos TOFU.
         assert!(is_peer_trust_strictly_verified(
             TofuDecision::VerifiedPinned
         ));
-        assert!(!is_peer_trust_strictly_verified(TofuDecision::FirstSeen));
+        assert!(!is_peer_trust_strictly_verified(
+            TofuDecision::FirstUseUnpinned
+        ));
         assert!(!is_peer_trust_strictly_verified(
             TofuDecision::PinnedKeyMismatch
         ));

@@ -424,7 +424,7 @@ pub(super) async fn run_udp_discovery(
                 target.set_port(beacon.quic_port);
                 let allowed = {
                     let mut limiter = state.discovery_limiter.write().await;
-                    limiter.allow_attempt(target.ip(), Some(beacon.peer_id), now_inst)
+                    limiter.allow_attempt(target.ip(), Some(beacon.peer_id), now_inst.into())
                 };
                 if !allowed {
                     continue;

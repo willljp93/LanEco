@@ -1,3 +1,4 @@
+use crate::core::protocol::PeerId;
 use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant};
 
@@ -3062,12 +3063,9 @@ impl<K: Eq + std::hash::Hash + Copy> SlidingWindowLimiter<K> {
     }
 }
 
-/// Compara dos identificadores `PeerId` completos (64 hex) evitando colisiones por prefijo corto.
-pub fn verify_full_peer_id_match(expected_full: Option<&str>, actual_full: &str) -> bool {
-    let Some(expected) = expected_full else {
-        return false;
-    };
-    expected.len() == 64 && actual_full.len() == 64 && expected.eq_ignore_ascii_case(actual_full)
+/// Compara dos identificadores `PeerId` completos (32 bytes / 64 hex) evitando colisiones por prefijo corto.
+pub fn verify_full_peer_id_match(expected_full: Option<PeerId>, actual_full: PeerId) -> bool {
+    expected_full == Some(actual_full)
 }
 
 /// Coalesce movimientos consecutivos de ratón (~120 Hz, latest-move-wins), prioriza eventos
@@ -5109,13 +5107,17 @@ mod tests {
         assert!(st.confirm_and_take());
         assert!(!st.confirm_and_take());
 
-        let id_a = "a".repeat(64);
-        let mut id_b = "a".repeat(8);
-        id_b.push_str(&"b".repeat(56));
-        assert!(verify_full_peer_id_match(Some(&id_a), &id_a));
-        assert!(!verify_full_peer_id_match(Some(&id_a), &id_b));
-        assert!(!verify_full_peer_id_match(Some(&id_a[..8]), &id_a));
-        assert!(!verify_full_peer_id_match(None, &id_a));
+        let id_a_hex = "a".repeat(64);
+        let mut id_b_hex = "a".repeat(8);
+        id_b_hex.push_str(&"b".repeat(56));
+        let id_a = PeerId::from_hex(&id_a_hex).expect("hex de PeerId válido");
+        assert!(verify_full_peer_id_match(PeerId::from_hex(&id_a_hex), id_a));
+        assert!(!verify_full_peer_id_match(PeerId::from_hex(&id_b_hex), id_a));
+        assert!(!verify_full_peer_id_match(
+            PeerId::from_hex(&id_a_hex[..8]),
+            id_a
+        ));
+        assert!(!verify_full_peer_id_match(None, id_a));
     }
 
     #[test]

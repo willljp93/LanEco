@@ -2818,6 +2818,7 @@ mod impl_os {
         stride: u32,
         pixel_fmt: DecoderPixelFmt,
         is_hw: bool,
+        input_buf_cache: Option<(u32, IMFMediaBuffer)>,
     }
 
     impl MfVideoDecoder {
@@ -2979,6 +2980,7 @@ mod impl_os {
                 stride: w,
                 pixel_fmt: DecoderPixelFmt::Nv12,
                 is_hw,
+                input_buf_cache: None,
             };
             dec.negotiate_yuv_output()?;
             unsafe {
@@ -3090,7 +3092,12 @@ mod impl_os {
             pts_100ns: i64,
             is_keyframe: bool,
         ) -> Result<Option<(u32, u32, Vec<u8>)>> {
-            let sample = alloc_sample_from_bytes(payload, pts_100ns, 166_666)?;
+            let sample = alloc_sample_from_bytes(
+                payload,
+                pts_100ns,
+                166_666,
+                &mut self.input_buf_cache,
+            )?;
             let event_gen = self.event_gen.clone();
             if let Some(event_gen_ref) = event_gen {
                 let mut latest: Option<(u32, u32, Vec<u8>)> = None;
