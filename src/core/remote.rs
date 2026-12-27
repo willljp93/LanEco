@@ -2808,6 +2808,7 @@ impl RemoteSystemCombo {
 pub struct RemoteInputPacket {
     pub session_id: u64,
     pub seq: u32,
+    pub sent_ms: u64,
     pub events: Vec<RemoteInputEvent>,
 }
 
@@ -2863,6 +2864,211 @@ pub fn decode_remote_input_packet(raw: &[u8]) -> Result<RemoteInputPacket, &'sta
 
 /// Edad máxima permitida para eventos de entrada remota encolados (excepto `ReleaseAll`).
 pub const MAX_INPUT_EVENT_AGE: Duration = Duration::from_millis(250);
+
+/// Decisión del anfitrión sobre un lote de entrada remota entrante.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostInputDecision {
+    Accept,
+    AcceptReleaseAll,
+    DropWrongSession,
+    DropOutOfOrder,
+    DropStale,
+}
+
+/// Guardia de entrada en el anfitrión: valida par + sesión, orden monótono (`seq`) y caducidad
+/// relativa compensando diferencias de reloj entre ambos PC (`min_offset` estilo NTP).
+/// Un evento `ReleaseAll` siempre se acepta dentro de la sesión válida para evitar teclas pegadas.
+#[derive(Debug, Clone, Default)]
+pub struct HostInputGuard<P: Eq + Copy> {
+    active: Option<(P, u64)>,
+    last_seq: Option<u32>,
+    min_clock_offset_ms: Option<i128>,
+}
+
+impl<P: Eq + Copy> HostInputGuard<P> {
+    pub fn new() -> Self {
+        Self {
+            active: None,
+            last_seq: None,
+            min_clock_offset_ms: None,
+        }
+    }
+
+    pub fn bind_session(&mut self, session: Option<(P, u64)>) {
+        if self.active != session {
+            self.active = session;
+            self.last_seq = None;
+            self.min_clock_offset_ms = None;
+        }
+    }
+
+    pub fn check_batch(
+        &mut self,
+        from_peer: P,
+        session_id: u64,
+        seq: u32,
+        sent_ms: u64,
+        events: &[RemoteInputEvent],
+        host_now_ms: u64,
+    ) -> HostInputDecision {
+        let Some((auth_peer, auth_sid)) = self.active else {
+            return HostInputDecision::DropWrongSession;
+        };
+        if auth_peer != from_peer || auth_sid != session_id {
+            return HostInputDecision::DropWrongSession;
+        }
+        let has_release_all = events
+            .iter()
+            .any(|e| matches!(e, RemoteInputEvent::ReleaseAll));
+
+        if let Some(prev_seq) = self.last_seq {
+            let diff = seq.wrapping_sub(prev_seq) as i32;
+            if diff <= 0 {
+                return if has_release_all {
+                    HostInputDecision::AcceptReleaseAll
+                } else {
+                    HostInputDecision::DropOutOfOrder
+                };
+            }
+        }
+
+        if sent_ms > 0 {
+            let delta = (host_now_ms as i128) - (sent_ms as i128);
+            let age_ms = match self.min_clock_offset_ms {
+                None => {
+                    self.min_clock_offset_ms = Some(delta);
+                    0
+                }
+                Some(prev) if delta < prev => {
+                    self.min_clock_offset_ms = Some(delta);
+                    0
+                }
+                Some(prev) => delta - prev,
+            };
+            if age_ms > (MAX_INPUT_EVENT_AGE.as_millis() as i128) {
+                return if has_release_all {
+                    self.last_seq = Some(seq);
+                    HostInputDecision::AcceptReleaseAll
+                } else {
+                    HostInputDecision::DropStale
+                };
+            }
+        }
+
+        self.last_seq = Some(seq);
+        if has_release_all {
+            HostInputDecision::AcceptReleaseAll
+        } else {
+            HostInputDecision::Accept
+        }
+    }
+}
+
+/// Estado explícito del diálogo de confirmación previo al aviso UAC de Windows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum UacRelaunchConfirmState {
+    #[default]
+    Idle,
+    PendingConfirm,
+}
+
+impl UacRelaunchConfirmState {
+    pub fn request_confirm(&mut self) {
+        *self = Self::PendingConfirm;
+    }
+
+    pub fn cancel(&mut self) {
+        *self = Self::Idle;
+    }
+
+    /// Devuelve `true` una sola vez únicamente si había una confirmación pendiente explícita.
+    pub fn confirm_and_take(&mut self) -> bool {
+        if *self == Self::PendingConfirm {
+            *self = Self::Idle;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn is_pending(self) -> bool {
+        self == Self::PendingConfirm
+    }
+}
+
+/// Limitador deslizante genérico acotado en memoria (evita agotamiento bajo inundación de claves).
+#[derive(Debug)]
+pub struct SlidingWindowLimiter<K> {
+    window: Duration,
+    max_events: usize,
+    max_keys: usize,
+    buckets: std::collections::HashMap<K, std::collections::VecDeque<Instant>>,
+}
+
+impl<K: Eq + std::hash::Hash + Copy> SlidingWindowLimiter<K> {
+    pub fn new(window: Duration, max_events: usize, max_keys: usize) -> Self {
+        Self {
+            window: window.max(Duration::from_millis(1)),
+            max_events: max_events.max(1),
+            max_keys: max_keys.max(1),
+            buckets: std::collections::HashMap::new(),
+        }
+    }
+
+    pub fn allow(&mut self, key: K, now: Instant) -> bool {
+        let cutoff = now.checked_sub(self.window);
+        if !self.buckets.contains_key(&key) && self.buckets.len() >= self.max_keys {
+            self.buckets.retain(|_, q| {
+                while let Some(front) = q.front() {
+                    if let Some(c) = cutoff
+                        && *front < c
+                    {
+                        q.pop_front();
+                    } else {
+                        break;
+                    }
+                }
+                !q.is_empty()
+            });
+            if self.buckets.len() >= self.max_keys
+                && let Some(oldest_key) = self
+                    .buckets
+                    .iter()
+                    .min_by_key(|(_, q)| q.back().copied().unwrap_or(now))
+                    .map(|(k, _)| *k)
+            {
+                self.buckets.remove(&oldest_key);
+            }
+        }
+        let queue = self.buckets.entry(key).or_default();
+        while let Some(front) = queue.front() {
+            if let Some(c) = cutoff
+                && *front < c
+            {
+                queue.pop_front();
+            } else {
+                break;
+            }
+        }
+        if queue.len() >= self.max_events {
+            return false;
+        }
+        queue.push_back(now);
+        true
+    }
+
+    pub fn tracked_keys(&self) -> usize {
+        self.buckets.len()
+    }
+}
+
+/// Compara dos identificadores `PeerId` completos (64 hex) evitando colisiones por prefijo corto.
+pub fn verify_full_peer_id_match(expected_full: Option<&str>, actual_full: &str) -> bool {
+    let Some(expected) = expected_full else {
+        return false;
+    };
+    expected.len() == 64 && actual_full.len() == 64 && expected.eq_ignore_ascii_case(actual_full)
+}
 
 /// Coalesce movimientos consecutivos de ratón (~120 Hz, latest-move-wins), prioriza eventos
 /// fiables (clic, rueda, teclado, ReleaseAll), descarta entradas caducadas (>250 ms) y limita
@@ -4364,6 +4570,7 @@ mod tests {
         let pkt = RemoteInputPacket {
             session_id: 42,
             seq: 7,
+            sent_ms: 1_000,
             events: vec![
                 RemoteInputEvent::MouseMove {
                     x_norm: 1200,
@@ -4386,6 +4593,7 @@ mod tests {
         let empty = RemoteInputPacket {
             session_id: 1,
             seq: 0,
+            sent_ms: 0,
             events: Vec::new(),
         };
         assert!(encode_remote_input_packet(&empty).is_err());
@@ -4393,6 +4601,7 @@ mod tests {
         let too_many = RemoteInputPacket {
             session_id: 1,
             seq: 0,
+            sent_ms: 0,
             events: vec![RemoteInputEvent::ReleaseAll; MAX_INPUT_BATCH_EVENTS + 1],
         };
         assert!(encode_remote_input_packet(&too_many).is_err());
@@ -4828,5 +5037,99 @@ mod tests {
             RemoteControlPermissions::view_only()
         );
         assert_eq!(host.expire_control_if_needed(expired), Some(55));
+    }
+
+    #[test]
+    fn host_input_guard_drops_wrong_session_out_of_order_and_stale_with_clock_skew() {
+        let mut guard = HostInputGuard::new();
+        let mv = [RemoteInputEvent::MouseMove {
+            x_norm: 100,
+            y_norm: 200,
+        }];
+        let rel = [RemoteInputEvent::ReleaseAll];
+
+        // Sin sesión autorizada rechaza todo.
+        assert_eq!(
+            guard.check_batch(1u8, 10, 1, 1_000, &mv, 5_000),
+            HostInputDecision::DropWrongSession
+        );
+
+        guard.bind_session(Some((1u8, 10)));
+        // Par o sesión distinta rechazados.
+        assert_eq!(
+            guard.check_batch(2u8, 10, 1, 1_000, &mv, 5_000),
+            HostInputDecision::DropWrongSession
+        );
+        assert_eq!(
+            guard.check_batch(1u8, 99, 1, 1_000, &mv, 5_000),
+            HostInputDecision::DropWrongSession
+        );
+
+        // Reloj del host +4000 ms respecto al emisor: el primer lote calibra la línea base.
+        assert_eq!(
+            guard.check_batch(1u8, 10, 5, 1_000, &mv, 5_000),
+            HostInputDecision::Accept
+        );
+        // Lote con retraso real de 50 ms sobre la línea base pasa.
+        assert_eq!(
+            guard.check_batch(1u8, 10, 6, 1_050, &mv, 5_100),
+            HostInputDecision::Accept
+        );
+        // Duplicado y fuera de orden se descartan.
+        assert_eq!(
+            guard.check_batch(1u8, 10, 6, 1_060, &mv, 5_110),
+            HostInputDecision::DropOutOfOrder
+        );
+        assert_eq!(
+            guard.check_batch(1u8, 10, 4, 1_070, &mv, 5_120),
+            HostInputDecision::DropOutOfOrder
+        );
+        // Lote retrasado >250 ms respecto a la línea base se descarta.
+        assert_eq!(
+            guard.check_batch(1u8, 10, 7, 1_100, &mv, 5_400),
+            HostInputDecision::DropStale
+        );
+        // ReleaseAll siempre se acepta incluso con seq viejo o atraso de red.
+        assert_eq!(
+            guard.check_batch(1u8, 10, 1, 1_000, &rel, 5_900),
+            HostInputDecision::AcceptReleaseAll
+        );
+    }
+
+    #[test]
+    fn uac_confirm_state_and_full_peer_id_match_behave_safely() {
+        let mut st = UacRelaunchConfirmState::default();
+        assert!(!st.confirm_and_take());
+        st.request_confirm();
+        assert!(st.is_pending());
+        st.cancel();
+        assert!(!st.is_pending());
+        assert!(!st.confirm_and_take());
+        st.request_confirm();
+        assert!(st.confirm_and_take());
+        assert!(!st.confirm_and_take());
+
+        let id_a = "a".repeat(64);
+        let mut id_b = "a".repeat(8);
+        id_b.push_str(&"b".repeat(56));
+        assert!(verify_full_peer_id_match(Some(&id_a), &id_a));
+        assert!(!verify_full_peer_id_match(Some(&id_a), &id_b));
+        assert!(!verify_full_peer_id_match(Some(&id_a[..8]), &id_a));
+        assert!(!verify_full_peer_id_match(None, &id_a));
+    }
+
+    #[test]
+    fn sliding_window_limiter_caps_bursts_and_memory() {
+        let t0 = Instant::now();
+        let mut lim = SlidingWindowLimiter::new(Duration::from_secs(1), 2, 4);
+        assert!(lim.allow(10u32, t0));
+        assert!(lim.allow(10u32, t0 + Duration::from_millis(100)));
+        assert!(!lim.allow(10u32, t0 + Duration::from_millis(200)));
+        assert!(lim.allow(10u32, t0 + Duration::from_millis(1100)));
+
+        for key in 100..150u32 {
+            let _ = lim.allow(key, t0 + Duration::from_millis(1200));
+        }
+        assert!(lim.tracked_keys() <= 4);
     }
 }

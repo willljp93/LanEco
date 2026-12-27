@@ -607,6 +607,52 @@ pub async fn write_verified_part_chunk(
     Ok(())
 }
 
+/// Reconoce únicamente archivos temporales creados por LanEco con patrón `<nombre>.laneco.<id>.part`.
+pub fn is_laneco_orphan_part_name(file_name: &str) -> bool {
+    let Some(stem) = file_name.strip_suffix(".part") else {
+        return false;
+    };
+    let Some((_, id_part)) = stem.rsplit_once(".laneco.") else {
+        return false;
+    };
+    !id_part.is_empty() && id_part.chars().all(|c| c.is_ascii_digit())
+}
+
+/// Limpia de forma segura archivos `.laneco.<id>.part` huérfanos más antiguos que `max_age`.
+/// Nunca toca archivos normales ni `.part` recientes de transferencias activas.
+pub fn sweep_stale_laneco_part_files(dir: &Path, max_age: Duration) -> usize {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return 0;
+    };
+    let now = std::time::SystemTime::now();
+    let mut removed = 0usize;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if !is_laneco_orphan_part_name(name) {
+            continue;
+        }
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if !meta.file_type().is_file() {
+            continue;
+        }
+        let Ok(modified) = meta.modified() else {
+            continue;
+        };
+        let Ok(age) = now.duration_since(modified) else {
+            continue;
+        };
+        if age >= max_age && fs::remove_file(&path).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -843,5 +889,39 @@ mod tests {
                 "{safe} no debe marcarse como peligroso"
             );
         }
+    }
+
+    #[test]
+    fn sweeps_only_old_laneco_part_files_and_ignores_regular_files() {
+        let dir = std::env::temp_dir().join(format!("laneco_part_sweep_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("crear dir temp");
+
+        assert!(is_laneco_orphan_part_name("foto.png.laneco.12345.part"));
+        assert!(!is_laneco_orphan_part_name("foto.png.part"));
+        assert!(!is_laneco_orphan_part_name("foto.png.laneco.abc.part"));
+        assert!(!is_laneco_orphan_part_name("documento.pdf"));
+
+        let orphan = dir.join("video.mp4.laneco.99.part");
+        let regular = dir.join("notas.txt");
+        let foreign_part = dir.join("descarga.part");
+        fs::write(&orphan, b"temp").expect("escribir orphan");
+        fs::write(&regular, b"ok").expect("escribir regular");
+        fs::write(&foreign_part, b"ajeno").expect("escribir ajeno");
+
+        // Con max_age alto no borra recientes.
+        assert_eq!(
+            sweep_stale_laneco_part_files(&dir, Duration::from_secs(3600)),
+            0
+        );
+        assert!(orphan.exists());
+
+        // Con max_age 0 borra solo el patrón .laneco.<id>.part.
+        assert_eq!(sweep_stale_laneco_part_files(&dir, Duration::ZERO), 1);
+        assert!(!orphan.exists());
+        assert!(regular.exists());
+        assert!(foreign_part.exists());
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

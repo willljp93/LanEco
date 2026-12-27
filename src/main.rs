@@ -20,11 +20,13 @@ use core::config::{
     WindowCloseDecision, clamp_pill_position, decide_window_close_action, default_pill_position,
     normalize_channel_name, pill_bounds_for_mode, validate_window_geometry,
 };
-use core::crypto::{NodeIdentity, bytes_to_hex};
+use core::crypto::{NodeIdentity, TofuDecision, bytes_to_hex, is_peer_trust_strictly_verified};
 use core::debug_log::{
     export_debug_log, init_debug_logging, log_startup_banner, record_fatal_error,
 };
-use core::files::{is_dangerous_executable, is_path_contained_in_roots, is_unc_path};
+use core::files::{
+    is_dangerous_executable, is_path_contained_in_roots, is_unc_path, sweep_stale_laneco_part_files,
+};
 use core::markdown::parse_markdown_message;
 use core::net::{
     NetCommand, NetEvent, P2pEngine, is_audio_file_ext, is_image_file_ext, list_network_interfaces,
@@ -36,14 +38,14 @@ use core::remote::{
     REMOTE_FLAG_RAW_FALLBACK, REMOTE_FLAG_SW_FALLBACK, RemoteControlPayload,
     RemoteControlPermissions, RemoteControlState, RemoteCursorShape, RemoteDiagInput,
     RemoteDropStats, RemoteElevationReason, RemoteFrameHeader, RemoteInputCoalescer,
-    RemoteInputEvent, RemoteQuality, RemoteRequestKind, RemoteSessionController,
-    RemoteSessionState, RemoteSourceInfo, RemoteSourceKind, RemoteStatsDetailInput,
-    RemoteStopReason, RemoteSystemCombo, StaleFrameSlot, VideoCodec, WatchdogAction,
+    RemoteInputEvent, RemoteQuality, RemoteRequestKind, RemoteSessionController, RemoteSessionState,
+    RemoteSourceInfo, RemoteSourceKind, RemoteStatsDetailInput, RemoteStopReason, RemoteSystemCombo,
+    StaleFrameSlot, UacRelaunchConfirmState, VideoCodec, WatchdogAction,
     available_manual_codec_options, codec_option_label, explain_codec_negotiation,
     format_codec_probe_summary, format_duration_mmss, format_remote_diagnostics,
     format_remote_stats, format_remote_stats_detailed, format_remote_telemetry_suffix,
     map_canonical_key_to_win32, map_viewer_pointer_to_norm, negotiate_codec, norm_u16_to_f32,
-    parse_viewer_mouse_button,
+    parse_viewer_mouse_button, verify_full_peer_id_match,
 };
 use core::storage::{
     DELIVERY_ACKED, DELIVERY_QUEUED, DELIVERY_SENT, HistoryStore, PollRecord, ReactionSummary,
@@ -56,29 +58,30 @@ use platform::audio::{
 };
 use platform::remote_capture::{
     RemoteCapturePipeline, RemoteDecoderPipeline, detect_local_codec_caps, enumerate_monitors,
-    enumerate_windows, is_window_minimized_err, sample_remote_cursor,
+    enumerate_windows, is_window_minimized_err, reset_mft_negative_cache, sample_remote_cursor,
 };
 use platform::remote_input::{InputInjectOutcome, RemoteInputInjector};
 use platform::tray::{TrayAction, TrayController, TrayPeerEntry};
 use platform::windows::{
     LayeredPillEvent, LiveMicCapture, WinSystemEvent, apply_window_geometry_by_title,
     attach_or_alloc_console, cancel_voice_recording, clipboard_has_image, copy_image_to_clipboard,
-    copy_text_to_clipboard, enable_drag_drop_by_title, enumerate_monitor_work_areas,
-    flash_taskbar_by_title, focus_window_by_title, get_cursor_screen_pos,
-    get_raw_window_rect_by_title, get_window_placement_by_title, hide_layered_pill, idle_seconds,
-    is_current_process_elevated, is_firewall_rule_present, is_fullscreen_app_active,
-    is_on_battery_saver, is_ptt_hotkey_pressed, is_windows_24h_time, is_windows_dark_mode,
-    is_windows_high_contrast, is_windows_reduced_motion, is_windows_remote_session,
-    is_windows_transparency_enabled, local_hour_24, local_utc_offset_secs, open_external_url,
-    open_local_file, open_native_emoji_picker, parse_hotkey_spec, position_and_round_pill_window,
-    read_clipboard_image_rgba, read_clipboard_text, register_windows_toast_identity,
-    relaunch_self_as_admin, request_firewall_rule_uac, resolve_profile_paths, reveal_in_explorer,
-    save_clipboard_image_to_temp, set_explorer_context_menu,
-    set_remote_control_brake_hotkey_active, set_remote_stop_hotkey_active,
-    set_window_appearance_by_title, set_window_icon_by_title, set_windows_startup,
-    shake_window_by_title, show_fatal_error_dialog, show_layered_pill, show_toast_notification,
-    start_system_event_listener, start_voice_recording, stop_and_save_voice_recording,
-    system_ram_mb, try_acquire_profile_mutex, update_layered_pill, windows_accent_color_rgb,
+    copy_text_to_clipboard, destroy_layered_pill, enable_drag_drop_by_title,
+    enumerate_monitor_work_areas, flash_taskbar_by_title, focus_window_by_title,
+    get_cursor_screen_pos, get_raw_window_rect_by_title, get_window_placement_by_title,
+    hide_layered_pill, idle_seconds, is_current_process_elevated, is_firewall_rule_present,
+    is_fullscreen_app_active, is_on_battery_saver, is_ptt_hotkey_pressed, is_windows_24h_time,
+    is_windows_dark_mode, is_windows_high_contrast, is_windows_reduced_motion,
+    is_windows_remote_session, is_windows_transparency_enabled, local_hour_24,
+    local_utc_offset_secs, open_external_url, open_local_file, open_native_emoji_picker,
+    parse_hotkey_spec, position_and_round_pill_window, read_clipboard_image_rgba,
+    read_clipboard_text, register_windows_toast_identity, relaunch_self_as_admin,
+    request_firewall_rule_uac, resolve_profile_paths, reveal_in_explorer,
+    save_clipboard_image_to_temp, set_explorer_context_menu, set_remote_control_brake_hotkey_active,
+    set_remote_stop_hotkey_active, set_window_appearance_by_title, set_window_icon_by_title,
+    set_windows_startup, shake_window_by_title, show_fatal_error_dialog, show_layered_pill,
+    show_toast_notification, start_system_event_listener, start_voice_recording,
+    stop_and_save_voice_recording, system_ram_mb, try_acquire_profile_mutex, update_layered_pill,
+    windows_accent_color_rgb,
 };
 use rand::Rng;
 use rand::rand_core::UnwrapErr;
@@ -106,6 +109,7 @@ struct PeerDirEntry {
     ed25519_pubkey: [u8; 32],
     nickname: String,
     capabilities: u32,
+    trust: TofuDecision,
 }
 
 #[derive(Default)]
@@ -256,6 +260,7 @@ struct RemoteShared {
     viewer_monitor_count: usize,
     viewer_monitor_idx: usize,
     pending_monitor_switch_src: Option<RemoteSourceInfo>,
+    uac_confirm: UacRelaunchConfirmState,
 }
 
 impl Default for RemoteShared {
@@ -323,6 +328,7 @@ impl Default for RemoteShared {
             viewer_monitor_count: 0,
             viewer_monitor_idx: 0,
             pending_monitor_switch_src: None,
+            uac_confirm: UacRelaunchConfirmState::default(),
         }
     }
 }
@@ -346,7 +352,8 @@ fn format_remote_blocked_summary(cfg: &AppConfig) -> String {
 }
 
 fn remote_matches_peer_and_session(rs: &RemoteShared, from_peer: PeerId, session_id: u64) -> bool {
-    rs.active_peer_id == Some(from_peer) && rs.ctrl.active_session_id() == Some(session_id)
+    verify_full_peer_id_match(rs.active_peer_id, from_peer)
+        && rs.ctrl.active_session_id() == Some(session_id)
 }
 
 fn clear_remote_ui_and_hide(ui: &MainWindow, remote: &Arc<Mutex<RemoteShared>>) {
@@ -368,6 +375,7 @@ fn clear_remote_ui_and_hide(ui: &MainWindow, remote: &Arc<Mutex<RemoteShared>>) 
         rs.viewer_monitor_count = 0;
         rs.viewer_monitor_idx = 0;
         rs.pending_monitor_switch_src = None;
+        rs.uac_confirm.cancel();
         rs.input_injector.release_all_pressed();
         rs.input_injector.clear_elevation_state();
         rs.input_injector.reset_emergency_brake();
@@ -435,6 +443,7 @@ fn clear_remote_ui_and_hide(ui: &MainWindow, remote: &Arc<Mutex<RemoteShared>>) 
     ui.set_remote_control_banner("".into());
     ui.set_remote_uac_blocked(false);
     ui.set_remote_can_relaunch_admin(false);
+    ui.set_remote_relaunch_confirm_visible(false);
     ui.set_remote_cursor_x(0.0);
     ui.set_remote_cursor_y(0.0);
     ui.set_remote_cursor_visible(false);
@@ -536,6 +545,7 @@ fn stop_remote_session_clean(
         None
     };
     clear_remote_ui_and_hide(ui, remote);
+    reset_mft_negative_cache();
     if let Some((sid, _short, secs, peer_opt, audit_row_id, audit_store)) = info {
         if let (Some(row_id), Some(store)) = (audit_row_id, audit_store) {
             if let Err(err) =
@@ -666,6 +676,7 @@ fn revoke_remote_control_clean(
     ui.set_remote_control_banner("".into());
     ui.set_remote_uac_blocked(false);
     ui.set_remote_can_relaunch_admin(false);
+    ui.set_remote_relaunch_confirm_visible(false);
     if let Some(w) = vw.and_then(|x| x.upgrade()) {
         w.set_control_active(false);
         w.set_control_pending(false);
@@ -1189,8 +1200,16 @@ fn set_remote_uac_state_both(
     allow_relaunch: bool,
     banner: &str,
 ) {
+    if (!active || !allow_relaunch)
+        && let Ok(mut rs) = remote.lock()
+    {
+        rs.uac_confirm.cancel();
+    }
     ui.set_remote_uac_blocked(active);
     ui.set_remote_can_relaunch_admin(active && allow_relaunch);
+    if !active || !allow_relaunch {
+        ui.set_remote_relaunch_confirm_visible(false);
+    }
     ui.set_remote_control_banner(banner.into());
     if let Some(w) = remote
         .lock()
@@ -4727,6 +4746,14 @@ fn run() -> Result<()> {
         .build()
         .context("No se pudo iniciar el runtime Tokio")?;
 
+    let removed_parts =
+        sweep_stale_laneco_part_files(&paths.downloads_dir, Duration::from_secs(24 * 3600));
+    if removed_parts > 0 {
+        info!(
+            removed = removed_parts,
+            "Archivos parciales huérfanos eliminados al iniciar"
+        );
+    }
     let _rt_guard = rt.enter();
     let (p2p_handle, mut net_rx) = P2pEngine::start(
         identity.clone(),
@@ -11023,6 +11050,9 @@ fn run() -> Result<()> {
             let hc = h.clone();
             rt_h.spawn(async move {
                 let _ = hc
+                    .send_command(NetCommand::SetAuthorizedVoiceCall(Some((tp, call_id))))
+                    .await;
+                let _ = hc
                     .send_command(NetCommand::SendVoiceSignal {
                         target_peer: Some(tp),
                         scope: ChatScope::Private,
@@ -11113,6 +11143,11 @@ fn run() -> Result<()> {
             let hc = h.clone();
             rt_h.spawn(async move {
                 let _ = hc
+                    .send_command(NetCommand::SetAuthorizedVoiceCall(
+                        tp.map(|p| (p, call_id)),
+                    ))
+                    .await;
+                let _ = hc
                     .send_command(NetCommand::SendVoiceSignal {
                         target_peer: tp,
                         scope,
@@ -11131,12 +11166,16 @@ fn run() -> Result<()> {
         let cfg_rej = shared_config.clone();
         let voice_rej = voice_state.clone();
         let rt_ring_rej = ringtone_player.clone();
+        let live_voice_rej = live_voice_playback.clone();
         let hist_rej = history.clone();
         main_window.on_reject_voice_call_clicked(move || {
             let Some(ui) = ui_weak.upgrade() else {
                 return;
             };
             rt_ring_rej.stop();
+            if let Ok(mut guard) = live_voice_rej.lock() {
+                *guard = None;
+            }
             play_ui_action_sound(&cfg_rej);
             let (call_id, tp, scope, t_short, t_nick) = if let Ok(mut vs) = voice_rej.lock() {
                 let info = (
@@ -11156,6 +11195,12 @@ fn run() -> Result<()> {
             } else {
                 return;
             };
+            let hc_clear = h.clone();
+            rt_h.spawn(async move {
+                let _ = hc_clear
+                    .send_command(NetCommand::SetAuthorizedVoiceCall(None))
+                    .await;
+            });
             ui.set_voice_call_state(0);
             ui.set_voice_call_peer_nick("".into());
             ui.set_voice_call_timer("0:00".into());
@@ -11212,12 +11257,16 @@ fn run() -> Result<()> {
         let cfg_hg = shared_config.clone();
         let voice_hg = voice_state.clone();
         let rt_ring_hg = ringtone_player.clone();
+        let live_voice_hg = live_voice_playback.clone();
         let hist_hg = history.clone();
         main_window.on_hangup_voice_call_clicked(move || {
             let Some(ui) = ui_weak.upgrade() else {
                 return;
             };
             rt_ring_hg.stop();
+            if let Ok(mut guard) = live_voice_hg.lock() {
+                *guard = None;
+            }
             play_ui_action_sound(&cfg_hg);
             let (call_id, tp, scope, prev_st, t_short, t_nick) = if let Ok(mut vs) = voice_hg.lock()
             {
@@ -11239,6 +11288,12 @@ fn run() -> Result<()> {
             } else {
                 return;
             };
+            let hc_clear = h.clone();
+            rt_h.spawn(async move {
+                let _ = hc_clear
+                    .send_command(NetCommand::SetAuthorizedVoiceCall(None))
+                    .await;
+            });
             ui.set_voice_call_state(0);
             ui.set_voice_call_peer_nick("".into());
             ui.set_voice_call_timer("0:00".into());
@@ -13175,22 +13230,44 @@ fn run() -> Result<()> {
         {
             let ui_w = main_window.as_weak();
             let rem_r = remote_state.clone();
-            let p2p_r = p2p_handle.clone();
-            let rt_r = rt.handle().clone();
-            let prof_name = paths.profile_name.clone();
-            let is_portable = args.portable;
-            let ts_r = toast_seq.clone();
             main_window.on_remote_relaunch_admin_clicked(move || {
                 let Some(ui) = ui_w.upgrade() else {
                     return;
                 };
-                match relaunch_self_as_admin(&prof_name, is_portable) {
+                if let Ok(mut rs) = rem_r.lock() {
+                    rs.uac_confirm.request();
+                }
+                ui.set_remote_relaunch_confirm_visible(true);
+                ui.set_remote_control_banner(
+                    "¿Reiniciar LanEco como administrador? Se cerrará la sesión y Windows pedirá permiso (UAC).".into(),
+                );
+            });
+            let ui_wc = main_window.as_weak();
+            let rem_rc = remote_state.clone();
+            let p2p_rc = p2p_handle.clone();
+            let rt_rc = rt.handle().clone();
+            let prof_name_c = paths.profile_name.clone();
+            let is_portable_c = args.portable;
+            let ts_rc = toast_seq.clone();
+            main_window.on_remote_relaunch_confirm_clicked(move || {
+                let Some(ui) = ui_wc.upgrade() else {
+                    return;
+                };
+                let confirmed = rem_rc
+                    .lock()
+                    .map(|mut rs| rs.uac_confirm.consume_confirmed())
+                    .unwrap_or(false);
+                ui.set_remote_relaunch_confirm_visible(false);
+                if !confirmed {
+                    return;
+                }
+                match relaunch_self_as_admin(&prof_name_c, is_portable_c) {
                     Ok(()) => {
                         stop_remote_session_clean(
                             &ui,
-                            &rem_r,
-                            &p2p_r,
-                            &rt_r,
+                            &rem_rc,
+                            &p2p_rc,
+                            &rt_rc,
                             RemoteStopReason::UserButton,
                             true,
                         );
@@ -13200,9 +13277,23 @@ fn run() -> Result<()> {
                         warn!(error = %err, "Relanzamiento como administrador cancelado o fallido");
                         let msg = format!("No se pudo relanzar como administrador: {err}");
                         system_chat(&ui, "Asistencia remota", msg.clone());
-                        show_ui_toast(&ui, &ts_r, &msg);
+                        show_ui_toast(&ui, &ts_rc, &msg);
                     }
                 }
+            });
+            let ui_wx = main_window.as_weak();
+            let rem_rx = remote_state.clone();
+            main_window.on_remote_relaunch_cancel_clicked(move || {
+                let Some(ui) = ui_wx.upgrade() else {
+                    return;
+                };
+                if let Ok(mut rs) = rem_rx.lock() {
+                    rs.uac_confirm.cancel();
+                }
+                ui.set_remote_relaunch_confirm_visible(false);
+                ui.set_remote_control_banner(
+                    "Ventana protegida o elevada: puedes seguir viendo, o reiniciar como administrador.".into(),
+                );
             });
         }
 
@@ -14317,7 +14408,7 @@ fn run() -> Result<()> {
     }
 
     rt.spawn(async move {
-        while let Some(ev) = net_rx.recv().await {
+        while let Some(mut ev) = net_rx.recv().await {
             if let NetEvent::PrivateMessage {
                 msg_id,
                 ref from_peer,
@@ -14589,15 +14680,19 @@ fn run() -> Result<()> {
             {
                 let _ = hist_events.cast_poll_vote(poll_id, &from_peer.short_hex(), option_index);
             } else if let NetEvent::VoiceFrameReceived {
+                from_peer,
                 call_id,
-                ref pcm_i16_le,
+                ref mut pcm_i16_le,
                 ..
             } = ev
             {
                 let matched = voice_events
                     .lock()
                     .map(|mut vs| {
-                        if vs.state == 3 && vs.call_id == call_id {
+                        if vs.state == 3
+                            && vs.call_id == call_id
+                            && vs.target_peer == Some(from_peer)
+                        {
                             vs.peer_speaking_until =
                                 Some(Instant::now() + Duration::from_millis(450));
                             true
@@ -14610,7 +14705,7 @@ fn run() -> Result<()> {
                     && let Ok(guard) = live_voice_events.lock()
                     && let Some(ref playback) = *guard
                 {
-                    playback.push_pcm_i16_le(pcm_i16_le.clone());
+                    playback.push_pcm_i16_le(std::mem::take(pcm_i16_le));
                 }
             } else if let NetEvent::MessageDeleted {
                 ref from_peer,
@@ -14714,6 +14809,7 @@ fn run() -> Result<()> {
                             ed25519_pubkey: p.ed25519_pubkey,
                             nickname: p.nickname.clone(),
                             capabilities: p.capabilities,
+                            trust: p.trust,
                         },
                     );
                 }
@@ -14754,6 +14850,7 @@ fn run() -> Result<()> {
                         ed25519_pubkey: p.ed25519_pubkey,
                         nickname: p.nickname.clone(),
                         capabilities: p.capabilities,
+                        trust: p.trust,
                     },
                 );
             }
@@ -14779,10 +14876,14 @@ fn run() -> Result<()> {
                             signal: VoiceSignalKind::Offer,
                             ..
                         }
-                        | NetEvent::PrivateMessage { from_peer, .. } => {
-                            let hex = from_peer.to_string();
-                            cfg.privacy.trusted_peers.iter().any(|t| t.peer_id == hex)
-                        }
+                        | NetEvent::PrivateMessage { from_peer, .. } => dir_events
+                            .lock()
+                            .ok()
+                            .and_then(|g| g.get(&from_peer.short_hex()).cloned())
+                            .is_some_and(|e| {
+                                e.peer_id == *from_peer
+                                    && is_peer_trust_strictly_verified(e.trust)
+                            }),
                         NetEvent::MassMessageReceived { .. } => true,
                         _ => false,
                     };
@@ -15266,7 +15367,10 @@ fn run() -> Result<()> {
                         let should_clear_voice = voice_ui
                             .lock()
                             .map(|mut vs| {
-                                if vs.state != 0 && vs.target_short == short {
+                                if vs.state != 0
+                                    && (vs.target_peer == Some(peer_id)
+                                        || vs.target_short == short)
+                                {
                                     vs.mic = None;
                                     *vs = VoiceCallSession {
                                         muted: vs.muted,
@@ -15281,6 +15385,15 @@ fn run() -> Result<()> {
                             .unwrap_or(false);
                         if should_clear_voice {
                             ringtone_ui.stop();
+                            if let Ok(mut guard) = live_voice_ui.lock() {
+                                *guard = None;
+                            }
+                            let hc_clear = p2p_ui.clone();
+                            tokio::spawn(async move {
+                                let _ = hc_clear
+                                    .send_command(NetCommand::SetAuthorizedVoiceCall(None))
+                                    .await;
+                            });
                             ui.set_voice_call_state(0);
                             ui.set_voice_call_peer_nick("".into());
                             ui.set_voice_call_timer("0:00".into());
@@ -16224,7 +16337,10 @@ fn run() -> Result<()> {
                                 let accepted = voice_ui
                                     .lock()
                                     .map(|mut vs| {
-                                        if vs.state == 1 && vs.call_id == call_id {
+                                        if vs.state == 1
+                                            && vs.call_id == call_id
+                                            && vs.target_peer == Some(from_peer)
+                                        {
                                             vs.state = 3;
                                             vs.started_at = Some(Instant::now());
                                             vs.seq = 0;
@@ -16236,6 +16352,14 @@ fn run() -> Result<()> {
                                     .unwrap_or(false);
                                 if accepted {
                                     ringtone_ui.stop();
+                                    let hc_auth = p2p_ui.clone();
+                                    tokio::spawn(async move {
+                                        let _ = hc_auth
+                                            .send_command(NetCommand::SetAuthorizedVoiceCall(Some(
+                                                (from_peer, call_id),
+                                            )))
+                                            .await;
+                                    });
                                     if let Ok(mut guard) = live_voice_ui.lock()
                                         && guard.is_none()
                                     {
@@ -16283,7 +16407,10 @@ fn run() -> Result<()> {
                                 let (ended, prev_st, t_short, t_nick, c_scope) = voice_ui
                                     .lock()
                                     .map(|mut vs| {
-                                        if vs.state != 0 && vs.call_id == call_id {
+                                        if vs.state != 0
+                                            && vs.call_id == call_id
+                                            && vs.target_peer == Some(from_peer)
+                                        {
                                             let st = vs.state;
                                             let sh = vs.target_short.clone();
                                             let nk = vs.target_nick.clone();
@@ -16302,6 +16429,15 @@ fn run() -> Result<()> {
                                     .unwrap_or((false, 0, String::new(), String::new(), None));
                                 if ended {
                                     ringtone_ui.stop();
+                                    if let Ok(mut guard) = live_voice_ui.lock() {
+                                        *guard = None;
+                                    }
+                                    let hc_clear = p2p_ui.clone();
+                                    tokio::spawn(async move {
+                                        let _ = hc_clear
+                                            .send_command(NetCommand::SetAuthorizedVoiceCall(None))
+                                            .await;
+                                    });
                                     ui.set_voice_call_state(0);
                                     ui.set_voice_call_peer_nick("".into());
                                     ui.set_voice_call_timer("0:00".into());
@@ -16380,6 +16516,7 @@ fn run() -> Result<()> {
                                 if let Ok(mut vs) = voice_ui.lock()
                                     && vs.state == 3
                                     && vs.call_id == call_id
+                                    && vs.target_peer == Some(from_peer)
                                 {
                                     vs.peer_speaking_until = if sp {
                                         Some(Instant::now() + Duration::from_millis(600))
@@ -16391,10 +16528,15 @@ fn run() -> Result<()> {
                             }
                         }
                     }
-                    NetEvent::VoiceFrameReceived { call_id, .. } => {
+                    NetEvent::VoiceFrameReceived {
+                        from_peer,
+                        call_id,
+                        ..
+                    } => {
                         if let Ok(vs) = voice_ui.lock()
                             && vs.state == 3
                             && vs.call_id == call_id
+                            && vs.target_peer == Some(from_peer)
                         {
                             ui.set_voice_peer_speaking(true);
                         }
@@ -17659,7 +17801,16 @@ fn run() -> Result<()> {
         RemoteStopReason::UserButton,
         true,
     );
+    if let Ok(mut vs) = voice_state.lock() {
+        vs.mic = None;
+        *vs = VoiceCallSession::default();
+    }
+    if let Ok(mut guard) = live_voice_playback.lock() {
+        *guard = None;
+    }
+    destroy_layered_pill();
     ringtone_player.stop();
+    let _ = rt.block_on(p2p_handle.send_command(NetCommand::SetAuthorizedVoiceCall(None)));
     let _ = rt.block_on(p2p_handle.send_command(NetCommand::Shutdown));
     tray_ctrl.shutdown();
     Ok(())
@@ -18515,38 +18666,69 @@ mod ui_regression_tests {
 
     #[test]
     fn audit_hardening_invariants() {
-        let main_rs = include_str!("main.rs");
-        let net_rs = include_str!("core/net/mod.rs");
-        let transfers_rs = include_str!("core/net/transfers.rs");
-        let remote_rs = include_str!("core/remote.rs");
-        let input_rs = include_str!("platform/remote_input.rs");
-        let capture_rs = include_str!("platform/remote_capture.rs");
-        let win_rs = include_str!("platform/windows.rs");
         let app_slint = include_str!("../ui/app.slint");
         let chat_slint = include_str!("../ui/ChatView.slint");
 
-        assert!(input_rs.contains("pub fn validate_key_coherence("));
-        assert!(input_rs.contains("check_shortcut_guard_sc"));
-        assert!(input_rs.contains("brake_latched"));
-        assert!(input_rs.contains("reset_emergency_brake"));
-        assert!(remote_rs.contains("REMOTE_CONTROL_GRANT_TTL"));
-        assert!(remote_rs.contains("REMOTE_MONITOR_SWITCH_TTL"));
-        assert!(remote_rs.contains("request_monitor_switch_incoming"));
-        assert!(remote_rs.contains("approve_monitor_switch_incoming"));
-        assert!(capture_rs.contains("NV12_POOL_LEN"));
-        assert!(capture_rs.contains("should_capture_static_first_frame"));
-        assert!(capture_rs.contains("capture_gdi_region"));
-        assert!(capture_rs.contains("self.context.Flush()"));
-        assert!(net_rs.contains("FileSecurityWarning"));
-        assert!(net_rs.contains("pub fn is_main_channel") || net_rs.contains("fn is_main_channel"));
-        assert!(net_rs.contains("if let RemoteControlPayload::InputEventBatch { session_id, .. }"));
-        assert!(transfers_rs.contains("MAX_DUPLICATE_CHUNKS_PER_TRANSFER"));
-        assert!(transfers_rs.contains("FileSecurityWarning"));
-        assert!(win_rs.contains("pub const PILL_CTRL_CORE_W: i32 = 548;"));
-        assert!(main_rs.contains("pending_monitor_switch_src"));
-        assert!(main_rs.contains("NetEvent::FileSecurityWarning"));
-        assert!(main_rs.contains("if (entry.capabilities & CAP_REMOTE_DESKTOP) == 0"));
+        // Comportamiento real: entrada remota con sesión exacta, TTL y protección ante skew.
+        let p1 = PeerId::from_pubkey(&[1u8; 32]);
+        let p2 = PeerId::from_pubkey(&[2u8; 32]);
+        let mut guard = crate::core::remote::HostInputGuard::default();
+        guard.bind_session(Some((p1, 42)));
+        let move_ev = [RemoteInputEvent::MouseMove {
+            x_norm: 100,
+            y_norm: 100,
+        }];
+        assert_eq!(
+            guard.check_batch(p2, 42, 1, 1000, &move_ev, 1010),
+            crate::core::remote::HostInputDecision::DropWrongSession
+        );
+        assert_eq!(
+            guard.check_batch(p1, 99, 1, 1000, &move_ev, 1010),
+            crate::core::remote::HostInputDecision::DropWrongSession
+        );
+        assert_eq!(
+            guard.check_batch(p1, 42, 5, 1000, &move_ev, 1010),
+            crate::core::remote::HostInputDecision::Allow
+        );
+        assert_eq!(
+            guard.check_batch(p1, 42, 4, 1005, &move_ev, 1015),
+            crate::core::remote::HostInputDecision::DropOutOfOrder
+        );
+        assert_eq!(
+            guard.check_batch(p1, 42, 6, 1000, &move_ev, 1400),
+            crate::core::remote::HostInputDecision::DropStale
+        );
+        assert_eq!(
+            guard.check_batch(p1, 42, 6, 1000, &[RemoteInputEvent::ReleaseAll], 1400),
+            crate::core::remote::HostInputDecision::AllowReleaseAll
+        );
+
+        // Comportamiento real: coincidencia exacta de PeerId completo y freno ante spoofing corto.
+        assert!(verify_full_peer_id_match(Some(p1), p1));
+        assert!(!verify_full_peer_id_match(Some(p1), p2));
+        assert!(!verify_full_peer_id_match(None, p1));
+
+        // Comportamiento real: confirmación en la app antes de invocar UAC.
+        let mut uac = UacRelaunchConfirmState::default();
+        assert!(!uac.consume_confirmed());
+        uac.request();
+        uac.cancel();
+        assert!(!uac.consume_confirmed());
+        uac.request();
+        assert!(uac.consume_confirmed());
+        assert!(!uac.consume_confirmed());
+
+        // Comportamiento real: solo VerifiedPinned habilita privilegios estrictos TOFU.
+        assert!(is_peer_trust_strictly_verified(TofuDecision::VerifiedPinned));
+        assert!(!is_peer_trust_strictly_verified(TofuDecision::FirstSeen));
+        assert!(!is_peer_trust_strictly_verified(
+            TofuDecision::PinnedKeyMismatch
+        ));
+
+        // Controles de interfaz Slint que no tienen instancia headless en pruebas unitarias.
         assert!(app_slint.contains("remote-monitor-switch-consent-visible"));
+        assert!(app_slint.contains("remote-relaunch-confirm-visible"));
+        assert!(chat_slint.contains("remote-relaunch-confirm-visible"));
         assert!(app_slint.contains("Cancelar solicitud"));
         assert!(chat_slint.contains("Cancelar solicitud"));
         assert!(app_slint.contains("label: \"Monitor\""));
@@ -18639,12 +18821,15 @@ mod ui_regression_tests {
         assert!(net_rs.contains("FlushRemoteInput"));
         assert!(main_rs.contains("is_window_minimized_err(&err)"));
 
-        // 5. UAC standard-user mode with amber banner and elevate action.
+        // 5. UAC standard-user mode with in-app confirmation before Windows UAC.
         assert!(win_rs.contains("pub fn is_current_process_elevated()"));
         assert!(win_rs.contains("pub fn relaunch_self_as_admin("));
         assert!(chat_slint.contains("Relanzar como administrador"));
+        assert!(chat_slint.contains("Confirmar reinicio"));
         assert!(app_slint.contains("remote-uac-blocked"));
+        assert!(app_slint.contains("remote-relaunch-confirm-clicked"));
         assert!(main_rs.contains("on_remote_relaunch_admin_clicked"));
+        assert!(main_rs.contains("on_remote_relaunch_confirm_clicked"));
 
         // 6. Attach menu equal-width columns.
         assert!(chat_slint.contains("preferred-width: 0px;"));

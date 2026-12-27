@@ -87,6 +87,7 @@ export component ChatView inherits Rectangle {
     in property <string> remote-control-banner: "";
     in property <bool> remote-uac-blocked: false;
     in property <bool> remote-can-relaunch-admin: false;
+    in property <bool> remote-relaunch-confirm-visible: false;
     in property <float> remote-cursor-x: 0.0;
     in property <float> remote-cursor-y: 0.0;
     in property <bool> remote-cursor-visible: false;
@@ -187,6 +188,8 @@ export component ChatView inherits Rectangle {
     callback slash-suggestion-selected(string);
     callback show-header-overflow-requested();
     callback remote-relaunch-admin-clicked();
+    callback remote-relaunch-confirm-clicked();
+    callback remote-relaunch-cancel-clicked();
 
     in property <[SlashCommandItem]> slash-suggestions: [];
     in-out property <bool> show-slash-suggestions: false;
@@ -1335,7 +1338,7 @@ export component ChatView inherits Rectangle {
                             vertical-alignment: center;
                         }
                     }
-                    if root.remote-can-relaunch-admin: VerticalLayout {
+                    if root.remote-can-relaunch-admin && !root.remote-relaunch-confirm-visible: VerticalLayout {
                         alignment: center;
                         Rectangle {
                             height: 28px;
@@ -1361,6 +1364,62 @@ export component ChatView inherits Rectangle {
                             uac-elev-ta := TouchArea {
                                 mouse-cursor: pointer;
                                 clicked => { root.remote-relaunch-admin-clicked(); }
+                            }
+                        }
+                    }
+                    if root.remote-can-relaunch-admin && root.remote-relaunch-confirm-visible: HorizontalLayout {
+                        spacing: 6px;
+                        alignment: center;
+                        Rectangle {
+                            height: 28px;
+                            preferred-width: uac-conf-row.preferred-width;
+                            border-radius: Theme.radius-sm;
+                            background: uac-conf-ta.pressed ? #B45309 : uac-conf-ta.has-hover ? #C2410C : #D97706;
+                            accessible-role: button;
+                            accessible-label: "Confirmar reinicio como administrador";
+                            animate background { duration: Theme.dur-fast; easing: ease-out; }
+                            uac-conf-row := HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 10px;
+                                alignment: center;
+                                Text {
+                                    text: "Confirmar reinicio";
+                                    color: #FFFFFF;
+                                    font-size: 11px;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            uac-conf-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.remote-relaunch-confirm-clicked(); }
+                            }
+                        }
+                        Rectangle {
+                            height: 28px;
+                            preferred-width: uac-canc-row.preferred-width;
+                            border-radius: Theme.radius-sm;
+                            border-width: 1px;
+                            border-color: Theme.border-strong;
+                            background: uac-canc-ta.pressed ? Theme.bg-surface-alt : uac-canc-ta.has-hover ? Theme.bg-hover : Theme.bg-surface;
+                            accessible-role: button;
+                            accessible-label: "Cancelar reinicio como administrador";
+                            animate background { duration: Theme.dur-fast; easing: ease-out; }
+                            uac-canc-row := HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 10px;
+                                alignment: center;
+                                Text {
+                                    text: "Cancelar";
+                                    color: Theme.text-primary;
+                                    font-size: 11px;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            uac-canc-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.remote-relaunch-cancel-clicked(); }
                             }
                         }
                     }

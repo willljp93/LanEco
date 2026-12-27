@@ -3,6 +3,35 @@
 Todos los cambios notables de **LanEco** se documentan en este archivo.
 El formato está basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y este proyecto sigue [Versionado Semántico](https://semver.org/lang/es/).
 
+## [Sin publicar]
+
+> **Remediación completa de auditoría (base `acf566d`, CI #232):** endurecimiento de voz, TOFU, UAC, píldora flotante, caché de Quick Sync, caducidad de entrada, límites de ritmo/tamaño, descubrimiento UDP firmado, validación de chunks, copias de codificación, limpieza de huérfanos y pruebas de comportamiento. No se publica release todavía; requiere verificación en PC reales con Windows.
+
+### Seguridad
+- **Voz ligada estrictamente al par y llamada autorizada:** `NetCommand::SetAuthorizedVoiceCall` filtra tramas y señales no-`Offer` en el núcleo de red; la UI y la reproducción validan coincidencia exacta de `PeerId` y `call_id`, liberando micrófono y altavoz (`LiveVoicePlayback`) al rechazar, colgar, desconectar o cerrar la app, y evitando clonar cada bloque PCM al reproducir.
+- **TOFU estricto con bloqueo ante cambio de clave:** cualquier `TofuDecision::PinnedKeyMismatch` bloquea la conexión en cliente y servidor exigiendo reconfirmación manual explícita; los avisos urgentes en No Molestar y el acceso al portapapeles verifican coincidencia exacta de `PeerId` y estado `VerifiedPinned`.
+- **Confirmación previa dentro de LanEco antes del aviso UAC:** al pulsar *Relanzar como administrador* ante una ventana elevada, la aplicación muestra primero los botones *Confirmar reinicio* y *Cancelar* dentro del propio aviso y solo invoca UAC tras confirmación explícita (`UacRelaunchConfirmState`).
+- **Descubrimiento LAN firmado y anti-replay:** los anuncios UDP incluyen `timestamp_unix_s` y firma **Ed25519** con etiqueta de dominio, validando ventana de reloj (`±120 s`), caché anti-replay de `(PeerId, nonce)` y limitación de paquetes por IP (`10/s`) y global (`120/s`) antes de deserializar. *(Requiere nodos actualizados para autodescubrimiento UDP.)*
+- **Caducidad de entrada y límites DoS en red:** `HostInputGuard` añade `sent_ms` con compensación de desfase mínimo de reloj, descarta lotes de sesiones distintas, fuera de orden o mayores de `250 ms` dejando pasar siempre `ReleaseAll`, y `SlidingWindowLimiter` acotado en memoria protege voz, señalización, control remoto y portapapeles (con tope `MAX_CLIPBOARD_SYNC_BYTES` también al enviar).
+- **Transferencias por chunks validadas:** `ChunkCoverage` sustituye el conjunto sin rangos para exigir alineación a `FILE_CHUNK_SIZE`, rechazar solapamientos parciales, limitar duplicados (`MAX_DUPLICATE_CHUNKS_PER_TRANSFER = 8`), exigir cobertura total y verificar `bundle_blake3` cuando está presente antes de entregar archivos.
+
+### Corregido y optimizado
+- **Píldora flotante sin carreras ni huérfanos:** serialización de creación de hilo/HWND con `PILL_INIT_LOCK`, contador de generación para descartar `MSG_SHOW`/`MSG_UPDATE` tardíos tras ocultar, preservación de estado al mostrar, reubicación y reaplicación de `WDA_EXCLUDEFROMCAPTURE` en `WM_DISPLAYCHANGE`, y destrucción limpia (`destroy_layered_pill`) al salir.
+- **Quick Sync sin bloqueo permanente:** `FAILED_MFTS` pasa a `MftNegativeCache` con expiración temporal (`180 s`) y reinicio automático al iniciar o cerrar sesión (`reset_mft_negative_cache`).
+- **Menos copias en ruta caliente:** reutilización del `IMFMediaBuffer` de entrada en `MfVideoEncoder::encode` y entrega sin `.clone()` en `VoiceFrameReceived`.
+- **Limpieza de temporales huérfanos:** `sweep_stale_laneco_part_files` elimina al arrancar solo archivos regulares `.laneco.<id>.part` mayores de 24 h.
+- **Pruebas de comportamiento:** se añaden pruebas reales para `HostInputGuard`, `UacRelaunchConfirmState`, `SlidingWindowLimiter`, `ChunkCoverage`, `BeaconReplayCache`/firmas UDP, `MftNegativeCache`, `PillLifecycleState` y `sweep_stale_laneco_part_files`, sustituyendo aserciones frágiles por substring en `audit_hardening_invariants`.
+
+### Pendiente de probar en PC reales (Windows)
+- Llamada de voz entre dos PC: verificar corte instantáneo de micrófono/altavoz al colgar, rechazar y desconectar cable/Wi-Fi.
+- TOFU: alterar la clave fijada de un contacto de prueba y comprobar bloqueo + aviso claro.
+- UAC: intentar controlar una ventana elevada, confirmar dentro de LanEco y validar el diálogo UAC y el reinicio limpio.
+- Píldora: probar cambios de monitor/resolución, alternancia rápida mostrar/ocultar y ausencia de píldora en el vídeo recibido y al cerrar.
+- Quick Sync: confirmar en Intel UHD que se detecta HW/SW con honestidad y que un fallo temporal se reintenta al iniciar una nueva sesión o vencer la caché.
+- Descubrimiento UDP, portapapeles, chunks grandes y salida limpia sin procesos ni `.part` huérfanos.
+
+---
+
 ## [0.2.4] - 2026-12-26
 
 > **Correcciones tras pruebas reales PC↔Lenovo en control remoto, portapapeles, transferencias y diagnóstico:** mantiene compatibilidad de red **v2 (`laneco/2`)** con nodos `0.2.1+` bajo licencia MIT limpia.

@@ -93,6 +93,8 @@ pub struct DiscoveryBeacon {
     pub quic_port: u16,
     pub status: PresenceStatus,
     pub nonce: u64,
+    pub timestamp_unix_s: u64,
+    pub signature: Vec<u8>,
 }
 
 /// Señalización de llamadas de voz P2P y Push-to-Talk.
@@ -411,6 +413,8 @@ mod tests {
             quic_port: 45555,
             status: PresenceStatus::Available,
             nonce: 42,
+            timestamp_unix_s: 1_700_000_000,
+            signature: vec![0xAA; 64],
         };
         let raw_beacon = postcard::to_allocvec(&beacon).expect("serialización de beacon válida");
         let parsed_beacon: DiscoveryBeacon =

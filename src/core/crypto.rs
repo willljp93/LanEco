@@ -27,6 +27,7 @@ use std::time::Duration;
 use tracing::warn;
 
 const HANDSHAKE_DOMAIN_TAG: &[u8] = b"LANECO_V2_TLS_BIND:";
+const DISCOVERY_BEACON_DOMAIN_TAG: &[u8] = b"LANECO_DISCOVERY_V2:";
 const ALPN_LANECO: &[u8] = b"laneco/2";
 pub const TLS_EXPORTER_LABEL: &[u8] = b"EXPORTER-laneco-handshake-v2";
 const DPAPI_KEY_MAGIC: &[u8] = b"LNECO_DP";
@@ -170,6 +171,28 @@ impl NodeIdentity {
         tls_exporter: &[u8; 32],
     ) -> Vec<u8> {
         let msg = build_tls_binding_message(role, tls_cert_blake3, tls_exporter);
+        self.signing_key.sign(&msg).to_bytes().to_vec()
+    }
+
+    pub fn sign_discovery_beacon(
+        &self,
+        protocol_version: u16,
+        nickname: &str,
+        quic_port: u16,
+        status: u8,
+        nonce: u64,
+        timestamp_unix_s: u64,
+    ) -> Vec<u8> {
+        let msg = build_discovery_beacon_message(
+            protocol_version,
+            &self.peer_id,
+            &self.public_key_bytes(),
+            nickname,
+            quic_port,
+            status,
+            nonce,
+            timestamp_unix_s,
+        );
         self.signing_key.sign(&msg).to_bytes().to_vec()
     }
 }
@@ -330,6 +353,73 @@ pub fn verify_tls_binding(
         .map_err(|_| anyhow!("Firma Ed25519 del handshake inválida para esta sesión TLS"))
 }
 
+#[allow(clippy::too_many_arguments)]
+fn build_discovery_beacon_message(
+    protocol_version: u16,
+    peer_id: &PeerId,
+    ed25519_pubkey: &[u8; 32],
+    nickname: &str,
+    quic_port: u16,
+    status: u8,
+    nonce: u64,
+    timestamp_unix_s: u64,
+) -> Vec<u8> {
+    let nick_bytes = nickname.as_bytes();
+    let mut msg = Vec::with_capacity(
+        DISCOVERY_BEACON_DOMAIN_TAG.len() + 2 + 32 + 32 + 4 + nick_bytes.len() + 2 + 1 + 8 + 8,
+    );
+    msg.extend_from_slice(DISCOVERY_BEACON_DOMAIN_TAG);
+    msg.extend_from_slice(&protocol_version.to_be_bytes());
+    msg.extend_from_slice(&peer_id.0);
+    msg.extend_from_slice(ed25519_pubkey);
+    msg.extend_from_slice(&(nick_bytes.len() as u32).to_be_bytes());
+    msg.extend_from_slice(nick_bytes);
+    msg.extend_from_slice(&quic_port.to_be_bytes());
+    msg.push(status);
+    msg.extend_from_slice(&nonce.to_be_bytes());
+    msg.extend_from_slice(&timestamp_unix_s.to_be_bytes());
+    msg
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn verify_discovery_beacon_signature(
+    protocol_version: u16,
+    claimed_peer_id: PeerId,
+    ed25519_pubkey: &[u8; 32],
+    nickname: &str,
+    quic_port: u16,
+    status: u8,
+    nonce: u64,
+    timestamp_unix_s: u64,
+    signature_bytes: &[u8],
+) -> Result<()> {
+    let derived = PeerId::from_pubkey(ed25519_pubkey);
+    if derived != claimed_peer_id {
+        return Err(anyhow!(
+            "PeerId inconsistente con la clave pública Ed25519 del anuncio"
+        ));
+    }
+    let verifying_key = VerifyingKey::from_bytes(ed25519_pubkey)
+        .map_err(|_| anyhow!("Clave pública Ed25519 inválida en anuncio"))?;
+    let sig_arr: [u8; 64] = signature_bytes
+        .try_into()
+        .map_err(|_| anyhow!("Longitud de firma Ed25519 inválida en anuncio"))?;
+    let signature = Signature::from_bytes(&sig_arr);
+    let msg = build_discovery_beacon_message(
+        protocol_version,
+        &claimed_peer_id,
+        ed25519_pubkey,
+        nickname,
+        quic_port,
+        status,
+        nonce,
+        timestamp_unix_s,
+    );
+    verifying_key
+        .verify_strict(&msg, &signature)
+        .map_err(|_| anyhow!("Firma Ed25519 del anuncio de descubrimiento inválida"))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TofuDecision {
     FirstUseUnpinned,
@@ -369,6 +459,11 @@ pub fn evaluate_peer_trust(
     } else {
         TofuDecision::FirstUseUnpinned
     }
+}
+
+/// Devuelve `true` únicamente cuando la clave Ed25519 verificada coincide con la fijada localmente.
+pub fn is_peer_trust_strictly_verified(decision: TofuDecision) -> bool {
+    matches!(decision, TofuDecision::VerifiedPinned)
 }
 
 pub fn bytes_to_hex(bytes: &[u8]) -> String {

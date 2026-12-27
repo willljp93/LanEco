@@ -27,10 +27,10 @@ use crate::core::protocol::{
     decode_envelope_body_allow_version_mismatch, encode_envelope,
 };
 use crate::core::remote::{
-    MAX_REMOTE_FRAME_BYTES, MAX_REMOTE_INPUT_PACKET_BYTES, REMOTE_FRAME_HEADER_LEN,
-    REMOTE_FRAME_MAGIC, REMOTE_INPUT_MAGIC, REMOTE_INPUT_STREAM_TAG, RemoteControlPayload,
-    RemoteFrameHeader, RemoteInputEvent, RemoteInputPacket, decode_remote_input_body,
-    encode_remote_input_packet,
+    HostInputDecision, HostInputGuard, MAX_CLIPBOARD_SYNC_BYTES, MAX_REMOTE_FRAME_BYTES,
+    MAX_REMOTE_INPUT_PACKET_BYTES, REMOTE_FRAME_HEADER_LEN, REMOTE_FRAME_MAGIC, REMOTE_INPUT_MAGIC,
+    REMOTE_INPUT_STREAM_TAG, RemoteControlPayload, RemoteFrameHeader, RemoteInputEvent,
+    RemoteInputPacket, SlidingWindowLimiter, decode_remote_input_body, encode_remote_input_packet,
 };
 use anyhow::{Context, Result, anyhow};
 use quinn::{Connection, Endpoint, RecvStream, SendStream};
@@ -419,6 +419,7 @@ pub enum NetCommand {
     },
     SetAuthorizedRemoteSession(Option<(PeerId, u64)>),
     SetAuthorizedRemoteInput(Option<(PeerId, u64)>),
+    SetAuthorizedVoiceCall(Option<(PeerId, u64)>),
     RediscoverPeers,
     ConnectStatic(SocketAddr),
     Shutdown,
@@ -809,6 +810,12 @@ pub(super) struct SharedState {
     uni_stream_sem: Arc<Semaphore>,
     authorized_remote_view: RwLock<Option<(PeerId, u64)>>,
     authorized_remote_input: RwLock<Option<(PeerId, u64)>>,
+    authorized_voice_call: RwLock<Option<(PeerId, u64)>>,
+    host_input_guard: RwLock<HostInputGuard<PeerId>>,
+    voice_frame_limiter: RwLock<SlidingWindowLimiter<PeerId>>,
+    voice_signal_limiter: RwLock<SlidingWindowLimiter<PeerId>>,
+    remote_ctrl_limiter: RwLock<SlidingWindowLimiter<PeerId>>,
+    clipboard_limiter: RwLock<SlidingWindowLimiter<PeerId>>,
     remote_in_flight: Arc<AtomicUsize>,
     remote_video_streams: RwLock<HashMap<(PeerId, u64), RemoteVideoTx>>,
     remote_input_streams: RwLock<HashMap<(PeerId, u64), RemoteInputSlot>>,
@@ -931,6 +938,28 @@ impl P2pEngine {
             uni_stream_sem: Arc::new(Semaphore::new(MAX_CONCURRENT_UNI_STREAMS_GLOBAL)),
             authorized_remote_view: RwLock::new(None),
             authorized_remote_input: RwLock::new(None),
+            authorized_voice_call: RwLock::new(None),
+            host_input_guard: RwLock::new(HostInputGuard::new()),
+            voice_frame_limiter: RwLock::new(SlidingWindowLimiter::new(
+                Duration::from_secs(1),
+                100,
+                128,
+            )),
+            voice_signal_limiter: RwLock::new(SlidingWindowLimiter::new(
+                Duration::from_secs(1),
+                12,
+                128,
+            )),
+            remote_ctrl_limiter: RwLock::new(SlidingWindowLimiter::new(
+                Duration::from_secs(1),
+                30,
+                128,
+            )),
+            clipboard_limiter: RwLock::new(SlidingWindowLimiter::new(
+                Duration::from_secs(1),
+                8,
+                128,
+            )),
             remote_in_flight: Arc::new(AtomicUsize::new(0)),
             remote_video_streams: RwLock::new(HashMap::new()),
             remote_input_streams: RwLock::new(HashMap::new()),
@@ -1616,6 +1645,14 @@ impl P2pEngine {
                                 send_to_peer(&state, target_peer, env).await;
                             }
                             NetCommand::SendDropzoneClipboard { text } => {
+                                if text.len() > MAX_CLIPBOARD_SYNC_BYTES {
+                                    warn!(
+                                        text_bytes = text.len(),
+                                        max = MAX_CLIPBOARD_SYNC_BYTES,
+                                        "Portapapeles compartido descartado por superar el límite"
+                                    );
+                                    continue;
+                                }
                                 let text_bytes = text.len();
                                 let env = WireEnvelope {
                                     protocol_version: PROTOCOL_VERSION,
@@ -1867,6 +1904,7 @@ impl P2pEngine {
                                 let pkt = RemoteInputPacket {
                                     session_id,
                                     seq,
+                                    sent_ms: now_unix_ms(),
                                     events,
                                 };
                                 match encode_remote_input_packet(&pkt) {
@@ -2001,6 +2039,7 @@ impl P2pEngine {
                             }
                             NetCommand::SetAuthorizedRemoteInput(session) => {
                                 *state.authorized_remote_input.write().await = session;
+                                state.host_input_guard.write().await.bind_session(session);
                                 if session.is_none() {
                                     let mut map = state.remote_input_streams.write().await;
                                     for slot in map.values() {
@@ -2008,6 +2047,9 @@ impl P2pEngine {
                                     }
                                     map.clear();
                                 }
+                            }
+                            NetCommand::SetAuthorizedVoiceCall(session) => {
+                                *state.authorized_voice_call.write().await = session;
                             }
                             NetCommand::ConnectStatic(addr) => {
                                 if !static_targets.contains(&addr) {
@@ -2323,6 +2365,14 @@ async fn connect_and_handshake(
         if trust == TofuDecision::Blocked {
             return Err(anyhow!("Par bloqueado localmente"));
         }
+        if trust == TofuDecision::PinnedKeyMismatch {
+            let msg = format!(
+                "La identidad de seguridad del contacto {} cambió. Reconfírmalo manualmente antes de reconectar.",
+                ack.peer_id.short_hex()
+            );
+            state.emit(NetEvent::DiscoveryWarning(msg.clone())).await;
+            return Err(anyhow!(msg));
+        }
 
         let info = ConnectedPeerInfo {
             peer_id: ack.peer_id,
@@ -2460,6 +2510,15 @@ async fn handle_inbound_connection_inner(
     if trust == TofuDecision::Blocked {
         send_reject_ack_and_flush(state, &mut send, &tls_exporter, "Peer bloqueado").await;
         return Err(anyhow!("Peer bloqueado"));
+    }
+    if trust == TofuDecision::PinnedKeyMismatch {
+        let msg = format!(
+            "La identidad de seguridad del contacto {} cambió. Reconfírmalo manualmente antes de reconectar.",
+            hello.peer_id.short_hex()
+        );
+        state.emit(NetEvent::DiscoveryWarning(msg.clone())).await;
+        send_reject_ack_and_flush(state, &mut send, &tls_exporter, &msg).await;
+        return Err(anyhow!(msg));
     }
 
     {
@@ -2735,6 +2794,27 @@ async fn run_peer_session(
                             );
                             let _ = uni_recv.stop(0u32.into());
                             break;
+                        }
+                        let guard_decision = st.host_input_guard.write().await.check_batch(
+                            peer_id,
+                            pkt.session_id,
+                            pkt.seq,
+                            pkt.sent_ms,
+                            &pkt.events,
+                            now_unix_ms(),
+                        );
+                        if matches!(
+                            guard_decision,
+                            HostInputDecision::DropWrongSession
+                                | HostInputDecision::DropOutOfOrder
+                                | HostInputDecision::DropStale
+                        ) {
+                            if uni_recv.read_exact(&mut prefix).await.is_err()
+                                || prefix != REMOTE_INPUT_MAGIC
+                            {
+                                break;
+                            }
+                            continue;
                         }
                         let from_nick = st
                             .peers
@@ -3695,7 +3775,12 @@ async fn run_peer_session(
                     }
                     WirePayload::DropzoneClipboard { text } => {
                         let is_trusted = matches!(peer_trust, TofuDecision::VerifiedPinned);
-                        if is_trusted && text.len() <= 64 * 1024 {
+                        let allowed = state
+                            .clipboard_limiter
+                            .write()
+                            .await
+                            .allow(peer_id, std::time::Instant::now());
+                        if allowed && is_trusted && text.len() <= MAX_CLIPBOARD_SYNC_BYTES {
                             state
                                 .emit(NetEvent::DropzoneClipboardReceived {
                                     from_peer: peer_id,
@@ -3711,6 +3796,24 @@ async fn run_peer_session(
                         call_id,
                         signal,
                     } => {
+                        let allowed = state
+                            .voice_signal_limiter
+                            .write()
+                            .await
+                            .allow(peer_id, std::time::Instant::now());
+                        if !allowed {
+                            continue;
+                        }
+                        if !matches!(signal, VoiceSignalKind::Offer) {
+                            let call_auth = state.authorized_voice_call.read().await.is_some_and(
+                                |(auth_peer, auth_cid)| {
+                                    auth_peer == peer_id && auth_cid == call_id
+                                },
+                            );
+                            if !call_auth {
+                                continue;
+                            }
+                        }
                         state
                             .emit(NetEvent::VoiceSignaled {
                                 from_peer: peer_id,
@@ -3722,16 +3825,61 @@ async fn run_peer_session(
                             .await;
                     }
                     WirePayload::RemoteControl { payload } => {
-                        // La misma puerta de autorización de entrada aplica también en el canal de control.
-                        if let RemoteControlPayload::InputEventBatch { session_id, .. } = &payload {
-                            let authorized =
-                                state.authorized_remote_input.read().await.is_some_and(
-                                    |(auth_peer, auth_sid)| {
-                                        auth_peer == peer_id && auth_sid == *session_id
-                                    },
+                        let now_inst = std::time::Instant::now();
+                        match &payload {
+                            RemoteControlPayload::InputEventBatch {
+                                session_id,
+                                seq,
+                                events,
+                            } => {
+                                let authorized =
+                                    state.authorized_remote_input.read().await.is_some_and(
+                                        |(auth_peer, auth_sid)| {
+                                            auth_peer == peer_id && auth_sid == *session_id
+                                        },
+                                    );
+                                if !authorized {
+                                    continue;
+                                }
+                                let decision = state.host_input_guard.write().await.check_batch(
+                                    peer_id,
+                                    *session_id,
+                                    *seq,
+                                    0,
+                                    events,
+                                    now_unix_ms(),
                                 );
-                            if !authorized {
-                                continue;
+                                if matches!(
+                                    decision,
+                                    HostInputDecision::DropWrongSession
+                                        | HostInputDecision::DropOutOfOrder
+                                        | HostInputDecision::DropStale
+                                ) {
+                                    continue;
+                                }
+                            }
+                            RemoteControlPayload::ClipboardSync { .. }
+                            | RemoteControlPayload::ClipboardImageSync { .. } => {
+                                if !state
+                                    .clipboard_limiter
+                                    .write()
+                                    .await
+                                    .allow(peer_id, now_inst)
+                                {
+                                    continue;
+                                }
+                            }
+                            RemoteControlPayload::Feedback { .. }
+                            | RemoteControlPayload::CursorState { .. } => {}
+                            _ => {
+                                if !state
+                                    .remote_ctrl_limiter
+                                    .write()
+                                    .await
+                                    .allow(peer_id, now_inst)
+                                {
+                                    continue;
+                                }
                             }
                         }
                         state
@@ -3747,6 +3895,20 @@ async fn run_peer_session(
                         seq,
                         pcm_i16_le,
                     } if pcm_i16_le.len() <= 8192 => {
+                        let call_auth = state.authorized_voice_call.read().await.is_some_and(
+                            |(auth_peer, auth_cid)| auth_peer == peer_id && auth_cid == call_id,
+                        );
+                        if !call_auth {
+                            continue;
+                        }
+                        if !state
+                            .voice_frame_limiter
+                            .write()
+                            .await
+                            .allow(peer_id, std::time::Instant::now())
+                        {
+                            continue;
+                        }
                         state
                             .emit(NetEvent::VoiceFrameReceived {
                                 from_peer: peer_id,
@@ -4514,6 +4676,28 @@ mod tests {
             uni_stream_sem: Arc::new(Semaphore::new(MAX_CONCURRENT_UNI_STREAMS_GLOBAL)),
             authorized_remote_view: RwLock::new(None),
             authorized_remote_input: RwLock::new(None),
+            authorized_voice_call: RwLock::new(None),
+            host_input_guard: RwLock::new(HostInputGuard::new()),
+            voice_frame_limiter: RwLock::new(SlidingWindowLimiter::new(
+                Duration::from_secs(1),
+                100,
+                128,
+            )),
+            voice_signal_limiter: RwLock::new(SlidingWindowLimiter::new(
+                Duration::from_secs(1),
+                12,
+                128,
+            )),
+            remote_ctrl_limiter: RwLock::new(SlidingWindowLimiter::new(
+                Duration::from_secs(1),
+                30,
+                128,
+            )),
+            clipboard_limiter: RwLock::new(SlidingWindowLimiter::new(
+                Duration::from_secs(1),
+                8,
+                128,
+            )),
             remote_in_flight: Arc::new(AtomicUsize::new(0)),
             remote_video_streams: RwLock::new(HashMap::new()),
             remote_input_streams: RwLock::new(HashMap::new()),

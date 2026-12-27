@@ -1,13 +1,15 @@
 use super::{SharedState, try_connect_peer};
-use crate::core::protocol::{DiscoveryBeacon, PROTOCOL_VERSION, PeerId};
+use crate::core::crypto::verify_discovery_beacon_signature;
+use crate::core::protocol::{DiscoveryBeacon, PROTOCOL_VERSION, PeerId, PresenceStatus};
+use crate::core::remote::SlidingWindowLimiter;
 use anyhow::{Context, Result, anyhow};
 use mdns_sd::{ServiceDaemon, ServiceEvent, ServiceInfo};
 use quinn::Endpoint;
 use socket2::{Domain, Protocol, SockAddr, Socket, Type};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::net::UdpSocket;
 use tokio::sync::mpsc;
 use tokio::time::{Instant, interval};
@@ -19,6 +21,26 @@ const MAX_TRACKED_RATE_ENTRIES: usize = 1024;
 const BASE_BACKOFF_SECS: u64 = 2;
 const MAX_BACKOFF_SECS: u64 = 60;
 const MIN_RECONNECT_GAP: Duration = Duration::from_secs(2);
+const DISCOVERY_TIMESTAMP_SKEW_SECS: u64 = 120;
+const MAX_DISCOVERY_SEEN_NONCES: usize = 2048;
+const DISCOVERY_UDP_MAX_PER_IP_SEC: usize = 10;
+const DISCOVERY_UDP_MAX_GLOBAL_SEC: usize = 120;
+
+fn presence_status_u8(status: PresenceStatus) -> u8 {
+    match status {
+        PresenceStatus::Available => 0,
+        PresenceStatus::Away => 1,
+        PresenceStatus::DoNotDisturb => 2,
+        PresenceStatus::Invisible => 3,
+    }
+}
+
+fn now_unix_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
 
 #[derive(Debug, Clone)]
 pub struct NetworkInterfaceInfo {
@@ -70,10 +92,11 @@ pub(super) fn resolve_preferred_ipv4(preferred_iface: Option<&str>) -> Ipv4Addr 
         .unwrap_or(Ipv4Addr::UNSPECIFIED)
 }
 
-pub(super) fn validate_discovery_beacon(
+pub(super) fn validate_discovery_beacon_at(
     beacon: &DiscoveryBeacon,
     local_peer_id: PeerId,
     src_addr: SocketAddr,
+    now_secs: u64,
 ) -> Result<()> {
     if beacon.protocol_version != PROTOCOL_VERSION {
         return Err(anyhow!(
@@ -102,7 +125,55 @@ pub(super) fn validate_discovery_beacon(
     if beacon.nickname.len() > 64 {
         return Err(anyhow!("Beacon con apodo excediendo límite"));
     }
+    let skew = now_secs.abs_diff(beacon.timestamp_unix_s);
+    if skew > DISCOVERY_TIMESTAMP_SKEW_SECS {
+        return Err(anyhow!(
+            "Beacon fuera de ventana temporal ({skew} s de desfase)"
+        ));
+    }
+    verify_discovery_beacon_signature(
+        beacon.protocol_version,
+        beacon.peer_id,
+        &beacon.ed25519_pubkey,
+        &beacon.nickname,
+        beacon.quic_port,
+        presence_status_u8(beacon.status),
+        beacon.nonce,
+        beacon.timestamp_unix_s,
+        &beacon.signature,
+    )?;
     Ok(())
+}
+
+#[cfg(test)]
+pub(super) fn validate_discovery_beacon(
+    beacon: &DiscoveryBeacon,
+    local_peer_id: PeerId,
+    src_addr: SocketAddr,
+) -> Result<()> {
+    validate_discovery_beacon_at(beacon, local_peer_id, src_addr, beacon.timestamp_unix_s)
+}
+
+#[derive(Debug, Default)]
+struct BeaconReplayCache {
+    seen: HashSet<(PeerId, u64)>,
+    order: VecDeque<(PeerId, u64)>,
+}
+
+impl BeaconReplayCache {
+    fn record_if_new(&mut self, peer_id: PeerId, nonce: u64) -> bool {
+        let key = (peer_id, nonce);
+        if !self.seen.insert(key) {
+            return false;
+        }
+        self.order.push_back(key);
+        while self.order.len() > MAX_DISCOVERY_SEEN_NONCES {
+            if let Some(old) = self.order.pop_front() {
+                self.seen.remove(&old);
+            }
+        }
+        true
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -300,7 +371,18 @@ pub(super) async fn run_udp_discovery(
 
     let mut tick = interval(Duration::from_secs(DISCOVERY_INTERVAL_SECS));
     let mut recv_buf = [0u8; 2048];
-    let mut nonce: u64 = 1;
+    let mut nonce: u64 = now_unix_secs().wrapping_shl(16) ^ 1;
+    let mut ip_packet_limiter: SlidingWindowLimiter<IpAddr> = SlidingWindowLimiter::new(
+        Duration::from_secs(1),
+        DISCOVERY_UDP_MAX_PER_IP_SEC,
+        MAX_TRACKED_RATE_ENTRIES,
+    );
+    let mut global_packet_limiter: SlidingWindowLimiter<u8> = SlidingWindowLimiter::new(
+        Duration::from_secs(1),
+        DISCOVERY_UDP_MAX_GLOBAL_SEC,
+        1,
+    );
+    let mut replay_cache = BeaconReplayCache::default();
 
     loop {
         tokio::select! {
@@ -313,10 +395,26 @@ pub(super) async fn run_udp_discovery(
                 send_beacon(&state, &udp, mcast_target, bcast_target, nonce).await;
             }
             Ok((len, src_addr)) = udp.recv_from(&mut recv_buf) => {
+                let now_inst = std::time::Instant::now();
+                if !global_packet_limiter.allow(0, now_inst)
+                    || !ip_packet_limiter.allow(src_addr.ip(), now_inst)
+                {
+                    continue;
+                }
                 let Ok(beacon) = postcard::from_bytes::<DiscoveryBeacon>(&recv_buf[..len]) else {
                     continue;
                 };
-                if validate_discovery_beacon(&beacon, state.identity.peer_id(), src_addr).is_err() {
+                if validate_discovery_beacon_at(
+                    &beacon,
+                    state.identity.peer_id(),
+                    src_addr,
+                    now_unix_secs(),
+                )
+                .is_err()
+                {
+                    continue;
+                }
+                if !replay_cache.record_if_new(beacon.peer_id, beacon.nonce) {
                     continue;
                 }
                 {
@@ -329,7 +427,7 @@ pub(super) async fn run_udp_discovery(
                 target.set_port(beacon.quic_port);
                 let allowed = {
                     let mut limiter = state.discovery_limiter.write().await;
-                    limiter.allow_attempt(target.ip(), Some(beacon.peer_id), Instant::now())
+                    limiter.allow_attempt(target.ip(), Some(beacon.peer_id), now_inst)
                 };
                 if !allowed {
                     continue;
@@ -352,14 +450,27 @@ async fn send_beacon(
     bcast_target: SocketAddr,
     nonce: u64,
 ) {
+    let nickname = state.nickname.read().await.clone();
+    let status = *state.status.read().await;
+    let timestamp_unix_s = now_unix_secs();
+    let signature = state.identity.sign_discovery_beacon(
+        PROTOCOL_VERSION,
+        &nickname,
+        state.network_cfg.quic_port,
+        presence_status_u8(status),
+        nonce,
+        timestamp_unix_s,
+    );
     let beacon = DiscoveryBeacon {
         protocol_version: PROTOCOL_VERSION,
         peer_id: state.identity.peer_id(),
         ed25519_pubkey: state.identity.public_key_bytes(),
-        nickname: state.nickname.read().await.clone(),
+        nickname,
         quic_port: state.network_cfg.quic_port,
-        status: *state.status.read().await,
+        status,
         nonce,
+        timestamp_unix_s,
+        signature,
     };
 
     let Ok(bytes) = postcard::to_allocvec(&beacon) else {
@@ -507,16 +618,55 @@ mod tests {
         let remote = NodeIdentity::generate_ephemeral();
         let src: SocketAddr = "192.168.1.50:45556".parse().unwrap();
 
-        let valid = DiscoveryBeacon {
-            protocol_version: PROTOCOL_VERSION,
-            peer_id: remote.peer_id(),
-            ed25519_pubkey: remote.public_key_bytes(),
-            nickname: "PeerRemoto".to_string(),
-            quic_port: 45555,
-            status: PresenceStatus::Available,
-            nonce: 1,
+        let make_signed = |id: &NodeIdentity, nick: &str, port: u16, ts: u64, nonce: u64| {
+            let sig = id.sign_discovery_beacon(
+                PROTOCOL_VERSION,
+                nick,
+                port,
+                presence_status_u8(PresenceStatus::Available),
+                nonce,
+                ts,
+            );
+            DiscoveryBeacon {
+                protocol_version: PROTOCOL_VERSION,
+                peer_id: id.peer_id(),
+                ed25519_pubkey: id.public_key_bytes(),
+                nickname: nick.to_string(),
+                quic_port: port,
+                status: PresenceStatus::Available,
+                nonce,
+                timestamp_unix_s: ts,
+                signature: sig,
+            }
         };
-        assert!(validate_discovery_beacon(&valid, local.peer_id(), src).is_ok());
+
+        let ts = 1_700_000_000u64;
+        let valid = make_signed(&remote, "PeerRemoto", 45555, ts, 1);
+        assert!(validate_discovery_beacon_at(&valid, local.peer_id(), src, ts).is_ok());
+
+        // Alterar cualquier campo sin re-firmar invalida el beacon.
+        let tampered_nick = DiscoveryBeacon {
+            nickname: "Suplantado".to_string(),
+            ..valid.clone()
+        };
+        assert!(validate_discovery_beacon_at(&tampered_nick, local.peer_id(), src, ts).is_err());
+
+        let unsigned = DiscoveryBeacon {
+            signature: Vec::new(),
+            ..valid.clone()
+        };
+        assert!(validate_discovery_beacon_at(&unsigned, local.peer_id(), src, ts).is_err());
+
+        // Fuera de ventana temporal (>120 s) se rechaza.
+        assert!(
+            validate_discovery_beacon_at(
+                &valid,
+                local.peer_id(),
+                src,
+                ts + DISCOVERY_TIMESTAMP_SKEW_SECS + 1
+            )
+            .is_err()
+        );
 
         let mismatched_pid = DiscoveryBeacon {
             ed25519_pubkey: local.public_key_bytes(),
@@ -524,16 +674,10 @@ mod tests {
         };
         assert!(validate_discovery_beacon(&mismatched_pid, local.peer_id(), src).is_err());
 
-        let priv_port = DiscoveryBeacon {
-            quic_port: 80,
-            ..valid.clone()
-        };
+        let priv_port = make_signed(&remote, "PeerRemoto", 80, ts, 2);
         assert!(validate_discovery_beacon(&priv_port, local.peer_id(), src).is_err());
 
-        let zero_port = DiscoveryBeacon {
-            quic_port: 0,
-            ..valid.clone()
-        };
+        let zero_port = make_signed(&remote, "PeerRemoto", 0, ts, 3);
         assert!(validate_discovery_beacon(&zero_port, local.peer_id(), src).is_err());
 
         let wrong_proto = DiscoveryBeacon {
@@ -541,6 +685,12 @@ mod tests {
             ..valid
         };
         assert!(validate_discovery_beacon(&wrong_proto, local.peer_id(), src).is_err());
+
+        // Caché anti-repetición de nonces.
+        let mut cache = BeaconReplayCache::default();
+        assert!(cache.record_if_new(remote.peer_id(), 10));
+        assert!(!cache.record_if_new(remote.peer_id(), 10));
+        assert!(cache.record_if_new(remote.peer_id(), 11));
     }
 
     #[test]

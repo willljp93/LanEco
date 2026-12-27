@@ -3128,12 +3128,12 @@ mod win32_impl {
         };
         use windows::Win32::System::LibraryLoader::GetModuleHandleW;
         use windows::Win32::UI::WindowsAndMessaging::{
-            CreateWindowExW, DefWindowProcW, DispatchMessageW, GetCursorPos, GetMessageW,
-            GetWindowRect, HWND_TOPMOST, MSG, PostMessageW, RegisterClassExW, SW_HIDE,
-            SW_SHOWNOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-            SetWindowPos, ShowWindow, TranslateMessage, WM_APP, WM_ERASEBKGND, WM_LBUTTONDOWN,
-            WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE,
-            WS_EX_TOOLWINDOW, WS_POPUP,
+            CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos,
+            GetMessageW, GetWindowRect, HWND_TOPMOST, MSG, PostMessageW, PostQuitMessage,
+            RegisterClassExW, SW_HIDE, SW_SHOWNOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+            SWP_NOMOVE, SWP_NOSIZE, SetWindowPos, ShowWindow, TranslateMessage, WM_APP,
+            WM_DISPLAYCHANGE, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT,
+            WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
         };
         use windows::core::{HSTRING, PCWSTR, w};
 
@@ -3231,6 +3231,7 @@ mod win32_impl {
         const MSG_SHOW: u32 = WM_APP + 101;
         const MSG_UPDATE: u32 = WM_APP + 102;
         const MSG_HIDE: u32 = WM_APP + 103;
+        const MSG_DESTROY: u32 = WM_APP + 104;
         const HOVER_TIMER_ID: usize = 1;
         const AUTO_COLLAPSE_DELAY: Duration = Duration::from_millis(380);
         const TRANSPARENT_BK: i32 = 1;
@@ -3247,6 +3248,7 @@ mod win32_impl {
         struct PillShared {
             hwnd_raw: isize,
             visible: bool,
+            generation: u64,
             minimized: bool,
             control_active: bool,
             auto_expanded: bool,
@@ -3277,6 +3279,7 @@ mod win32_impl {
                 Self {
                     hwnd_raw: 0,
                     visible: false,
+                    generation: 0,
                     minimized: false,
                     control_active: false,
                     auto_expanded: false,
@@ -3306,6 +3309,7 @@ mod win32_impl {
 
         static PILL_STATE: OnceLock<Mutex<PillShared>> = OnceLock::new();
         static PILL_THREAD: OnceLock<std::sync::atomic::AtomicIsize> = OnceLock::new();
+        static PILL_INIT_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
         fn state() -> &'static Mutex<PillShared> {
             PILL_STATE.get_or_init(|| Mutex::new(PillShared::default()))
@@ -3741,6 +3745,14 @@ mod win32_impl {
         ) -> LRESULT {
             match msg {
                 MSG_SHOW => {
+                    let req_gen = wparam.0 as u64;
+                    let should_show = state()
+                        .lock()
+                        .map(|s| s.visible && s.generation == req_gen)
+                        .unwrap_or(false);
+                    if !should_show {
+                        return LRESULT(0);
+                    }
                     paint_pill(hwnd);
                     let _ = unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
                     let _ = unsafe {
@@ -3758,7 +3770,9 @@ mod win32_impl {
                     // evitar error_exclude=8 (ERROR_NOT_ENOUGH_MEMORY) en drivers Intel UHD.
                     let excl_ok = super::exclude_hwnd_from_capture(hwnd, "LanEcoLayeredPill");
                     if let Ok(mut s) = state().lock() {
-                        s.excluded_applied = excl_ok;
+                        if s.visible && s.generation == req_gen {
+                            s.excluded_applied = excl_ok;
+                        }
                     }
                     unsafe {
                         SetTimer(hwnd.0, HOVER_TIMER_ID, 80, std::ptr::null());
@@ -3766,15 +3780,25 @@ mod win32_impl {
                     LRESULT(0)
                 }
                 MSG_UPDATE => {
+                    let req_gen = wparam.0 as u64;
+                    let active = state()
+                        .lock()
+                        .map(|s| s.visible && s.generation == req_gen)
+                        .unwrap_or(false);
+                    if !active {
+                        return LRESULT(0);
+                    }
                     paint_pill(hwnd);
                     let need_excl = state()
                         .lock()
-                        .map(|s| s.visible && !s.excluded_applied)
+                        .map(|s| s.visible && s.generation == req_gen && !s.excluded_applied)
                         .unwrap_or(false);
                     if need_excl {
                         let excl_ok = super::exclude_hwnd_from_capture(hwnd, "LanEcoLayeredPill");
                         if let Ok(mut s) = state().lock() {
-                            s.excluded_applied = excl_ok;
+                            if s.visible && s.generation == req_gen {
+                                s.excluded_applied = excl_ok;
+                            }
                         }
                     }
                     LRESULT(0)
@@ -3784,6 +3808,37 @@ mod win32_impl {
                         KillTimer(hwnd.0, HOVER_TIMER_ID);
                     }
                     let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
+                    LRESULT(0)
+                }
+                MSG_DESTROY => {
+                    unsafe {
+                        KillTimer(hwnd.0, HOVER_TIMER_ID);
+                        let _ = ShowWindow(hwnd, SW_HIDE);
+                        let _ = DestroyWindow(hwnd);
+                        PostQuitMessage(0);
+                    }
+                    LRESULT(0)
+                }
+                WM_DISPLAYCHANGE => {
+                    let areas = super::enumerate_monitor_work_areas();
+                    let still_visible = if let Ok(mut s) = state().lock() {
+                        s.work_areas = areas;
+                        if let Some((ox, oy)) = s.pos {
+                            let (cw, ch) = core_size(s.minimized, s.control_active);
+                            let w = work_area_for(&s.work_areas, ox, oy);
+                            s.pos = Some(clamp_core_pos(ox, oy, cw, ch, w));
+                        }
+                        s.visible
+                    } else {
+                        false
+                    };
+                    if still_visible {
+                        paint_pill(hwnd);
+                        let excl_ok = super::exclude_hwnd_from_capture(hwnd, "LanEcoLayeredPill");
+                        if let Ok(mut s) = state().lock() {
+                            s.excluded_applied = excl_ok;
+                        }
+                    }
                     LRESULT(0)
                 }
                 WM_ERASEBKGND => LRESULT(1),
@@ -4011,6 +4066,8 @@ mod win32_impl {
         }
 
         fn ensure_thread_and_hwnd() -> isize {
+            let init_lock = PILL_INIT_LOCK.get_or_init(|| Mutex::new(()));
+            let _guard = init_lock.lock().unwrap_or_else(|e| e.into_inner());
             let slot = PILL_THREAD.get_or_init(|| std::sync::atomic::AtomicIsize::new(0));
             let cur = slot.load(std::sync::atomic::Ordering::Acquire);
             if cur != 0 {
@@ -4082,10 +4139,10 @@ mod win32_impl {
             if hwnd_raw == 0 {
                 return false;
             }
-            if let Ok(mut s) = state().lock() {
+            let req_gen = if let Ok(mut s) = state().lock() {
+                s.generation = s.generation.wrapping_add(1);
                 s.visible = true;
                 s.minimized = minimized;
-                s.control_active = false;
                 s.auto_expanded = false;
                 s.leave_since = None;
                 s.dark_mode = dark_mode;
@@ -4098,12 +4155,15 @@ mod win32_impl {
                 s.hover_collapse = false;
                 s.hover_mini = false;
                 s.on_event = Some(on_event);
-            }
+                s.generation
+            } else {
+                return false;
+            };
             let _ = unsafe {
                 PostMessageW(
                     Some(HWND(hwnd_raw as *mut c_void)),
                     MSG_SHOW,
-                    WPARAM(0),
+                    WPARAM(req_gen as usize),
                     LPARAM(0),
                 )
             };
@@ -4111,7 +4171,7 @@ mod win32_impl {
         }
 
         pub fn update(peer_nick: &str, duration_text: &str, dark_mode: bool, control_active: bool) {
-            let hwnd_raw = if let Ok(mut s) = state().lock() {
+            let (hwnd_raw, req_gen) = if let Ok(mut s) = state().lock() {
                 if !s.visible {
                     return;
                 }
@@ -4131,7 +4191,7 @@ mod win32_impl {
                 s.duration_text = duration_text.to_string();
                 s.dark_mode = dark_mode;
                 s.control_active = control_active;
-                s.hwnd_raw
+                (s.hwnd_raw, s.generation)
             } else {
                 return;
             };
@@ -4140,7 +4200,7 @@ mod win32_impl {
                     PostMessageW(
                         Some(HWND(hwnd_raw as *mut c_void)),
                         MSG_UPDATE,
-                        WPARAM(0),
+                        WPARAM(req_gen as usize),
                         LPARAM(0),
                     )
                 };
@@ -4149,7 +4209,9 @@ mod win32_impl {
 
         pub fn hide() {
             let hwnd_raw = if let Ok(mut s) = state().lock() {
+                s.generation = s.generation.wrapping_add(1);
                 s.visible = false;
+                s.control_active = false;
                 s.dragging = false;
                 s.auto_expanded = false;
                 s.leave_since = None;
@@ -4162,6 +4224,38 @@ mod win32_impl {
                     PostMessageW(
                         Some(HWND(hwnd_raw as *mut c_void)),
                         MSG_HIDE,
+                        WPARAM(0),
+                        LPARAM(0),
+                    )
+                };
+            }
+        }
+
+        pub fn destroy() {
+            let init_lock = PILL_INIT_LOCK.get_or_init(|| Mutex::new(()));
+            let _guard = init_lock.lock().unwrap_or_else(|e| e.into_inner());
+            let hwnd_raw = if let Ok(mut s) = state().lock() {
+                s.generation = s.generation.wrapping_add(1);
+                s.visible = false;
+                s.control_active = false;
+                s.dragging = false;
+                s.auto_expanded = false;
+                s.leave_since = None;
+                s.on_event = None;
+                let h = s.hwnd_raw;
+                s.hwnd_raw = 0;
+                h
+            } else {
+                return;
+            };
+            if let Some(slot) = PILL_THREAD.get() {
+                slot.store(0, std::sync::atomic::Ordering::Release);
+            }
+            if hwnd_raw != 0 {
+                let _ = unsafe {
+                    PostMessageW(
+                        Some(HWND(hwnd_raw as *mut c_void)),
+                        MSG_DESTROY,
                         WPARAM(0),
                         LPARAM(0),
                     )
@@ -4201,6 +4295,10 @@ mod win32_impl {
 
     pub fn hide_layered_pill() {
         layered_pill::hide();
+    }
+
+    pub fn destroy_layered_pill() {
+        layered_pill::destroy();
     }
 }
 
@@ -4417,28 +4515,56 @@ mod win32_impl {
     ) {
     }
     pub fn hide_layered_pill() {}
+    pub fn destroy_layered_pill() {}
 }
 
 pub use win32_impl::{
     LiveMicCapture, apply_window_geometry_by_title, apply_zone_identifier_ads,
-    attach_or_alloc_console, available_disk_space_bytes, cancel_voice_recording, dpapi_protect,
-    dpapi_unprotect, enable_drag_drop_by_title, enumerate_monitor_work_areas,
-    flash_taskbar_by_title, focus_window_by_title, get_cursor_screen_pos,
-    get_raw_window_rect_by_title, get_window_placement_by_title, hide_layered_pill, idle_seconds,
-    is_current_process_elevated, is_firewall_rule_present, is_fullscreen_app_active,
-    is_on_battery_saver, is_ptt_hotkey_pressed, is_windows_24h_time, is_windows_dark_mode,
-    is_windows_high_contrast, is_windows_reduced_motion, is_windows_remote_session,
-    is_windows_transparency_enabled, local_hour_24, local_utc_offset_secs, open_external_url,
-    open_local_file, open_native_emoji_picker, position_and_round_pill_window,
-    register_windows_toast_identity, relaunch_self_as_admin, replace_file_with_backup,
-    request_firewall_rule_uac, restrict_profile_dir_acl, reveal_in_explorer,
-    set_explorer_context_menu, set_remote_control_brake_hotkey_active,
+    attach_or_alloc_console, available_disk_space_bytes, cancel_voice_recording,
+    destroy_layered_pill, dpapi_protect, dpapi_unprotect, enable_drag_drop_by_title,
+    enumerate_monitor_work_areas, flash_taskbar_by_title, focus_window_by_title,
+    get_cursor_screen_pos, get_raw_window_rect_by_title, get_window_placement_by_title,
+    hide_layered_pill, idle_seconds, is_current_process_elevated, is_firewall_rule_present,
+    is_fullscreen_app_active, is_on_battery_saver, is_ptt_hotkey_pressed, is_windows_24h_time,
+    is_windows_dark_mode, is_windows_high_contrast, is_windows_reduced_motion,
+    is_windows_remote_session, is_windows_transparency_enabled, local_hour_24,
+    local_utc_offset_secs, open_external_url, open_local_file, open_native_emoji_picker,
+    position_and_round_pill_window, register_windows_toast_identity, relaunch_self_as_admin,
+    replace_file_with_backup, request_firewall_rule_uac, restrict_profile_dir_acl,
+    reveal_in_explorer, set_explorer_context_menu, set_remote_control_brake_hotkey_active,
     set_remote_stop_hotkey_active, set_window_appearance_by_title, set_window_icon_by_title,
     set_windows_startup, shake_window_by_title, show_fatal_error_dialog, show_layered_pill,
     show_toast_notification, start_system_event_listener, start_voice_recording,
     stop_and_save_voice_recording, system_ram_mb, try_acquire_profile_mutex, update_layered_pill,
     windows_accent_color_rgb,
 };
+
+#[derive(Debug, Default, PartialEq, Eq)]
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) struct PillLifecycleState {
+    visible: bool,
+    generation: u64,
+    control_active: bool,
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+impl PillLifecycleState {
+    pub(crate) fn begin_show(&mut self) -> u64 {
+        self.generation = self.generation.wrapping_add(1);
+        self.visible = true;
+        self.generation
+    }
+
+    pub(crate) fn begin_hide(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.visible = false;
+        self.control_active = false;
+    }
+
+    pub(crate) fn should_apply(&self, req_gen: u64) -> bool {
+        self.visible && self.generation == req_gen
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -4559,5 +4685,22 @@ mod tests {
         assert!(rr > rl && rb > rt && rr < csl);
         assert!(csr > csl && csb > cst && csr < ccl);
         assert!(ccr > ccl && ccb > cct && ccr < cw && ccb < ch);
+    }
+
+    #[test]
+    fn pill_lifecycle_rejects_stale_show_and_hide_races() {
+        let mut st = PillLifecycleState::default();
+        let g1 = st.begin_show();
+        assert!(st.should_apply(g1));
+        st.control_active = true;
+        // Un hide invalida cualquier MSG_SHOW/MSG_UPDATE previo aún en cola.
+        st.begin_hide();
+        assert!(!st.should_apply(g1));
+        assert!(!st.control_active);
+        // Un nuevo show emite generación nueva y descarta mensajes antiguos.
+        let g2 = st.begin_show();
+        assert_ne!(g1, g2);
+        assert!(!st.should_apply(g1));
+        assert!(st.should_apply(g2));
     }
 }

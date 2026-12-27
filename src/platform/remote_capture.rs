@@ -483,12 +483,17 @@ mod impl_os {
     const E_FAIL_HR: u32 = 0x8000_4005;
     static CODEC_PROBE_LOGGED: OnceLock<()> = OnceLock::new();
     static CACHED_CODEC_CAPS: OnceLock<CodecCaps> = OnceLock::new();
-    static FAILED_MFTS: OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> =
-        OnceLock::new();
+    static FAILED_MFTS: OnceLock<std::sync::Mutex<super::MftNegativeCache>> = OnceLock::new();
     static COM_STA_WARNED: OnceLock<()> = OnceLock::new();
 
-    fn failed_mfts() -> &'static std::sync::Mutex<std::collections::HashSet<String>> {
-        FAILED_MFTS.get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()))
+    fn failed_mfts() -> &'static std::sync::Mutex<super::MftNegativeCache> {
+        FAILED_MFTS.get_or_init(|| std::sync::Mutex::new(super::MftNegativeCache::default()))
+    }
+
+    pub fn reset_mft_negative_cache() {
+        if let Ok(mut cache) = failed_mfts().lock() {
+            cache.clear();
+        }
     }
 
     fn mft_cache_key(
@@ -510,18 +515,19 @@ mod impl_os {
     fn is_mft_blacklisted(key: &str) -> bool {
         failed_mfts()
             .lock()
-            .map(|s| s.contains(key))
+            .map(|mut s| s.is_blocked(key, Instant::now()))
             .unwrap_or(false)
     }
 
     fn mark_mft_failed(key: String, reason: &str) {
         if let Ok(mut s) = failed_mfts().lock()
-            && s.insert(key.clone())
+            && s.mark_failed(key.clone(), Instant::now())
         {
             warn!(
                 mft_key = %key,
                 reason,
-                "MFT marcado en caché negativa para no reintentarlo en cada cambio de resolución/sesión"
+                ttl_secs = super::MFT_NEGATIVE_CACHE_TTL.as_secs(),
+                "MFT marcado temporalmente en caché negativa; se reintentará al vencer o iniciar sesión"
             );
         }
     }
@@ -2174,9 +2180,22 @@ mod impl_os {
         Ok(bytes)
     }
 
-    fn alloc_sample_from_bytes(data: &[u8], pts_100ns: i64, dur_100ns: i64) -> Result<IMFSample> {
-        let buf = unsafe { MFCreateMemoryBuffer(data.len().max(1) as u32) }
-            .map_err(|e| anyhow!("MFCreateMemoryBuffer falló: {e}"))?;
+    fn alloc_sample_from_bytes(
+        data: &[u8],
+        pts_100ns: i64,
+        dur_100ns: i64,
+        cached_buf: &mut Option<(u32, IMFMediaBuffer)>,
+    ) -> Result<IMFSample> {
+        let needed = data.len().max(1) as u32;
+        let buf = match cached_buf.as_ref() {
+            Some((cap, existing)) if *cap >= needed => existing.clone(),
+            _ => {
+                let created = unsafe { MFCreateMemoryBuffer(needed) }
+                    .map_err(|e| anyhow!("MFCreateMemoryBuffer falló: {e}"))?;
+                *cached_buf = Some((needed, created.clone()));
+                created
+            }
+        };
         let mut ptr: *mut u8 = std::ptr::null_mut();
         unsafe { buf.Lock(&mut ptr, None, None) }
             .map_err(|e| anyhow!("Error Lock en buffer de entrada: {e}"))?;
@@ -2257,6 +2276,7 @@ mod impl_os {
         is_hw: bool,
         d3d11_aware: bool,
         nv12_scratch: Vec<u8>,
+        input_buf_cache: Option<(u32, IMFMediaBuffer)>,
     }
 
     impl MfVideoEncoder {
@@ -2586,6 +2606,7 @@ mod impl_os {
                 is_hw,
                 d3d11_aware,
                 nv12_scratch: Vec::new(),
+                input_buf_cache: None,
             })
         }
 
@@ -2612,7 +2633,12 @@ mod impl_os {
         ) -> Result<Option<(Vec<u8>, bool)>> {
             bgra_to_nv12_into(bgra, self.width, self.height, &mut self.nv12_scratch);
             let dur = 10_000_000i64 / (self.fps.max(1) as i64);
-            let sample = alloc_sample_from_bytes(&self.nv12_scratch, pts_100ns, dur)?;
+            let sample = alloc_sample_from_bytes(
+                &self.nv12_scratch,
+                pts_100ns,
+                dur,
+                &mut self.input_buf_cache,
+            )?;
             self.submit_sample(sample, force_keyframe)
         }
 
@@ -3222,6 +3248,9 @@ mod impl_os {
             mut negotiated: NegotiatedCodec,
             initial_quality: RemoteQuality,
         ) -> Self {
+            // Al iniciar una nueva sesión, limpiar bloqueos temporales de MFT para
+            // permitir reintentar Quick Sync / codificación HW si el driver se recuperó.
+            reset_mft_negative_cache();
             // Ajustar resolución inicial directamente al origen antes de crear MfVideoEncoder
             // para evitar inicializar a 1920x1080 y reinicializar inmediatamente a p. ej. 1366x768.
             let (init_w, init_h, init_fps, init_kbps) =
@@ -4151,12 +4180,50 @@ mod impl_os {
     pub fn sample_remote_cursor(_source: &RemoteSourceInfo) -> (u16, u16, bool, RemoteCursorShape) {
         (0, 0, false, RemoteCursorShape::Arrow)
     }
+
+    pub fn reset_mft_negative_cache() {}
 }
 
 pub use impl_os::{
     RemoteCapturePipeline, RemoteDecoderPipeline, detect_local_codec_caps, enumerate_monitors,
-    enumerate_windows, sample_remote_cursor,
+    enumerate_windows, reset_mft_negative_cache, sample_remote_cursor,
 };
+
+pub(crate) const MFT_NEGATIVE_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(180);
+
+/// Caché negativa temporal de MFT para evitar bloquear Quick Sync para siempre tras un fallo.
+#[derive(Debug, Default)]
+#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+pub(crate) struct MftNegativeCache {
+    entries: std::collections::HashMap<String, Instant>,
+}
+
+#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+impl MftNegativeCache {
+    pub(crate) fn is_blocked(&mut self, key: &str, now: Instant) -> bool {
+        let Some(&failed_at) = self.entries.get(key) else {
+            return false;
+        };
+        if now.duration_since(failed_at) >= MFT_NEGATIVE_CACHE_TTL {
+            self.entries.remove(key);
+            return false;
+        }
+        true
+    }
+
+    pub(crate) fn mark_failed(&mut self, key: String, now: Instant) -> bool {
+        let already_active = self
+            .entries
+            .get(&key)
+            .is_some_and(|&failed_at| now.duration_since(failed_at) < MFT_NEGATIVE_CACHE_TTL);
+        self.entries.insert(key, now);
+        !already_active
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.entries.clear();
+    }
+}
 
 /// Determina si algún rectángulo sucio DXGI `(left, top, right, bottom)` interseca el recorte
 /// `(cx, cy, cw, ch)` de la ventana o región compartida.
@@ -4322,5 +4389,27 @@ mod tests {
         forged.extend_from_slice(&10u16.to_be_bytes());
         forged.extend_from_slice(&0xFFFFu16.to_le_bytes());
         assert!(decode_remote_frame_rgb565_rle(&forged).is_err());
+    }
+
+    #[test]
+    fn mft_negative_cache_expires_and_resets_cleanly() {
+        let mut cache = MftNegativeCache::default();
+        let t0 = Instant::now();
+        let key = "enc|H264|hw|Intel QuickSync".to_string();
+        assert!(!cache.is_blocked(&key, t0));
+        assert!(cache.mark_failed(key.clone(), t0));
+        assert!(cache.is_blocked(&key, t0 + std::time::Duration::from_secs(30)));
+        assert!(!cache.mark_failed(key.clone(), t0 + std::time::Duration::from_secs(30)));
+        assert!(!cache.is_blocked(
+            &key,
+            t0 + MFT_NEGATIVE_CACHE_TTL + std::time::Duration::from_secs(1)
+        ));
+
+        // Reinicio manual por nueva sesión limpia incluso entradas vigentes.
+        let t1 = t0 + MFT_NEGATIVE_CACHE_TTL + std::time::Duration::from_secs(5);
+        assert!(cache.mark_failed(key.clone(), t1));
+        assert!(cache.is_blocked(&key, t1));
+        cache.clear();
+        assert!(!cache.is_blocked(&key, t1));
     }
 }

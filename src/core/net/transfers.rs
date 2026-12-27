@@ -13,7 +13,7 @@ use crate::core::protocol::{
 use crate::platform::windows::{apply_zone_identifier_ads, available_disk_space_bytes};
 use anyhow::{Result, anyhow};
 use quinn::RecvStream;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -26,24 +26,102 @@ pub(super) const MAX_PENDING_OFFERS_GLOBAL: usize = 64;
 pub(super) const PENDING_OFFER_TTL: Duration = Duration::from_secs(10 * 60);
 pub(super) const MAX_DUPLICATE_CHUNKS_PER_TRANSFER: usize = 8;
 
-/// Registra un chunk recibido y acota duplicados/reintentos repetidos por transferencia.
-/// Devuelve `Ok(true)` si es un chunk nuevo o `Ok(false)` si es un duplicado tolerado.
-pub(super) fn track_inbound_chunk(
-    seen: &mut HashSet<(u32, u64)>,
-    duplicate_count: &mut usize,
-    entry_index: u32,
-    offset_bytes: u64,
-) -> Result<bool> {
-    if seen.insert((entry_index, offset_bytes)) {
-        return Ok(true);
+/// Rastreador compacto de cobertura por rangos `[start, end)` para cada archivo entrante.
+/// Valida alineación a `FILE_CHUNK_SIZE`, rechaza solapamientos parciales, limita duplicados
+/// exactos y comprueba que se haya cubierto exactamente `[0, entry_size)` antes de entregar.
+#[derive(Debug, Clone)]
+pub(super) struct ChunkCoverage {
+    entry_size: u64,
+    ranges: Vec<(u64, u64)>,
+    duplicate_count: usize,
+}
+
+impl ChunkCoverage {
+    pub(super) fn new(entry_size: u64) -> Self {
+        Self {
+            entry_size,
+            ranges: Vec::new(),
+            duplicate_count: 0,
+        }
     }
-    *duplicate_count = duplicate_count.saturating_add(1);
-    if *duplicate_count > MAX_DUPLICATE_CHUNKS_PER_TRANSFER {
-        return Err(anyhow!(
-            "Demasiados chunks duplicados en la transferencia (>{MAX_DUPLICATE_CHUNKS_PER_TRANSFER})"
-        ));
+
+    /// Devuelve `Ok(true)` para chunk nuevo o `Ok(false)` para duplicado exacto tolerado.
+    pub(super) fn record(&mut self, offset: u64, data_len: usize) -> Result<bool> {
+        validate_chunk_bounds(offset, data_len, self.entry_size)?;
+        if data_len == 0 {
+            if self.entry_size != 0 || offset != 0 {
+                return Err(anyhow!(
+                    "Chunk vacío inválido para archivo de {} bytes",
+                    self.entry_size
+                ));
+            }
+            if !self.ranges.is_empty() {
+                self.duplicate_count = self.duplicate_count.saturating_add(1);
+                if self.duplicate_count > MAX_DUPLICATE_CHUNKS_PER_TRANSFER {
+                    return Err(anyhow!(
+                        "Demasiados chunks duplicados en la transferencia (>{MAX_DUPLICATE_CHUNKS_PER_TRANSFER})"
+                    ));
+                }
+                return Ok(false);
+            }
+            self.ranges.push((0, 0));
+            return Ok(true);
+        }
+
+        let end = offset
+            .checked_add(data_len as u64)
+            .ok_or_else(|| anyhow!("Desbordamiento de offset en chunk"))?;
+        if offset % (FILE_CHUNK_SIZE as u64) != 0 {
+            return Err(anyhow!(
+                "Chunk desalineado respecto a FILE_CHUNK_SIZE (offset {offset})"
+            ));
+        }
+        if end < self.entry_size && data_len != FILE_CHUNK_SIZE {
+            return Err(anyhow!(
+                "Chunk intermedio con tamaño inválido ({data_len} != {FILE_CHUNK_SIZE})"
+            ));
+        }
+
+        for &(r_start, r_end) in &self.ranges {
+            if r_start == offset && r_end == end {
+                self.duplicate_count = self.duplicate_count.saturating_add(1);
+                if self.duplicate_count > MAX_DUPLICATE_CHUNKS_PER_TRANSFER {
+                    return Err(anyhow!(
+                        "Demasiados chunks duplicados en la transferencia (>{MAX_DUPLICATE_CHUNKS_PER_TRANSFER})"
+                    ));
+                }
+                return Ok(false);
+            }
+            if offset < r_end && end > r_start {
+                return Err(anyhow!(
+                    "Chunk solapado detectado ({offset}..{end} cruza {r_start}..{r_end})"
+                ));
+            }
+        }
+
+        // Insertar y fusionar rangos adyacentes para mantener O(1)/mínima memoria en archivos GB.
+        let pos = self.ranges.partition_point(|&(s, _)| s < offset);
+        self.ranges.insert(pos, (offset, end));
+        let mut merged: Vec<(u64, u64)> = Vec::with_capacity(self.ranges.len());
+        for (s, e) in self.ranges.drain(..) {
+            if let Some(last) = merged.last_mut()
+                && last.1 == s
+            {
+                last.1 = e;
+            } else {
+                merged.push((s, e));
+            }
+        }
+        self.ranges = merged;
+        Ok(true)
     }
-    Ok(false)
+
+    pub(super) fn is_complete(&self) -> bool {
+        if self.entry_size == 0 {
+            return self.ranges.len() == 1 && self.ranges[0] == (0, 0);
+        }
+        self.ranges.len() == 1 && self.ranges[0] == (0, self.entry_size)
+    }
 }
 
 pub(super) fn validate_chunk_bounds(
@@ -632,8 +710,7 @@ async fn run_inbound_file_stream_inner(
     let mut received_total: u64 = 0;
     let mut last_progress_emit = Instant::now() - PROGRESS_MIN_INTERVAL;
     let mut pending_prefix = Some(first_prefix);
-    let mut seen_chunks: HashSet<(u32, u64)> = HashSet::new();
-    let mut duplicate_chunks: usize = 0;
+    let mut coverage_by_entry: HashMap<u32, ChunkCoverage> = HashMap::new();
 
     let (download_root, conflict_policy) = {
         let cfg = state.transfers_cfg.read().await;
@@ -710,13 +787,10 @@ async fn run_inbound_file_stream_inner(
                     .entries
                     .get(chunk.entry_index as usize)
                     .ok_or_else(|| anyhow!("Índice de archivo inválido {}", chunk.entry_index))?;
-                validate_chunk_bounds(chunk.offset_bytes, chunk.data.len(), entry.size_bytes)?;
-                let is_new_chunk = track_inbound_chunk(
-                    &mut seen_chunks,
-                    &mut duplicate_chunks,
-                    chunk.entry_index,
-                    chunk.offset_bytes,
-                )?;
+                let cov = coverage_by_entry
+                    .entry(chunk.entry_index)
+                    .or_insert_with(|| ChunkCoverage::new(entry.size_bytes));
+                let is_new_chunk = cov.record(chunk.offset_bytes, chunk.data.len())?;
 
                 let (part_path, final_path) =
                     if let Some(paths) = part_files.get(&chunk.entry_index) {
@@ -795,7 +869,10 @@ async fn run_inbound_file_stream_inner(
                     .await;
                 return Ok(());
             }
-            WirePayload::FileComplete { transfer_id, .. } => {
+            WirePayload::FileComplete {
+                transfer_id,
+                bundle_blake3,
+            } => {
                 let Some(expected_tid) = *active_transfer_id else {
                     return Err(anyhow!("FileComplete sin oferta previa"));
                 };
@@ -814,6 +891,41 @@ async fn run_inbound_file_stream_inner(
                     return Err(anyhow!(
                         "Transferencia incompleta (faltan archivos declarados)"
                     ));
+                }
+
+                // Verificar cobertura completa exacta de cada archivo antes de promover nada.
+                for &idx in part_files.keys() {
+                    let complete = coverage_by_entry
+                        .get(&idx)
+                        .is_some_and(ChunkCoverage::is_complete);
+                    if !complete {
+                        return Err(anyhow!(
+                            "Archivo incompleto en la transferencia (índice {idx})"
+                        ));
+                    }
+                }
+
+                // Verificar hash global de paquete cuando se recibieron todos los archivos.
+                if part_files.len() == offer.entries.len() && bundle_blake3 != [0u8; 32] {
+                    let mut indices: Vec<u32> = part_files.keys().copied().collect();
+                    indices.sort_unstable();
+                    let mut bundle_hasher = blake3::Hasher::new();
+                    let mut read_buf = vec![0u8; FILE_CHUNK_SIZE];
+                    for idx in indices {
+                        let (part_path, _) = &part_files[&idx];
+                        let mut f = tokio::fs::File::open(part_path).await?;
+                        loop {
+                            let n = f.read(&mut read_buf).await?;
+                            if n == 0 {
+                                break;
+                            }
+                            bundle_hasher.update(&read_buf[..n]);
+                        }
+                    }
+                    let actual_bundle = *bundle_hasher.finalize().as_bytes();
+                    if actual_bundle != bundle_blake3 {
+                        return Err(anyhow!("Hash BLAKE3 global de la transferencia inválido"));
+                    }
                 }
 
                 let mut first_saved: Option<(PathBuf, String)> = None;
@@ -977,10 +1089,9 @@ pub fn is_audio_file_ext(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        MAX_DUPLICATE_CHUNKS_PER_TRANSFER, track_inbound_chunk, unique_part_path,
+        ChunkCoverage, FILE_CHUNK_SIZE, MAX_DUPLICATE_CHUNKS_PER_TRANSFER, unique_part_path,
         validate_chunk_bounds,
     };
-    use std::collections::HashSet;
     use std::path::Path;
 
     #[test]
@@ -1002,14 +1113,31 @@ mod tests {
     }
 
     #[test]
-    fn duplicate_chunks_are_deduplicated_and_capped() {
-        let mut seen = HashSet::new();
-        let mut dups = 0usize;
-        assert!(track_inbound_chunk(&mut seen, &mut dups, 0, 0).unwrap());
-        assert!(track_inbound_chunk(&mut seen, &mut dups, 0, 1024).unwrap());
+    fn chunk_coverage_validates_order_overlap_alignment_duplicates_and_completeness() {
+        let total = (FILE_CHUNK_SIZE as u64) * 2 + 123;
+        let mut cov = ChunkCoverage::new(total);
+        // Fuera de orden permitido si está alineado y no solapa.
+        assert!(cov.record(FILE_CHUNK_SIZE as u64 * 2, 123).unwrap());
+        assert!(!cov.is_complete());
+        // Desalineado rechazado.
+        assert!(cov.record(100, FILE_CHUNK_SIZE).is_err());
+        // Chunk intermedio corto rechazado.
+        assert!(cov.record(0, 100).is_err());
+        // Solapamiento parcial rechazado.
+        assert!(cov.record(0, FILE_CHUNK_SIZE).unwrap());
+        assert!(cov.record(FILE_CHUNK_SIZE as u64, 123).is_err());
+        // Completar el hueco restante.
+        assert!(cov.record(FILE_CHUNK_SIZE as u64, FILE_CHUNK_SIZE).unwrap());
+        assert!(cov.is_complete());
+        // Duplicado exacto tolerado hasta el límite.
         for _ in 0..MAX_DUPLICATE_CHUNKS_PER_TRANSFER {
-            assert!(!track_inbound_chunk(&mut seen, &mut dups, 0, 0).unwrap());
+            assert!(!cov.record(0, FILE_CHUNK_SIZE).unwrap());
         }
-        assert!(track_inbound_chunk(&mut seen, &mut dups, 0, 0).is_err());
+        assert!(cov.record(0, FILE_CHUNK_SIZE).is_err());
+        // Archivo vacío solo acepta un chunk vacío en offset 0.
+        let mut empty = ChunkCoverage::new(0);
+        assert!(empty.record(0, 0).unwrap());
+        assert!(empty.is_complete());
+        assert!(empty.record(1, 0).is_err());
     }
 }

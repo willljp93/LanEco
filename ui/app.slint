@@ -220,6 +220,7 @@ export component MainWindow inherits Window {
     in property <string> remote-control-banner: "";
     in property <bool> remote-uac-blocked: false;
     in property <bool> remote-can-relaunch-admin: false;
+    in property <bool> remote-relaunch-confirm-visible: false;
     in property <float> remote-cursor-x: 0.0;
     in property <float> remote-cursor-y: 0.0;
     in property <bool> remote-cursor-visible: false;
@@ -353,6 +354,8 @@ export component MainWindow inherits Window {
     callback remote-pointer-wheel(float, float);
     callback remote-key-event(string, bool);
     callback remote-relaunch-admin-clicked();
+    callback remote-relaunch-confirm-clicked();
+    callback remote-relaunch-cancel-clicked();
 
     property <int> scroll-seq: 0;
     property <int> jump-seq: 0;
@@ -1185,6 +1188,7 @@ export component MainWindow inherits Window {
                 remote-control-banner: root.remote-control-banner;
                 remote-uac-blocked: root.remote-uac-blocked;
                 remote-can-relaunch-admin: root.remote-can-relaunch-admin;
+                remote-relaunch-confirm-visible: root.remote-relaunch-confirm-visible;
                 remote-cursor-x: root.remote-cursor-x;
                 remote-cursor-y: root.remote-cursor-y;
                 remote-cursor-visible: root.remote-cursor-visible;
@@ -1249,6 +1253,12 @@ export component MainWindow inherits Window {
                 }
                 remote-relaunch-admin-clicked => {
                     root.remote-relaunch-admin-clicked();
+                }
+                remote-relaunch-confirm-clicked => {
+                    root.remote-relaunch-confirm-clicked();
+                }
+                remote-relaunch-cancel-clicked => {
+                    root.remote-relaunch-cancel-clicked();
                 }
             }
 
