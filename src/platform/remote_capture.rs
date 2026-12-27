@@ -435,7 +435,7 @@ mod impl_os {
         SetStretchBltMode, StretchBlt,
     };
     use windows::Win32::Media::MediaFoundation::{
-        ICodecAPI, IMF2DBuffer, IMFActivate, IMFDXGIDeviceManager, IMFMediaEvent,
+        ICodecAPI, IMF2DBuffer, IMFActivate, IMFDXGIDeviceManager, IMFMediaBuffer, IMFMediaEvent,
         IMFMediaEventGenerator, IMFMediaType, IMFSample, IMFTransform,
         MEDIA_EVENT_GENERATOR_GET_EVENT_FLAGS, METransformHaveOutput, METransformNeedInput,
         MF_E_NO_EVENTS_AVAILABLE, MF_E_TRANSFORM_NEED_MORE_INPUT, MF_E_TRANSFORM_STREAM_CHANGE,

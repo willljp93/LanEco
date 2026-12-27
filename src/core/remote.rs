@@ -2523,11 +2523,21 @@ pub enum FramePushOutcome {
 }
 
 /// Ranura de un único frame más reciente (descarte inmediato de frames obsoletos).
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct StaleFrameSlot<T> {
     latest: Option<(u32, T)>,
     last_seq: Option<u32>,
     pub dropped_count: u64,
+}
+
+impl<T> Default for StaleFrameSlot<T> {
+    fn default() -> Self {
+        Self {
+            latest: None,
+            last_seq: None,
+            dropped_count: 0,
+        }
+    }
 }
 
 impl<T> StaleFrameSlot<T> {
@@ -2879,11 +2889,17 @@ pub enum HostInputDecision {
 /// Guardia de entrada en el anfitrión: valida par + sesión, orden monótono (`seq`) y caducidad
 /// relativa compensando diferencias de reloj entre ambos PC (`min_offset` estilo NTP).
 /// Un evento `ReleaseAll` siempre se acepta dentro de la sesión válida para evitar teclas pegadas.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct HostInputGuard<P: Eq + Copy> {
     active: Option<(P, u64)>,
     last_seq: Option<u32>,
     min_clock_offset_ms: Option<i128>,
+}
+
+impl<P: Eq + Copy> Default for HostInputGuard<P> {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl<P: Eq + Copy> HostInputGuard<P> {
