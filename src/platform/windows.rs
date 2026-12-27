@@ -3769,10 +3769,11 @@ mod win32_impl {
                     // Excluir de la captura después de ShowWindow sobre ventana no-layered para
                     // evitar error_exclude=8 (ERROR_NOT_ENOUGH_MEMORY) en drivers Intel UHD.
                     let excl_ok = super::exclude_hwnd_from_capture(hwnd, "LanEcoLayeredPill");
-                    if let Ok(mut s) = state().lock() {
-                        if s.visible && s.generation == req_gen {
-                            s.excluded_applied = excl_ok;
-                        }
+                    if let Ok(mut s) = state().lock()
+                        && s.visible
+                        && s.generation == req_gen
+                    {
+                        s.excluded_applied = excl_ok;
                     }
                     unsafe {
                         SetTimer(hwnd.0, HOVER_TIMER_ID, 80, std::ptr::null());
@@ -3795,10 +3796,11 @@ mod win32_impl {
                         .unwrap_or(false);
                     if need_excl {
                         let excl_ok = super::exclude_hwnd_from_capture(hwnd, "LanEcoLayeredPill");
-                        if let Ok(mut s) = state().lock() {
-                            if s.visible && s.generation == req_gen {
-                                s.excluded_applied = excl_ok;
-                            }
+                        if let Ok(mut s) = state().lock()
+                            && s.visible
+                            && s.generation == req_gen
+                        {
+                            s.excluded_applied = excl_ok;
                         }
                     }
                     LRESULT(0)

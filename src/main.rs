@@ -1200,16 +1200,17 @@ fn set_remote_uac_state_both(
     allow_relaunch: bool,
     banner: &str,
 ) {
-    if (!active || !allow_relaunch)
-        && let Ok(mut rs) = remote.lock()
-    {
-        rs.uac_confirm.cancel();
-    }
+    let confirm_pending = if let Ok(mut rs) = remote.lock() {
+        if !active || !allow_relaunch {
+            rs.uac_confirm.cancel();
+        }
+        rs.uac_confirm.is_pending()
+    } else {
+        false
+    };
     ui.set_remote_uac_blocked(active);
     ui.set_remote_can_relaunch_admin(active && allow_relaunch);
-    if !active || !allow_relaunch {
-        ui.set_remote_relaunch_confirm_visible(false);
-    }
+    ui.set_remote_relaunch_confirm_visible(active && allow_relaunch && confirm_pending);
     ui.set_remote_control_banner(banner.into());
     if let Some(w) = remote
         .lock()
@@ -13232,10 +13233,13 @@ fn run() -> Result<()> {
                 let Some(ui) = ui_w.upgrade() else {
                     return;
                 };
-                if let Ok(mut rs) = rem_r.lock() {
+                let pending = if let Ok(mut rs) = rem_r.lock() {
                     rs.uac_confirm.request_confirm();
-                }
-                ui.set_remote_relaunch_confirm_visible(true);
+                    rs.uac_confirm.is_pending()
+                } else {
+                    false
+                };
+                ui.set_remote_relaunch_confirm_visible(pending);
                 ui.set_remote_control_banner(
                     "¿Reiniciar LanEco como administrador? Se cerrará la sesión y Windows pedirá permiso (UAC).".into(),
                 );

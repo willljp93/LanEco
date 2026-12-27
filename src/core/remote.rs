@@ -3073,10 +3073,6 @@ impl<K: Eq + std::hash::Hash + Copy> SlidingWindowLimiter<K> {
         queue.push_back(now);
         true
     }
-
-    pub fn tracked_keys(&self) -> usize {
-        self.buckets.len()
-    }
 }
 
 /// Compara dos identificadores `PeerId` completos (32 bytes / 64 hex) evitando colisiones por prefijo corto.
@@ -5151,6 +5147,6 @@ mod tests {
         for key in 100..150u32 {
             let _ = lim.allow(key, t0 + Duration::from_millis(1200));
         }
-        assert!(lim.tracked_keys() <= 4);
+        assert!(lim.buckets.len() <= 4);
     }
 }

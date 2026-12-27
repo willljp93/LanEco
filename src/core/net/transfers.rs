@@ -71,7 +71,7 @@ impl ChunkCoverage {
         let end = offset
             .checked_add(data_len as u64)
             .ok_or_else(|| anyhow!("Desbordamiento de offset en chunk"))?;
-        if offset % (FILE_CHUNK_SIZE as u64) != 0 {
+        if !offset.is_multiple_of(FILE_CHUNK_SIZE as u64) {
             return Err(anyhow!(
                 "Chunk desalineado respecto a FILE_CHUNK_SIZE (offset {offset})"
             ));
