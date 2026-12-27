@@ -377,11 +377,8 @@ pub(super) async fn run_udp_discovery(
         DISCOVERY_UDP_MAX_PER_IP_SEC,
         MAX_TRACKED_RATE_ENTRIES,
     );
-    let mut global_packet_limiter: SlidingWindowLimiter<u8> = SlidingWindowLimiter::new(
-        Duration::from_secs(1),
-        DISCOVERY_UDP_MAX_GLOBAL_SEC,
-        1,
-    );
+    let mut global_packet_limiter: SlidingWindowLimiter<u8> =
+        SlidingWindowLimiter::new(Duration::from_secs(1), DISCOVERY_UDP_MAX_GLOBAL_SEC, 1);
     let mut replay_cache = BeaconReplayCache::default();
 
     loop {

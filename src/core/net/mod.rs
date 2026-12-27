@@ -3806,9 +3806,7 @@ async fn run_peer_session(
                         }
                         if !matches!(signal, VoiceSignalKind::Offer) {
                             let call_auth = state.authorized_voice_call.read().await.is_some_and(
-                                |(auth_peer, auth_cid)| {
-                                    auth_peer == peer_id && auth_cid == call_id
-                                },
+                                |(auth_peer, auth_cid)| auth_peer == peer_id && auth_cid == call_id,
                             );
                             if !call_auth {
                                 continue;

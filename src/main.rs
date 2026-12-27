@@ -38,10 +38,10 @@ use core::remote::{
     REMOTE_FLAG_RAW_FALLBACK, REMOTE_FLAG_SW_FALLBACK, RemoteControlPayload,
     RemoteControlPermissions, RemoteControlState, RemoteCursorShape, RemoteDiagInput,
     RemoteDropStats, RemoteElevationReason, RemoteFrameHeader, RemoteInputCoalescer,
-    RemoteInputEvent, RemoteQuality, RemoteRequestKind, RemoteSessionController, RemoteSessionState,
-    RemoteSourceInfo, RemoteSourceKind, RemoteStatsDetailInput, RemoteStopReason, RemoteSystemCombo,
-    StaleFrameSlot, UacRelaunchConfirmState, VideoCodec, WatchdogAction,
-    available_manual_codec_options, codec_option_label, explain_codec_negotiation,
+    RemoteInputEvent, RemoteQuality, RemoteRequestKind, RemoteSessionController,
+    RemoteSessionState, RemoteSourceInfo, RemoteSourceKind, RemoteStatsDetailInput,
+    RemoteStopReason, RemoteSystemCombo, StaleFrameSlot, UacRelaunchConfirmState, VideoCodec,
+    WatchdogAction, available_manual_codec_options, codec_option_label, explain_codec_negotiation,
     format_codec_probe_summary, format_duration_mmss, format_remote_diagnostics,
     format_remote_stats, format_remote_stats_detailed, format_remote_telemetry_suffix,
     map_canonical_key_to_win32, map_viewer_pointer_to_norm, negotiate_codec, norm_u16_to_f32,
@@ -76,12 +76,12 @@ use platform::windows::{
     parse_hotkey_spec, position_and_round_pill_window, read_clipboard_image_rgba,
     read_clipboard_text, register_windows_toast_identity, relaunch_self_as_admin,
     request_firewall_rule_uac, resolve_profile_paths, reveal_in_explorer,
-    save_clipboard_image_to_temp, set_explorer_context_menu, set_remote_control_brake_hotkey_active,
-    set_remote_stop_hotkey_active, set_window_appearance_by_title, set_window_icon_by_title,
-    set_windows_startup, shake_window_by_title, show_fatal_error_dialog, show_layered_pill,
-    show_toast_notification, start_system_event_listener, start_voice_recording,
-    stop_and_save_voice_recording, system_ram_mb, try_acquire_profile_mutex, update_layered_pill,
-    windows_accent_color_rgb,
+    save_clipboard_image_to_temp, set_explorer_context_menu,
+    set_remote_control_brake_hotkey_active, set_remote_stop_hotkey_active,
+    set_window_appearance_by_title, set_window_icon_by_title, set_windows_startup,
+    shake_window_by_title, show_fatal_error_dialog, show_layered_pill, show_toast_notification,
+    start_system_event_listener, start_voice_recording, stop_and_save_voice_recording,
+    system_ram_mb, try_acquire_profile_mutex, update_layered_pill, windows_accent_color_rgb,
 };
 use rand::Rng;
 use rand::rand_core::UnwrapErr;
@@ -11143,9 +11143,7 @@ fn run() -> Result<()> {
             let hc = h.clone();
             rt_h.spawn(async move {
                 let _ = hc
-                    .send_command(NetCommand::SetAuthorizedVoiceCall(
-                        tp.map(|p| (p, call_id)),
-                    ))
+                    .send_command(NetCommand::SetAuthorizedVoiceCall(tp.map(|p| (p, call_id))))
                     .await;
                 let _ = hc
                     .send_command(NetCommand::SendVoiceSignal {
@@ -18719,7 +18717,9 @@ mod ui_regression_tests {
         assert!(!uac.consume_confirmed());
 
         // Comportamiento real: solo VerifiedPinned habilita privilegios estrictos TOFU.
-        assert!(is_peer_trust_strictly_verified(TofuDecision::VerifiedPinned));
+        assert!(is_peer_trust_strictly_verified(
+            TofuDecision::VerifiedPinned
+        ));
         assert!(!is_peer_trust_strictly_verified(TofuDecision::FirstSeen));
         assert!(!is_peer_trust_strictly_verified(
             TofuDecision::PinnedKeyMismatch
