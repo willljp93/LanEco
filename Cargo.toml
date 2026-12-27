@@ -49,7 +49,7 @@ thiserror = "2.0"
 rusqlite = { version = "0.44", features = ["bundled"] }
 
 # Audio, System Tray, Portapapeles y Diálogos Nativos
-tray-icon = "0.28"
+tray-icon = "0.29"
 rodio = { version = "0.23", default-features = false, features = ["playback", "wav"] }
 arboard = "3.7"
 rfd = "0.18"
