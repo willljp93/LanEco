@@ -56,7 +56,7 @@ rfd = "0.18"
 
 # APIs nativas Win32 / WinRT
 [target.'cfg(windows)'.dependencies]
-tauri-winrt-notification = "0.8"
+tauri-winrt-notification = "0.9"
 windows = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Graphics_Direct3D",
