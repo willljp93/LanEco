@@ -5112,7 +5112,10 @@ mod tests {
         id_b_hex.push_str(&"b".repeat(56));
         let id_a = PeerId::from_hex(&id_a_hex).expect("hex de PeerId válido");
         assert!(verify_full_peer_id_match(PeerId::from_hex(&id_a_hex), id_a));
-        assert!(!verify_full_peer_id_match(PeerId::from_hex(&id_b_hex), id_a));
+        assert!(!verify_full_peer_id_match(
+            PeerId::from_hex(&id_b_hex),
+            id_a
+        ));
         assert!(!verify_full_peer_id_match(
             PeerId::from_hex(&id_a_hex[..8]),
             id_a

@@ -3092,12 +3092,8 @@ mod impl_os {
             pts_100ns: i64,
             is_keyframe: bool,
         ) -> Result<Option<(u32, u32, Vec<u8>)>> {
-            let sample = alloc_sample_from_bytes(
-                payload,
-                pts_100ns,
-                166_666,
-                &mut self.input_buf_cache,
-            )?;
+            let sample =
+                alloc_sample_from_bytes(payload, pts_100ns, 166_666, &mut self.input_buf_cache)?;
             let event_gen = self.event_gen.clone();
             if let Some(event_gen_ref) = event_gen {
                 let mut latest: Option<(u32, u32, Vec<u8>)> = None;
