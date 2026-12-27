@@ -712,7 +712,8 @@ impl RemoteInputSlot {
             return false;
         }
         guard.pending.retain(|item| {
-            item.is_release_all || now.saturating_duration_since(item.enqueued_at) <= REMOTE_INPUT_MAX_QUEUE_AGE
+            item.is_release_all
+                || now.saturating_duration_since(item.enqueued_at) <= REMOTE_INPUT_MAX_QUEUE_AGE
         });
         if is_release_all {
             guard.pending.retain(|item| item.is_release_all);

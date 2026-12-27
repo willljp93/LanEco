@@ -729,8 +729,7 @@ mod impl_os {
                 let _ = unsafe { attrs.SetUINT32(&MF_TRANSFORM_ASYNC_UNLOCK, 1) };
             }
             let _ = unsafe { attrs.SetUINT32(&MF_LOW_LATENCY, 1) };
-            let supports_d3d11 =
-                unsafe { attrs.GetUINT32(&MF_SA_D3D11_AWARE) }.unwrap_or(0) != 0;
+            let supports_d3d11 = unsafe { attrs.GetUINT32(&MF_SA_D3D11_AWARE) }.unwrap_or(0) != 0;
             if supports_d3d11 && let Some(dm) = dxgi_manager {
                 let _ = unsafe {
                     mft.ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, dm.as_raw() as usize)
@@ -902,7 +901,11 @@ mod impl_os {
                     let _ = unsafe { act.ShutdownObject() };
                     match probe_res {
                         Ok(()) => {
-                            let tag = if retried { "init OK, retry sin pre-unlock" } else { "init OK" };
+                            let tag = if retried {
+                                "init OK, retry sin pre-unlock"
+                            } else {
+                                "init OK"
+                            };
                             details.push(format!("{name} [{clsid}] ({tag})"));
                             return (true, details.join(", "));
                         }
@@ -4145,9 +4148,7 @@ mod impl_os {
             }
         }
     }
-    pub fn sample_remote_cursor(
-        _source: &RemoteSourceInfo,
-    ) -> (u16, u16, bool, RemoteCursorShape) {
+    pub fn sample_remote_cursor(_source: &RemoteSourceInfo) -> (u16, u16, bool, RemoteCursorShape) {
         (0, 0, false, RemoteCursorShape::Arrow)
     }
 }

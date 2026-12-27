@@ -73,12 +73,12 @@ use platform::windows::{
     open_local_file, open_native_emoji_picker, parse_hotkey_spec, position_and_round_pill_window,
     read_clipboard_image_rgba, read_clipboard_text, register_windows_toast_identity,
     relaunch_self_as_admin, request_firewall_rule_uac, resolve_profile_paths, reveal_in_explorer,
-    save_clipboard_image_to_temp, set_explorer_context_menu, set_remote_control_brake_hotkey_active,
-    set_remote_stop_hotkey_active, set_window_appearance_by_title, set_window_icon_by_title,
-    set_windows_startup, shake_window_by_title, show_fatal_error_dialog, show_layered_pill,
-    show_toast_notification, start_system_event_listener, start_voice_recording,
-    stop_and_save_voice_recording, system_ram_mb, try_acquire_profile_mutex, update_layered_pill,
-    windows_accent_color_rgb,
+    save_clipboard_image_to_temp, set_explorer_context_menu,
+    set_remote_control_brake_hotkey_active, set_remote_stop_hotkey_active,
+    set_window_appearance_by_title, set_window_icon_by_title, set_windows_startup,
+    shake_window_by_title, show_fatal_error_dialog, show_layered_pill, show_toast_notification,
+    start_system_event_listener, start_voice_recording, stop_and_save_voice_recording,
+    system_ram_mb, try_acquire_profile_mutex, update_layered_pill, windows_accent_color_rgb,
 };
 use rand::Rng;
 use rand::rand_core::UnwrapErr;
@@ -17296,7 +17296,9 @@ fn run() -> Result<()> {
                                             count,
                                             "Lote de entrada remota inyectado"
                                         );
-                                        set_remote_uac_state_both(&ui, &remote_ui, false, false, "");
+                                        set_remote_uac_state_both(
+                                            &ui, &remote_ui, false, false, "",
+                                        );
                                         let hc = p2p_ui.clone();
                                         rt_ui.spawn(async move {
                                             let _ = hc
