@@ -4215,12 +4215,13 @@ impl MftNegativeCache {
     }
 
     pub(crate) fn mark_failed(&mut self, key: String, now: Instant) -> bool {
-        let already_active = self
-            .entries
-            .get(&key)
-            .is_some_and(|&failed_at| now.duration_since(failed_at) < MFT_NEGATIVE_CACHE_TTL);
+        if let Some(&failed_at) = self.entries.get(&key)
+            && now.duration_since(failed_at) < MFT_NEGATIVE_CACHE_TTL
+        {
+            return false;
+        }
         self.entries.insert(key, now);
-        !already_active
+        true
     }
 
     pub(crate) fn clear(&mut self) {

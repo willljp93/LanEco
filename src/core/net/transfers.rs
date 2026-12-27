@@ -71,6 +71,11 @@ impl ChunkCoverage {
         let end = offset
             .checked_add(data_len as u64)
             .ok_or_else(|| anyhow!("Desbordamiento de offset en chunk"))?;
+        if data_len > FILE_CHUNK_SIZE {
+            return Err(anyhow!(
+                "Chunk excede tamaño máximo permitido ({data_len} > {FILE_CHUNK_SIZE})"
+            ));
+        }
         if !offset.is_multiple_of(FILE_CHUNK_SIZE as u64) {
             return Err(anyhow!(
                 "Chunk desalineado respecto a FILE_CHUNK_SIZE (offset {offset})"
@@ -83,7 +88,7 @@ impl ChunkCoverage {
         }
 
         for &(r_start, r_end) in &self.ranges {
-            if r_start == offset && r_end == end {
+            if r_start <= offset && end <= r_end {
                 self.duplicate_count = self.duplicate_count.saturating_add(1);
                 if self.duplicate_count > MAX_DUPLICATE_CHUNKS_PER_TRANSFER {
                     return Err(anyhow!(
@@ -1123,6 +1128,8 @@ mod tests {
         assert!(cov.record(100, FILE_CHUNK_SIZE).is_err());
         // Chunk intermedio corto rechazado.
         assert!(cov.record(0, 100).is_err());
+        // Chunk sobredimensionado rechazado.
+        assert!(cov.record(0, FILE_CHUNK_SIZE + 1).is_err());
         // Solapamiento parcial rechazado.
         assert!(cov.record(0, FILE_CHUNK_SIZE).unwrap());
         assert!(cov.record(FILE_CHUNK_SIZE as u64, 123).is_err());
