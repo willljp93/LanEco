@@ -65,7 +65,6 @@ pub fn norm_f32_to_u16(v: f32) -> u16 {
 }
 
 /// Convierte una coordenada normalizada de 16 bits `[0, 65535]` a `[0.0, 1.0]`.
-#[cfg(test)]
 pub fn norm_u16_to_f32(v: u16) -> f32 {
     (v as f32) / 65_535.0
 }

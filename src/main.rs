@@ -14196,25 +14196,20 @@ fn run() -> Result<()> {
                                         ui.set_remote_frame_w(fw);
                                         ui.set_remote_frame_h(fh);
                                     }
-                                    if detached && let Some(win) = vw.and_then(|x| x.upgrade()) {
-                                        if (win.get_frame_w() - fw).abs() > 0.5
-                                            || (win.get_frame_h() - fh).abs() > 0.5
-                                        {
-                                            win.set_frame_w(fw);
-                                            win.set_frame_h(fh);
-                                        }
+                                    let win_opt = vw.and_then(|x| x.upgrade());
+                                    if let Some(win) = &win_opt
+                                        && ((win.get_frame_w() - fw).abs() > 0.5
+                                            || (win.get_frame_h() - fh).abs() > 0.5)
+                                    {
+                                        win.set_frame_w(fw);
+                                        win.set_frame_h(fh);
+                                    }
+                                    if detached && let Some(win) = win_opt {
                                         win.set_frame_image(img);
                                         if win.get_status_text().as_str() != status {
                                             win.set_status_text(status.into());
                                         }
                                     } else {
-                                        if let Some(win) = vw.and_then(|x| x.upgrade())
-                                            && ((win.get_frame_w() - fw).abs() > 0.5
-                                                || (win.get_frame_h() - fh).abs() > 0.5)
-                                        {
-                                            win.set_frame_w(fw);
-                                            win.set_frame_h(fh);
-                                        }
                                         ui.set_remote_viewer_image(img);
                                         if ui.get_remote_viewer_status().as_str() != status {
                                             ui.set_remote_viewer_status(status.into());

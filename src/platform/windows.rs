@@ -799,7 +799,8 @@ mod win32_impl {
         SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SendMessageW, SetForegroundWindow, SetWindowLongPtrW,
         SetWindowPos, ShowWindow, SystemParametersInfoW, TranslateMessage, WM_APP, WM_DROPFILES,
         WM_GETMINMAXINFO, WM_HOTKEY, WM_POWERBROADCAST, WM_SETICON, WNDCLASSEXW, WNDPROC,
-        WS_CAPTION, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_OVERLAPPEDWINDOW,
+        WS_CAPTION, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+        WS_OVERLAPPEDWINDOW,
     };
     use windows::core::{BOOL, HSTRING, PCWSTR, PWSTR, s, w};
 
@@ -3122,8 +3123,8 @@ mod win32_impl {
         use std::time::{Duration, Instant};
         use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
         use windows::Win32::Graphics::Gdi::{
-            BeginPaint, CreateRoundRectRgn, DeleteObject, EndPaint, InvalidateRect, PAINTSTRUCT,
-            SetWindowRgn, UpdateWindow,
+            BeginPaint, CreateRoundRectRgn, EndPaint, InvalidateRect, PAINTSTRUCT, SetWindowRgn,
+            UpdateWindow,
         };
         use windows::Win32::System::LibraryLoader::GetModuleHandleW;
         use windows::Win32::UI::WindowsAndMessaging::{
@@ -3677,7 +3678,7 @@ mod win32_impl {
                 if size_changed {
                     let rgn = CreateRoundRectRgn(0, 0, core_w + 1, core_h + 1, core_h, core_h);
                     if !rgn.is_invalid() && SetWindowRgn(hwnd, Some(rgn), true) == 0 {
-                        let _ = DeleteObject(rgn.into());
+                        let _ = windows::Win32::Graphics::Gdi::DeleteObject(rgn.into());
                     }
                 }
                 let _ = InvalidateRect(Some(hwnd), None, false);
