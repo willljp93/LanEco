@@ -1069,6 +1069,37 @@ pub enum RemoteControlPayload {
         height: u32,
         rle_rgba: Vec<u8>,
     },
+    /// Telemetría separada del cursor remoto del anfitrión para dibujar una flecha vectorial nítida en el visor.
+    CursorState {
+        session_id: u64,
+        x_norm: u16,
+        y_norm: u16,
+        visible: bool,
+        shape: RemoteCursorShape,
+    },
+}
+
+/// Forma simplificada del cursor remoto reportada por telemetría fuera de banda.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum RemoteCursorShape {
+    #[default]
+    Arrow,
+    IBeam,
+    Hand,
+    Wait,
+    SizeAll,
+}
+
+impl RemoteCursorShape {
+    pub fn as_u8(self) -> u8 {
+        match self {
+            Self::Arrow => 0,
+            Self::IBeam => 1,
+            Self::Hand => 2,
+            Self::Wait => 3,
+            Self::SizeAll => 4,
+        }
+    }
 }
 
 /// Cabecera compacta de un frame remoto enviado por stream unidireccional QUIC.
@@ -2831,41 +2862,86 @@ pub fn decode_remote_input_packet(raw: &[u8]) -> Result<RemoteInputPacket, &'sta
     decode_remote_input_body(&raw[8..])
 }
 
+/// Edad máxima permitida para eventos de entrada remota encolados (excepto `ReleaseAll`).
+pub const MAX_INPUT_EVENT_AGE: Duration = Duration::from_millis(250);
+
 /// Coalesce movimientos consecutivos de ratón (~120 Hz, latest-move-wins), prioriza eventos
-/// fiables (clic, rueda, teclado, ReleaseAll) y limita lotes a `MAX_INPUT_BATCH_EVENTS`.
+/// fiables (clic, rueda, teclado, ReleaseAll), descarta entradas caducadas (>250 ms) y limita
+/// lotes a `MAX_INPUT_BATCH_EVENTS`.
 #[derive(Debug, Default)]
 pub struct RemoteInputCoalescer {
-    pending: Vec<RemoteInputEvent>,
+    pending: Vec<(RemoteInputEvent, Instant)>,
     pending_move: Option<(u16, u16)>,
+    pending_move_at: Option<Instant>,
     last_move_sent: Option<Instant>,
     seq: u32,
 }
 
 impl RemoteInputCoalescer {
+    /// Descarta eventos anteriores a `MAX_INPUT_EVENT_AGE` salvo `RemoteInputEvent::ReleaseAll`.
+    pub fn prune_stale(&mut self, now: Instant) -> usize {
+        let mut dropped = 0usize;
+        let before = self.pending.len();
+        self.pending.retain(|(ev, ts)| {
+            matches!(ev, RemoteInputEvent::ReleaseAll)
+                || now.saturating_duration_since(*ts) <= MAX_INPUT_EVENT_AGE
+        });
+        dropped += before.saturating_sub(self.pending.len());
+        if let Some(ts) = self.pending_move_at
+            && now.saturating_duration_since(ts) > MAX_INPUT_EVENT_AGE
+        {
+            self.pending_move = None;
+            self.pending_move_at = None;
+            dropped += 1;
+        }
+        dropped
+    }
+
     /// Inserta un evento respetando la cadencia de ~120 Hz para `MouseMove` y envío inmediato
     /// para eventos fiables (clic, rueda, tecla, `ReleaseAll`).
     pub fn push_timed(&mut self, ev: RemoteInputEvent, now: Instant) {
+        self.prune_stale(now);
+        if matches!(ev, RemoteInputEvent::ReleaseAll) {
+            self.pending.retain(|(e, _)| {
+                !matches!(
+                    e,
+                    RemoteInputEvent::MouseMove { .. }
+                        | RemoteInputEvent::MouseButton { pressed: true, .. }
+                )
+            });
+            self.pending_move = None;
+            self.pending_move_at = None;
+            self.pending.push((ev, now));
+            return;
+        }
         if let RemoteInputEvent::MouseMove { x_norm, y_norm } = ev {
             self.pending_move = Some((x_norm, y_norm));
+            self.pending_move_at = Some(now);
             return;
         }
         if let Some((x_norm, y_norm)) = self.pending_move.take() {
-            self.pending
-                .push(RemoteInputEvent::MouseMove { x_norm, y_norm });
-            self.last_move_sent = Some(now);
+            let move_at = self.pending_move_at.take().unwrap_or(now);
+            if now.saturating_duration_since(move_at) <= MAX_INPUT_EVENT_AGE {
+                self.pending
+                    .push((RemoteInputEvent::MouseMove { x_norm, y_norm }, move_at));
+                self.last_move_sent = Some(now);
+            }
         }
-        self.pending.push(ev);
+        self.pending.push((ev, now));
     }
 
     /// Extrae lotes prioritarios de inmediato o un `MouseMove` coalescido si ya transcurrió
     /// `REMOTE_MOUSE_MOVE_MIN_INTERVAL` (~8 ms / 120 Hz).
     pub fn take_batch_timed(&mut self, now: Instant) -> Option<(u32, Vec<RemoteInputEvent>)> {
+        self.prune_stale(now);
         if !self.pending.is_empty() {
             let n = self.pending.len().min(MAX_INPUT_BATCH_EVENTS);
-            let mut events: Vec<RemoteInputEvent> = self.pending.drain(..n).collect();
+            let mut events: Vec<RemoteInputEvent> =
+                self.pending.drain(..n).map(|(ev, _)| ev).collect();
             if events.len() < MAX_INPUT_BATCH_EVENTS
                 && let Some((x_norm, y_norm)) = self.pending_move.take()
             {
+                self.pending_move_at = None;
                 events.push(RemoteInputEvent::MouseMove { x_norm, y_norm });
                 self.last_move_sent = Some(now);
             }
@@ -2876,6 +2952,7 @@ impl RemoteInputCoalescer {
             .last_move_sent
             .is_none_or(|t| now.duration_since(t) >= REMOTE_MOUSE_MOVE_MIN_INTERVAL);
         if ready && let Some((x_norm, y_norm)) = self.pending_move.take() {
+            self.pending_move_at = None;
             self.last_move_sent = Some(now);
             self.seq = self.seq.wrapping_add(1);
             return Some((
@@ -2888,7 +2965,9 @@ impl RemoteInputCoalescer {
 
     /// Envía el último movimiento retenido aunque no haya pasado el intervalo mínimo.
     pub fn flush_pending_move(&mut self, now: Instant) -> Option<(u32, Vec<RemoteInputEvent>)> {
+        self.prune_stale(now);
         let (x_norm, y_norm) = self.pending_move.take()?;
+        self.pending_move_at = None;
         self.last_move_sent = Some(now);
         self.seq = self.seq.wrapping_add(1);
         Some((
@@ -2904,6 +2983,7 @@ impl RemoteInputCoalescer {
     pub fn clear(&mut self) {
         self.pending.clear();
         self.pending_move = None;
+        self.pending_move_at = None;
         self.last_move_sent = None;
     }
 }
@@ -4128,6 +4208,13 @@ mod tests {
                 session_id: sid,
                 monitor_count: 2,
                 active_index: 1,
+            },
+            RemoteControlPayload::CursorState {
+                session_id: sid,
+                x_norm: 12345,
+                y_norm: 54321,
+                visible: true,
+                shape: RemoteCursorShape::Hand,
             },
         ];
         for p in payloads {

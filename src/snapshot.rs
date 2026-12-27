@@ -427,7 +427,6 @@ fn build_demo_settings(theme: SnapshotTheme) -> SettingsData {
         peer_timeout_secs: "30".into(),
         enable_toast: true,
         respect_dnd: true,
-        toast_app_name: "LanEco".into(),
         toast_show_preview: true,
         toast_show_channel: true,
         save_history: true,

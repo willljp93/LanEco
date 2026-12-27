@@ -763,6 +763,9 @@ mod win32_impl {
         CreateRoundRectRgn, DeleteObject, EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR,
         MONITORINFO, SetWindowRgn,
     };
+    use windows::Win32::Security::{
+        GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation,
+    };
     use windows::Win32::System::Console::{ATTACH_PARENT_PROCESS, AllocConsole, AttachConsole};
     use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
     use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
@@ -773,7 +776,7 @@ mod win32_impl {
     use windows::Win32::System::SystemInformation::{
         GetLocalTime, GetTickCount, GlobalMemoryStatusEx, MEMORYSTATUSEX,
     };
-    use windows::Win32::System::Threading::CreateMutexW;
+    use windows::Win32::System::Threading::{CreateMutexW, GetCurrentProcess, OpenProcessToken};
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         GetAsyncKeyState, GetLastInputInfo, HOT_KEY_MODIFIERS, INPUT, INPUT_0, INPUT_KEYBOARD,
         KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP, LASTINPUTINFO, MOD_ALT, MOD_CONTROL,
@@ -796,8 +799,7 @@ mod win32_impl {
         SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SendMessageW, SetForegroundWindow, SetWindowLongPtrW,
         SetWindowPos, ShowWindow, SystemParametersInfoW, TranslateMessage, WM_APP, WM_DROPFILES,
         WM_GETMINMAXINFO, WM_HOTKEY, WM_POWERBROADCAST, WM_SETICON, WNDCLASSEXW, WNDPROC,
-        WS_CAPTION, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-        WS_OVERLAPPEDWINDOW,
+        WS_CAPTION, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_OVERLAPPEDWINDOW,
     };
     use windows::core::{BOOL, HSTRING, PCWSTR, PWSTR, s, w};
 
@@ -1182,6 +1184,48 @@ mod win32_impl {
         Ok(())
     }
 
+    pub fn is_current_process_elevated() -> bool {
+        unsafe {
+            let mut token = HANDLE::default();
+            if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).is_err() {
+                return false;
+            }
+            let mut info = TOKEN_ELEVATION::default();
+            let mut ret_len = 0u32;
+            let ok = GetTokenInformation(
+                token,
+                TokenElevation,
+                Some(&mut info as *mut _ as *mut std::ffi::c_void),
+                size_of::<TOKEN_ELEVATION>() as u32,
+                &mut ret_len,
+            );
+            let _ = CloseHandle(token);
+            ok.is_ok() && info.TokenIsElevated != 0
+        }
+    }
+
+    pub fn relaunch_self_as_admin(profile_name: &str, portable: bool) -> Result<()> {
+        let exe = std::env::current_exe()?;
+        let exe_str = exe.to_string_lossy();
+        let exe_clean = exe_str.strip_prefix(r"\\?\").unwrap_or(&exe_str);
+        let exe_w = HSTRING::from(exe_clean);
+        let prof = super::sanitize_profile_name(profile_name);
+        let mut params = format!("--profile \"{prof}\"");
+        if portable {
+            params.push_str(" --portable");
+        }
+        let params_w = HSTRING::from(&params);
+        // SAFETY: ShellExecuteW lanza una nueva instancia elevada bajo UAC.
+        let hinst =
+            unsafe { ShellExecuteW(None, w!("runas"), &exe_w, &params_w, None, SW_SHOWNORMAL) };
+        if (hinst.0 as isize) <= 32 {
+            return Err(anyhow!(
+                "No se completó el relanzamiento como administrador (UAC cancelado o bloqueado)."
+            ));
+        }
+        Ok(())
+    }
+
     fn ensure_toast_icon_file() -> Option<PathBuf> {
         let base_dir = std::env::var_os("LOCALAPPDATA")
             .map(PathBuf::from)
@@ -1198,7 +1242,7 @@ mod win32_impl {
         Some(icon_path)
     }
 
-    pub fn register_windows_toast_identity(app_name: &str) {
+    pub fn register_windows_toast_identity(_app_name: &str) {
         AUMID_SET.get_or_init(|| {
             // SAFETY: Literal UTF-16 constante y válido para el AppUserModelId del proceso.
             unsafe {
@@ -1206,12 +1250,7 @@ mod win32_impl {
             }
         });
 
-        let clean_name = app_name.trim();
-        let display_name = if clean_name.is_empty() {
-            "LanEco"
-        } else {
-            clean_name
-        };
+        let display_name = "LanEco";
 
         let key = format!("HKCU\\Software\\Classes\\AppUserModelId\\{LANECO_AUMID}");
         let _ = Command::new("reg")
@@ -3069,7 +3108,7 @@ mod win32_impl {
         Ok(())
     }
 
-    // ---- Píldora flotante nativa layered (UpdateLayeredWindow + SDF antialias) ----
+    // ---- Píldora flotante nativa (WM_PAINT + SetWindowRgn + WDA_EXCLUDEFROMCAPTURE) ----
     mod layered_pill {
         use super::super::{
             LayeredPillEvent, PILL_CTRL_CORE_H, PILL_CTRL_CORE_W, PILL_EXP_CORE_H, PILL_EXP_CORE_W,
@@ -3082,13 +3121,18 @@ mod win32_impl {
         use std::sync::{Arc, Mutex, OnceLock};
         use std::time::{Duration, Instant};
         use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+        use windows::Win32::Graphics::Gdi::{
+            BeginPaint, CreateRoundRectRgn, DeleteObject, EndPaint, InvalidateRect, PAINTSTRUCT,
+            SetWindowRgn, UpdateWindow,
+        };
         use windows::Win32::System::LibraryLoader::GetModuleHandleW;
         use windows::Win32::UI::WindowsAndMessaging::{
             CreateWindowExW, DefWindowProcW, DispatchMessageW, GetCursorPos, GetMessageW,
             GetWindowRect, HWND_TOPMOST, MSG, PostMessageW, RegisterClassExW, SW_HIDE,
-            SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos, ShowWindow,
-            TranslateMessage, WM_APP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_TIMER,
-            WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+            SW_SHOWNOACTIVATE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+            SetWindowPos, ShowWindow, TranslateMessage, WM_APP, WM_ERASEBKGND, WM_LBUTTONDOWN,
+            WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE,
+            WS_EX_TOOLWINDOW, WS_POPUP,
         };
         use windows::core::{HSTRING, PCWSTR, w};
 
@@ -3111,20 +3155,6 @@ mod win32_impl {
         struct BitmapInfo {
             bmi_header: BitmapInfoHeader,
             bmi_colors: [u32; 1],
-        }
-
-        #[repr(C)]
-        struct BlendFunction {
-            blend_op: u8,
-            blend_flags: u8,
-            source_constant_alpha: u8,
-            alpha_format: u8,
-        }
-
-        #[repr(C)]
-        struct WinSize {
-            cx: i32,
-            cy: i32,
         }
 
         #[link(name = "gdi32")]
@@ -3172,16 +3202,19 @@ mod win32_impl {
                 rc: *mut RECT,
                 format: u32,
             ) -> i32;
-            fn UpdateLayeredWindow(
-                hwnd: *mut c_void,
-                hdc_dst: *mut c_void,
-                ppt_dst: *const POINT,
-                psize: *const WinSize,
-                hdc_src: *mut c_void,
-                ppt_src: *const POINT,
-                cr_key: u32,
-                pblend: *const BlendFunction,
-                dw_flags: u32,
+            fn SetDIBitsToDevice(
+                hdc: *mut c_void,
+                x_dest: i32,
+                y_dest: i32,
+                w: u32,
+                h: u32,
+                x_src: i32,
+                y_src: i32,
+                start_scan: u32,
+                c_lines: u32,
+                bits: *const c_void,
+                pbmi: *const BitmapInfo,
+                color_use: u32,
             ) -> i32;
             fn SetTimer(
                 hwnd: *mut c_void,
@@ -3199,7 +3232,6 @@ mod win32_impl {
         const MSG_HIDE: u32 = WM_APP + 103;
         const HOVER_TIMER_ID: usize = 1;
         const AUTO_COLLAPSE_DELAY: Duration = Duration::from_millis(380);
-        const ULW_ALPHA: u32 = 0x0000_0002;
         const TRANSPARENT_BK: i32 = 1;
         const ANTIALIASED_QUALITY: u32 = 4;
         const DT_LEFT: u32 = 0x0000_0000;
@@ -3231,6 +3263,11 @@ mod win32_impl {
             drag_start_cursor: (i32, i32),
             drag_start_win: (i32, i32),
             drag_moved: bool,
+            last_win_size: (i32, i32),
+            frame_w: i32,
+            frame_h: i32,
+            frame_pixels: Vec<u32>,
+            excluded_applied: bool,
             on_event: Option<EventCb>,
         }
 
@@ -3256,6 +3293,11 @@ mod win32_impl {
                     drag_start_cursor: (0, 0),
                     drag_start_win: (0, 0),
                     drag_moved: false,
+                    last_win_size: (0, 0),
+                    frame_w: 0,
+                    frame_h: 0,
+                    frame_pixels: Vec::new(),
+                    excluded_applied: false,
                     on_event: None,
                 }
             }
@@ -3581,36 +3623,65 @@ mod win32_impl {
                 );
             }
 
-            unsafe {
-                let screen_dc = GetDC(std::ptr::null_mut());
-                let mem_dc = CreateCompatibleDC(screen_dc);
-                if !mem_dc.is_null() {
-                    if let Some((hbmp, bits_ptr)) = create_top_down_dib(mem_dc, cw, ch) {
-                        let dst_slice =
-                            std::slice::from_raw_parts_mut(bits_ptr, (cw * ch) as usize);
-                        dst_slice.copy_from_slice(&pixels);
-                        let old = SelectObject(mem_dc, hbmp);
-                        let pt_dst = POINT {
-                            x: core_x - PILL_SHADOW_PAD,
-                            y: core_y - PILL_SHADOW_PAD,
-                        };
-                        let pt_src = POINT { x: 0, y: 0 };
-                        let sz = WinSize { cx: cw, cy: ch };
-                        let blend = BlendFunction {
-                            blend_op: 0,
-                            blend_flags: 0,
-                            source_constant_alpha: 255,
-                            alpha_format: 1,
-                        };
-                        let _ = UpdateLayeredWindow(
-                            hwnd.0, screen_dc, &pt_dst, &sz, mem_dc, &pt_src, 0, &blend, ULW_ALPHA,
-                        );
-                        SelectObject(mem_dc, old);
-                        DeleteObject(hbmp);
-                    }
-                    DeleteDC(mem_dc);
+            let (core_w, core_h) = core_size(minimized, control_active);
+            let mut core_pixels = vec![0u32; (core_w * core_h) as usize];
+            let (base_r, base_g, base_b) = if dark {
+                (24u8, 24u8, 27u8)
+            } else {
+                (255u8, 255u8, 255u8)
+            };
+            for y in 0..core_h {
+                let sy = (y + PILL_SHADOW_PAD) as usize;
+                let src_row = sy * (cw as usize);
+                let dst_row = (y * core_w) as usize;
+                for x in 0..core_w {
+                    let px = pixels[src_row + (x + PILL_SHADOW_PAD) as usize];
+                    let a = ((px >> 24) & 0xFF) as f32 / 255.0;
+                    let r_pre = ((px >> 16) & 0xFF) as f32;
+                    let g_pre = ((px >> 8) & 0xFF) as f32;
+                    let b_pre = (px & 0xFF) as f32;
+                    let inv = 1.0 - a;
+                    let r = (r_pre + base_r as f32 * inv).round().clamp(0.0, 255.0) as u32;
+                    let g = (g_pre + base_g as f32 * inv).round().clamp(0.0, 255.0) as u32;
+                    let b = (b_pre + base_b as f32 * inv).round().clamp(0.0, 255.0) as u32;
+                    core_pixels[dst_row + x as usize] = (0xFFu32 << 24) | (r << 16) | (g << 8) | b;
                 }
-                ReleaseDC(std::ptr::null_mut(), screen_dc);
+            }
+
+            let size_changed = if let Ok(mut s) = state().lock() {
+                let changed = s.last_win_size != (core_w, core_h);
+                s.last_win_size = (core_w, core_h);
+                s.frame_w = core_w;
+                s.frame_h = core_h;
+                s.frame_pixels = core_pixels;
+                changed
+            } else {
+                false
+            };
+
+            unsafe {
+                let flags = if size_changed {
+                    SWP_NOACTIVATE | SWP_FRAMECHANGED
+                } else {
+                    SWP_NOACTIVATE | SWP_NOSIZE
+                };
+                let _ = SetWindowPos(
+                    hwnd,
+                    Some(HWND_TOPMOST),
+                    core_x,
+                    core_y,
+                    core_w,
+                    core_h,
+                    flags,
+                );
+                if size_changed {
+                    let rgn = CreateRoundRectRgn(0, 0, core_w + 1, core_h + 1, core_h, core_h);
+                    if !rgn.is_invalid() && SetWindowRgn(hwnd, Some(rgn), true) == 0 {
+                        let _ = DeleteObject(rgn.into());
+                    }
+                }
+                let _ = InvalidateRect(Some(hwnd), None, false);
+                let _ = UpdateWindow(hwnd);
             }
         }
 
@@ -3625,7 +3696,10 @@ mod win32_impl {
                 GetCursorPos(&mut pt).ok()?;
                 GetWindowRect(hwnd, &mut wr).ok()?;
             }
-            Some((pt.x - wr.left, pt.y - wr.top))
+            Some((
+                pt.x - wr.left + PILL_SHADOW_PAD,
+                pt.y - wr.top + PILL_SHADOW_PAD,
+            ))
         }
 
         fn switch_mode_right_anchored(hwnd: HWND, minimized: bool, auto_exp: bool, emit: bool) {
@@ -3679,6 +3753,12 @@ mod win32_impl {
                             SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOMOVE,
                         )
                     };
+                    // Excluir de la captura después de ShowWindow sobre ventana no-layered para
+                    // evitar error_exclude=8 (ERROR_NOT_ENOUGH_MEMORY) en drivers Intel UHD.
+                    let excl_ok = super::exclude_hwnd_from_capture(hwnd, "LanEcoLayeredPill");
+                    if let Ok(mut s) = state().lock() {
+                        s.excluded_applied = excl_ok;
+                    }
                     unsafe {
                         SetTimer(hwnd.0, HOVER_TIMER_ID, 80, std::ptr::null());
                     }
@@ -3686,6 +3766,16 @@ mod win32_impl {
                 }
                 MSG_UPDATE => {
                     paint_pill(hwnd);
+                    let need_excl = state()
+                        .lock()
+                        .map(|s| s.visible && !s.excluded_applied)
+                        .unwrap_or(false);
+                    if need_excl {
+                        let excl_ok = super::exclude_hwnd_from_capture(hwnd, "LanEcoLayeredPill");
+                        if let Ok(mut s) = state().lock() {
+                            s.excluded_applied = excl_ok;
+                        }
+                    }
                     LRESULT(0)
                 }
                 MSG_HIDE => {
@@ -3693,6 +3783,52 @@ mod win32_impl {
                         KillTimer(hwnd.0, HOVER_TIMER_ID);
                     }
                     let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
+                    LRESULT(0)
+                }
+                WM_ERASEBKGND => LRESULT(1),
+                WM_PAINT => {
+                    let mut ps = PAINTSTRUCT::default();
+                    let hdc = unsafe { BeginPaint(hwnd, &mut ps) };
+                    if !hdc.0.is_null()
+                        && let Ok(s) = state().lock()
+                        && s.frame_w > 0
+                        && s.frame_h > 0
+                        && s.frame_pixels.len() == (s.frame_w * s.frame_h) as usize
+                    {
+                        let bmi = BitmapInfo {
+                            bmi_header: BitmapInfoHeader {
+                                bi_size: size_of::<BitmapInfoHeader>() as u32,
+                                bi_width: s.frame_w,
+                                bi_height: -s.frame_h,
+                                bi_planes: 1,
+                                bi_bit_count: 32,
+                                bi_compression: 0,
+                                bi_size_image: 0,
+                                bi_x_pels_per_meter: 0,
+                                bi_y_pels_per_meter: 0,
+                                bi_clr_used: 0,
+                                bi_clr_important: 0,
+                            },
+                            bmi_colors: [0],
+                        };
+                        unsafe {
+                            SetDIBitsToDevice(
+                                hdc.0,
+                                0,
+                                0,
+                                s.frame_w as u32,
+                                s.frame_h as u32,
+                                0,
+                                0,
+                                0,
+                                s.frame_h as u32,
+                                s.frame_pixels.as_ptr().cast(),
+                                &bmi,
+                                0,
+                            );
+                        }
+                    }
+                    let _ = unsafe { EndPaint(hwnd, &ps) };
                     LRESULT(0)
                 }
                 WM_TIMER if wparam.0 == HOVER_TIMER_ID => {
@@ -3754,8 +3890,8 @@ mod win32_impl {
                     LRESULT(0)
                 }
                 WM_LBUTTONDOWN => {
-                    let lx = (lparam.0 & 0xFFFF) as i16 as i32;
-                    let ly = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+                    let lx = (lparam.0 & 0xFFFF) as i16 as i32 + PILL_SHADOW_PAD;
+                    let ly = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32 + PILL_SHADOW_PAD;
                     let action = if let Ok(mut s) = state().lock() {
                         if !s.minimized
                             && s.control_active
@@ -3834,8 +3970,8 @@ mod win32_impl {
                             SetWindowPos(
                                 hwnd,
                                 Some(HWND_TOPMOST),
-                                cx - PILL_SHADOW_PAD,
-                                cy - PILL_SHADOW_PAD,
+                                cx,
+                                cy,
                                 0,
                                 0,
                                 SWP_NOACTIVATE | SWP_NOSIZE,
@@ -3895,7 +4031,7 @@ mod win32_impl {
                     let _ = RegisterClassExW(&wc);
                     let title = HSTRING::from("LanEco Privacy Pill");
                     let hwnd_res = CreateWindowExW(
-                        WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                        WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
                         cls,
                         PCWSTR(title.as_ptr()),
                         WS_POPUP,
@@ -3915,7 +4051,6 @@ mod win32_impl {
                             return;
                         }
                     };
-                    let _ = super::exclude_hwnd_from_capture(hwnd, "LanEcoLayeredPill");
                     if let Ok(mut s) = state().lock() {
                         s.hwnd_raw = hwnd.0 as isize;
                     }
@@ -4143,6 +4278,12 @@ mod win32_impl {
     pub fn request_firewall_rule_uac() -> Result<()> {
         Ok(())
     }
+    pub fn is_current_process_elevated() -> bool {
+        false
+    }
+    pub fn relaunch_self_as_admin(_profile_name: &str, _portable: bool) -> Result<()> {
+        Err(anyhow!("Elevación UAC solo disponible en Windows"))
+    }
     pub fn register_windows_toast_identity(_app_name: &str) {}
     pub fn show_toast_notification(_title: &str, _body: &str) {}
     pub fn flash_taskbar_by_title(_title: &str) {}
@@ -4283,11 +4424,12 @@ pub use win32_impl::{
     dpapi_unprotect, enable_drag_drop_by_title, enumerate_monitor_work_areas,
     flash_taskbar_by_title, focus_window_by_title, get_cursor_screen_pos,
     get_raw_window_rect_by_title, get_window_placement_by_title, hide_layered_pill, idle_seconds,
-    is_firewall_rule_present, is_fullscreen_app_active, is_on_battery_saver, is_ptt_hotkey_pressed,
-    is_windows_24h_time, is_windows_dark_mode, is_windows_high_contrast, is_windows_reduced_motion,
-    is_windows_remote_session, is_windows_transparency_enabled, local_hour_24,
-    local_utc_offset_secs, open_external_url, open_local_file, open_native_emoji_picker,
-    position_and_round_pill_window, register_windows_toast_identity, replace_file_with_backup,
+    is_current_process_elevated, is_firewall_rule_present, is_fullscreen_app_active,
+    is_on_battery_saver, is_ptt_hotkey_pressed, is_windows_24h_time, is_windows_dark_mode,
+    is_windows_high_contrast, is_windows_reduced_motion, is_windows_remote_session,
+    is_windows_transparency_enabled, local_hour_24, local_utc_offset_secs, open_external_url,
+    open_local_file, open_native_emoji_picker, position_and_round_pill_window,
+    register_windows_toast_identity, relaunch_self_as_admin, replace_file_with_backup,
     request_firewall_rule_uac, restrict_profile_dir_acl, reveal_in_explorer,
     set_explorer_context_menu, set_remote_control_brake_hotkey_active,
     set_remote_stop_hotkey_active, set_window_appearance_by_title, set_window_icon_by_title,

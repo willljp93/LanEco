@@ -14,6 +14,8 @@ const DEFAULT_NUDGE_WAV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/nudge
 const DEFAULT_FILE_WAV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/file.wav"));
 const DEFAULT_RINGTONE_WAV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/ringtone.wav"));
 const DEFAULT_UI_ACTION_WAV: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/ui_action.wav"));
+const DEFAULT_REMOTE_REQUEST_WAV: &[u8] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/remote_request.wav"));
 
 #[derive(Debug, Clone, Copy)]
 pub enum SoundEvent {
@@ -24,6 +26,7 @@ pub enum SoundEvent {
     Nudge,
     MassMessage,
     UiInteraction,
+    RemoteRequest,
 }
 
 pub fn play_sound_for_event(cfg: &NotificationsConfig, event: SoundEvent) {
@@ -39,6 +42,7 @@ pub fn play_sound_for_event(cfg: &NotificationsConfig, event: SoundEvent) {
         SoundEvent::Nudge => (&cfg.sounds.nudge, DEFAULT_NUDGE_WAV),
         SoundEvent::MassMessage => (&cfg.sounds.mass_message, DEFAULT_NUDGE_WAV),
         SoundEvent::UiInteraction => (&cfg.sounds.ui_interactions, DEFAULT_UI_ACTION_WAV),
+        SoundEvent::RemoteRequest => (&cfg.sounds.remote_request, DEFAULT_REMOTE_REQUEST_WAV),
     };
 
     if !rule.enabled {

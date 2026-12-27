@@ -413,6 +413,10 @@ pub enum NetCommand {
         seq: u32,
         events: Vec<RemoteInputEvent>,
     },
+    FlushRemoteInput {
+        target_peer: PeerId,
+        session_id: u64,
+    },
     SetAuthorizedRemoteSession(Option<(PeerId, u64)>),
     SetAuthorizedRemoteInput(Option<(PeerId, u64)>),
     RediscoverPeers,
@@ -656,10 +660,13 @@ impl RemoteVideoSlot {
 type RemoteVideoTx = RemoteVideoSlot;
 
 const MAX_PENDING_INPUT_BATCHES: usize = 64;
+const REMOTE_INPUT_MAX_QUEUE_AGE: Duration = Duration::from_millis(250);
 
 struct RemoteInputQueued {
     raw: Vec<u8>,
     is_pure_move: bool,
+    is_release_all: bool,
+    enqueued_at: Instant,
 }
 
 struct RemoteInputSlotState {
@@ -668,7 +675,8 @@ struct RemoteInputSlotState {
 }
 
 /// Canal prioritario por sesión para paquetes `LNRI` (`LNRCI`).
-/// Coalesce `MouseMove` puros (latest-move-wins) y nunca descarta clics, rueda, teclas ni `ReleaseAll`.
+/// Coalesce `MouseMove` puros (latest-move-wins), descarta eventos caducados (>250 ms)
+/// y nunca descarta `ReleaseAll`.
 #[derive(Clone)]
 struct RemoteInputSlot {
     inner: Arc<std::sync::Mutex<RemoteInputSlotState>>,
@@ -695,6 +703,7 @@ impl RemoteInputSlot {
     }
 
     fn push_packet(&self, raw: Vec<u8>, is_pure_move: bool, is_release_all: bool) -> bool {
+        let now = Instant::now();
         let mut guard = match self.inner.lock() {
             Ok(g) => g,
             Err(_) => return false,
@@ -702,12 +711,16 @@ impl RemoteInputSlot {
         if guard.closed {
             return false;
         }
+        guard.pending.retain(|item| {
+            item.is_release_all || now.saturating_duration_since(item.enqueued_at) <= REMOTE_INPUT_MAX_QUEUE_AGE
+        });
         if is_release_all {
-            guard.pending.retain(|item| !item.is_pure_move);
+            guard.pending.retain(|item| item.is_release_all);
         } else if is_pure_move
             && let Some(pos) = guard.pending.iter().rposition(|item| item.is_pure_move)
         {
             guard.pending[pos].raw = raw;
+            guard.pending[pos].enqueued_at = now;
             self.notify.notify_one();
             return true;
         }
@@ -719,9 +732,12 @@ impl RemoteInputSlot {
                 guard.pending.remove(pos);
             }
         }
-        guard
-            .pending
-            .push_back(RemoteInputQueued { raw, is_pure_move });
+        guard.pending.push_back(RemoteInputQueued {
+            raw,
+            is_pure_move,
+            is_release_all,
+            enqueued_at: now,
+        });
         drop(guard);
         self.notify.notify_one();
         true
@@ -732,9 +748,15 @@ impl RemoteInputSlot {
         loop {
             let notified = self.notify.notified();
             {
+                let now = Instant::now();
                 let mut guard = self.inner.lock().ok()?;
-                if let Some(item) = guard.pending.pop_front() {
-                    return Some(item.raw);
+                while let Some(item) = guard.pending.pop_front() {
+                    if item.is_release_all
+                        || now.saturating_duration_since(item.enqueued_at)
+                            <= REMOTE_INPUT_MAX_QUEUE_AGE
+                    {
+                        return Some(item.raw);
+                    }
                 }
                 if guard.closed {
                     return None;
@@ -743,6 +765,12 @@ impl RemoteInputSlot {
             if tokio::time::timeout_at(deadline, notified).await.is_err() {
                 return None;
             }
+        }
+    }
+
+    fn flush_non_release(&self) {
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.pending.retain(|item| item.is_release_all);
         }
     }
 
@@ -1954,6 +1982,17 @@ impl P2pEngine {
                                             "Paquete de entrada remota inválido descartado"
                                         );
                                     }
+                                }
+                            }
+                            NetCommand::FlushRemoteInput {
+                                target_peer,
+                                session_id,
+                            } => {
+                                let key = (target_peer, session_id);
+                                if let Some(slot) =
+                                    state.remote_input_streams.read().await.get(&key).cloned()
+                                {
+                                    slot.flush_non_release();
                                 }
                             }
                             NetCommand::SetAuthorizedRemoteSession(session) => {

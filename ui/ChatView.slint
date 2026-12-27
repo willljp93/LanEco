@@ -85,6 +85,14 @@ export component ChatView inherits Rectangle {
     in-out property <bool> remote-clipboard-auto-sync: false;
     in-out property <bool> remote-input-captured: false;
     in property <string> remote-control-banner: "";
+    in property <bool> remote-uac-blocked: false;
+    in property <bool> remote-can-relaunch-admin: false;
+    in property <float> remote-cursor-x: 0.0;
+    in property <float> remote-cursor-y: 0.0;
+    in property <bool> remote-cursor-visible: false;
+    in property <int> remote-cursor-shape: 0;
+    in property <float> remote-frame-w: 0.0;
+    in property <float> remote-frame-h: 0.0;
     in property <bool> remote-multi-monitor: false;
     private property <bool> remote-combos-open: false;
 
@@ -178,6 +186,7 @@ export component ChatView inherits Rectangle {
     callback open-private-chat(string, string);
     callback slash-suggestion-selected(string);
     callback show-header-overflow-requested();
+    callback remote-relaunch-admin-clicked();
 
     in property <[SlashCommandItem]> slash-suggestions: [];
     in-out property <bool> show-slash-suggestions: false;
@@ -1281,6 +1290,83 @@ export component ChatView inherits Rectangle {
                 }
             }
         }
+        if root.remote-is-sharing && root.remote-uac-blocked: HorizontalLayout {
+            vertical-stretch: 0;
+            padding-left: Theme.space-3;
+            padding-right: Theme.space-3;
+            padding-top: Theme.space-1;
+            Rectangle {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                height: 40px;
+                clip: true;
+                border-radius: Theme.radius-md;
+                background: Theme.is-dark ? #78350F99 : #FEF3C7;
+                border-width: 1px;
+                border-color: #D97706;
+                HorizontalLayout {
+                    padding-left: Theme.space-3;
+                    padding-right: 8px;
+                    spacing: Theme.space-2;
+                    alignment: space-between;
+                    HorizontalLayout {
+                        spacing: Theme.space-2;
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        VerticalLayout {
+                            alignment: center;
+                            FluentIcon {
+                                width: 15px;
+                                height: 15px;
+                                icon-name: "shield-alert";
+                                icon-color: Theme.is-dark ? #FCD34D : #B45309;
+                            }
+                        }
+                        Text {
+                            text: root.remote-control-banner != ""
+                                ? root.remote-control-banner
+                                : "Control bloqueado por ventana elevada o UAC.";
+                            color: Theme.is-dark ? #FEF3C7 : #92400E;
+                            font-size: Theme.type-caption;
+                            font-weight: 600;
+                            overflow: elide;
+                            min-width: 0px;
+                            horizontal-stretch: 1;
+                            vertical-alignment: center;
+                        }
+                    }
+                    if root.remote-can-relaunch-admin: VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            height: 28px;
+                            preferred-width: uac-elev-row.preferred-width;
+                            border-radius: Theme.radius-sm;
+                            background: uac-elev-ta.pressed ? #B45309 : uac-elev-ta.has-hover ? #C2410C : #D97706;
+                            accessible-role: button;
+                            accessible-label: "Relanzar como administrador";
+                            animate background { duration: Theme.dur-fast; easing: ease-out; }
+                            uac-elev-row := HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 10px;
+                                spacing: 5px;
+                                alignment: center;
+                                Text {
+                                    text: "Relanzar como administrador";
+                                    color: #FFFFFF;
+                                    font-size: 11px;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            uac-elev-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.remote-relaunch-admin-clicked(); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
         if root.show-firewall-banner: HorizontalLayout {
             vertical-stretch: 0;
             padding-left: Theme.space-3;
@@ -2052,13 +2138,43 @@ export component ChatView inherits Rectangle {
                                     background: Theme.is-dark ? #0B0D12 : #111827;
                                     clip: true;
 
-                                    Image {
+                                    rv-img := Image {
                                         width: root.remote-viewer-fit ? parent.width : Math.max(parent.width, 640px) * root.remote-viewer-zoom;
                                         height: root.remote-viewer-fit ? parent.height : Math.max(parent.height, 360px) * root.remote-viewer-zoom;
                                         x: (parent.width - self.width) / 2;
                                         y: (parent.height - self.height) / 2;
                                         source: root.remote-viewer-image;
                                         image-fit: root.remote-viewer-fit ? contain : fill;
+                                    }
+
+                                    if root.remote-cursor-visible && root.remote-frame-w > 0 && root.remote-frame-h > 0: Path {
+                                        property <float> fit-scale: root.remote-viewer-fit
+                                            ? Math.min((rv-canvas.width / 1px) / root.remote-frame-w, (rv-canvas.height / 1px) / root.remote-frame-h)
+                                            : 1.0;
+                                        property <length> img-w: root.remote-viewer-fit ? (root.remote-frame-w * self.fit-scale) * 1px : rv-img.width;
+                                        property <length> img-h: root.remote-viewer-fit ? (root.remote-frame-h * self.fit-scale) * 1px : rv-img.height;
+                                        property <length> img-x: (rv-canvas.width - self.img-w) / 2;
+                                        property <length> img-y: (rv-canvas.height - self.img-h) / 2;
+                                        x: self.img-x + self.img-w * root.remote-cursor-x - (root.remote-cursor-shape == 0 ? 2px : 9px);
+                                        y: self.img-y + self.img-h * root.remote-cursor-y - (root.remote-cursor-shape == 0 ? 1px : 10px);
+                                        width: 18px;
+                                        height: 22px;
+                                        viewbox-x: 0;
+                                        viewbox-y: 0;
+                                        viewbox-width: 18;
+                                        viewbox-height: 22;
+                                        commands: root.remote-cursor-shape == 1
+                                            ? "M6 2 L12 2 L12 4 L10 4 L10 18 L12 18 L12 20 L6 20 L6 18 L8 18 L8 4 L6 4 Z"
+                                            : root.remote-cursor-shape == 2
+                                            ? "M7 2 L9 2 L9 9 L11 9 L11 10 L13 10 L13 11 L15 11 L15 16 L12 20 L6 20 L3 14 L5 12 L7 14 Z"
+                                            : root.remote-cursor-shape == 3
+                                            ? "M5 2 L13 2 L13 4 L10 11 L13 18 L13 20 L5 20 L5 18 L8 11 L5 4 Z"
+                                            : root.remote-cursor-shape == 4
+                                            ? "M9 1 L12 4 L10 4 L10 8 L14 8 L14 6 L17 9 L14 12 L14 10 L10 10 L10 14 L12 14 L9 17 L6 14 L8 14 L8 10 L4 10 L4 12 L1 9 L4 6 L4 8 L8 8 L8 4 L6 4 Z"
+                                            : "M2 1 L2 17 L5.8 13.5 L8.6 19.6 L11.1 18.5 L8.3 12.4 L13.8 12.4 Z";
+                                        fill: root.remote-cursor-shape == 3 ? #F59E0B : #FFFFFF;
+                                        stroke: #111827;
+                                        stroke-width: 1.4px;
                                     }
 
                                     rv-input-scope := FocusScope {
@@ -2137,7 +2253,7 @@ export component ChatView inherits Rectangle {
 
                                         TouchArea {
                                             enabled: root.remote-control-active;
-                                            mouse-cursor: root.remote-control-active ? crosshair : default;
+                                            mouse-cursor: default;
 
                                             moved => {
                                                 if (root.remote-control-active) {
@@ -3799,6 +3915,8 @@ export component ChatView inherits Rectangle {
                 spacing: 6px;
                 Rectangle {
                     horizontal-stretch: 1;
+                    min-width: 0px;
+                    preferred-width: 0px;
                     height: 76px;
                     border-radius: Theme.radius-md;
                     background: att-img.has-hover ? Theme.bg-hover : transparent;
@@ -3844,6 +3962,8 @@ export component ChatView inherits Rectangle {
                 }
                 Rectangle {
                     horizontal-stretch: 1;
+                    min-width: 0px;
+                    preferred-width: 0px;
                     height: 76px;
                     border-radius: Theme.radius-md;
                     background: att1.has-hover ? Theme.bg-hover : transparent;
@@ -3889,6 +4009,8 @@ export component ChatView inherits Rectangle {
                 }
                 Rectangle {
                     horizontal-stretch: 1;
+                    min-width: 0px;
+                    preferred-width: 0px;
                     height: 76px;
                     border-radius: Theme.radius-md;
                     background: att2.has-hover ? Theme.bg-hover : transparent;
@@ -3939,6 +4061,8 @@ export component ChatView inherits Rectangle {
                 spacing: 6px;
                 Rectangle {
                     horizontal-stretch: 1;
+                    min-width: 0px;
+                    preferred-width: 0px;
                     height: 76px;
                     border-radius: Theme.radius-md;
                     background: att-aud.has-hover ? Theme.bg-hover : transparent;
@@ -3984,6 +4108,8 @@ export component ChatView inherits Rectangle {
                 }
                 Rectangle {
                     horizontal-stretch: 1;
+                    min-width: 0px;
+                    preferred-width: 0px;
                     height: 76px;
                     border-radius: Theme.radius-md;
                     background: att3.has-hover ? Theme.bg-hover : transparent;
@@ -4029,6 +4155,8 @@ export component ChatView inherits Rectangle {
                 }
                 Rectangle {
                     horizontal-stretch: 1;
+                    min-width: 0px;
+                    preferred-width: 0px;
                     height: 76px;
                     border-radius: Theme.radius-md;
                     background: att-poll.has-hover ? Theme.bg-hover : transparent;
@@ -4079,6 +4207,8 @@ export component ChatView inherits Rectangle {
                 spacing: 6px;
                 Rectangle {
                     horizontal-stretch: 1;
+                    min-width: 0px;
+                    preferred-width: 0px;
                     height: 76px;
                     border-radius: Theme.radius-md;
                     background: att-clip.has-hover ? Theme.bg-hover : transparent;
@@ -4122,8 +4252,8 @@ export component ChatView inherits Rectangle {
                         }
                     }
                 }
-                Rectangle { horizontal-stretch: 1; height: 76px; background: transparent; }
-                Rectangle { horizontal-stretch: 1; height: 76px; background: transparent; }
+                Rectangle { horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; height: 76px; background: transparent; }
+                Rectangle { horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; height: 76px; background: transparent; }
             }
         }
     }

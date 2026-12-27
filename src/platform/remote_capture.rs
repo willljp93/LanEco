@@ -1,7 +1,7 @@
 use crate::core::remote::{
     AccelPreference, CodecCapEntry, CodecCaps, CodecPreference, NegotiatedCodec,
-    REMOTE_FLAG_KEYFRAME, REMOTE_FLAG_RAW_FALLBACK, REMOTE_FLAG_SW_FALLBACK, RemoteQuality,
-    RemoteSourceInfo, RemoteSourceKind, VideoCodec,
+    REMOTE_FLAG_KEYFRAME, REMOTE_FLAG_RAW_FALLBACK, REMOTE_FLAG_SW_FALLBACK, RemoteCursorShape,
+    RemoteQuality, RemoteSourceInfo, RemoteSourceKind, VideoCodec,
 };
 #[cfg(windows)]
 use crate::core::remote::{
@@ -12,6 +12,13 @@ use anyhow::{Result, anyhow};
 use std::time::Instant;
 #[cfg(windows)]
 use tracing::{debug, info, warn};
+
+/// Señal no fatal emitida cuando una ventana compartida está minimizada (`IsIconic`).
+pub const ERR_WINDOW_MINIMIZED: &str = "REMOTE_WINDOW_MINIMIZED";
+
+pub fn is_window_minimized_err(err: &anyhow::Error) -> bool {
+    err.to_string().contains(ERR_WINDOW_MINIMIZED)
+}
 
 /// Resultado de codificar un frame listo para envío por QUIC.
 pub struct EncodedRemoteFrame {
@@ -451,7 +458,9 @@ mod impl_os {
     use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
     use windows::Win32::System::Variant::VARIANT;
     use windows::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GetDesktopWindow, GetWindowRect, GetWindowTextW, IsIconic, IsWindowVisible,
+        CURSOR_SHOWING, CURSORINFO, EnumWindows, GetCursorInfo, GetDesktopWindow, GetWindowRect,
+        GetWindowTextW, IDC_APPSTARTING, IDC_ARROW, IDC_HAND, IDC_IBEAM, IDC_SIZEALL, IDC_WAIT,
+        IsIconic, IsWindowVisible, LoadCursorW,
     };
     use windows::core::{BOOL, GUID, Interface, s, w};
 
@@ -471,6 +480,7 @@ mod impl_os {
     const MF_SUBTYPE_IYUV: GUID = GUID::from_u128(0x56555949_0000_0010_8000_00aa00389b71);
     const MF_SUBTYPE_I420: GUID = GUID::from_u128(0x30323449_0000_0010_8000_00aa00389b71);
     const RPC_E_CHANGED_MODE_HR: u32 = 0x8001_0106;
+    const E_FAIL_HR: u32 = 0x8000_4005;
     static CODEC_PROBE_LOGGED: OnceLock<()> = OnceLock::new();
     static CACHED_CODEC_CAPS: OnceLock<CodecCaps> = OnceLock::new();
     static FAILED_MFTS: OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> =
@@ -633,10 +643,80 @@ mod impl_os {
         "MFT sin nombre".to_string()
     }
 
+    fn create_probe_dxgi_manager() -> Option<(ID3D11Device, IMFDXGIDeviceManager)> {
+        let factory = unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }.ok()?;
+        let adapter = unsafe { factory.EnumAdapters1(0) }.ok()?;
+        let adapter_base: IDXGIAdapter = adapter.cast().ok()?;
+        let levels = [D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1];
+        let mut dev_opt = None;
+        let mut ctx_opt = None;
+        let res = unsafe {
+            D3D11CreateDevice(
+                &adapter_base,
+                D3D_DRIVER_TYPE_UNKNOWN,
+                HMODULE::default(),
+                D3D11_CREATE_DEVICE_VIDEO_SUPPORT | D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                Some(&levels),
+                D3D11_SDK_VERSION,
+                Some(&mut dev_opt),
+                None,
+                Some(&mut ctx_opt),
+            )
+        };
+        if res.is_err() {
+            dev_opt = None;
+            ctx_opt = None;
+            unsafe {
+                D3D11CreateDevice(
+                    &adapter_base,
+                    D3D_DRIVER_TYPE_UNKNOWN,
+                    HMODULE::default(),
+                    D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                    Some(&levels),
+                    D3D11_SDK_VERSION,
+                    Some(&mut dev_opt),
+                    None,
+                    Some(&mut ctx_opt),
+                )
+            }
+            .ok()?;
+        }
+        let device = dev_opt?;
+        if let Ok(mt) = device.cast::<ID3D11Multithread>() {
+            let _ = unsafe { mt.SetMultithreadProtected(true) };
+        }
+        let mut reset_token: u32 = 0;
+        let mut dm_opt: Option<IMFDXGIDeviceManager> = None;
+        unsafe { MFCreateDXGIDeviceManager(&mut reset_token, &mut dm_opt) }.ok()?;
+        let dm = dm_opt?;
+        unsafe { dm.ResetDevice(&device, reset_token) }.ok()?;
+        Some((device, dm))
+    }
+
+    fn activate_mft_with_retry(
+        act: &IMFActivate,
+        act_async: bool,
+    ) -> std::result::Result<(IMFTransform, bool), windows::core::Error> {
+        if act_async {
+            let _ = unsafe { act.SetUINT32(&MF_TRANSFORM_ASYNC_UNLOCK, 1) };
+        }
+        match unsafe { act.ActivateObject::<IMFTransform>() } {
+            Ok(mft) => Ok((mft, false)),
+            Err(e) if act_async && e.code().0 as u32 == E_FAIL_HR => {
+                // Algunos controladores (p. ej. Intel Quick Sync) fallan con E_FAIL si se
+                // desbloquea MF_TRANSFORM_ASYNC_UNLOCK sobre IMFActivate antes de ActivateObject.
+                let _ = unsafe { act.DeleteItem(&MF_TRANSFORM_ASYNC_UNLOCK) };
+                unsafe { act.ActivateObject::<IMFTransform>() }.map(|mft| (mft, true))
+            }
+            Err(e) => Err(e),
+        }
+    }
+
     fn probe_test_configure_mft(
         mft: &IMFTransform,
         subtype: GUID,
         is_encoder: bool,
+        dxgi_manager: Option<&IMFDXGIDeviceManager>,
     ) -> std::result::Result<(), String> {
         const PROBE_W: u32 = 1280;
         const PROBE_H: u32 = 720;
@@ -649,6 +729,13 @@ mod impl_os {
                 let _ = unsafe { attrs.SetUINT32(&MF_TRANSFORM_ASYNC_UNLOCK, 1) };
             }
             let _ = unsafe { attrs.SetUINT32(&MF_LOW_LATENCY, 1) };
+            let supports_d3d11 =
+                unsafe { attrs.GetUINT32(&MF_SA_D3D11_AWARE) }.unwrap_or(0) != 0;
+            if supports_d3d11 && let Some(dm) = dxgi_manager {
+                let _ = unsafe {
+                    mft.ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, dm.as_raw() as usize)
+                };
+            }
         }
         let (in_id, out_id) = mft_stream_ids(mft);
 
@@ -770,6 +857,7 @@ mod impl_os {
         subtype: GUID,
         is_encoder: bool,
         hw: bool,
+        dxgi_manager: Option<&IMFDXGIDeviceManager>,
     ) -> (bool, String) {
         let info = MFT_REGISTER_TYPE_INFO {
             guidMajorType: MFMediaType_Video,
@@ -799,12 +887,14 @@ mod impl_os {
             let name = mft_friendly_name(act);
             let clsid = mft_clsid_string(act);
             let is_async = unsafe { act.GetUINT32(&MF_TRANSFORM_ASYNC) }.unwrap_or(0) != 0;
-            if is_async {
-                let _ = unsafe { act.SetUINT32(&MF_TRANSFORM_ASYNC_UNLOCK, 1) };
-            }
-            match unsafe { act.ActivateObject::<IMFTransform>() } {
-                Ok(mft) => {
-                    let probe_res = probe_test_configure_mft(&mft, subtype, is_encoder);
+            match activate_mft_with_retry(act, is_async) {
+                Ok((mft, retried)) => {
+                    let probe_res = probe_test_configure_mft(
+                        &mft,
+                        subtype,
+                        is_encoder,
+                        if hw { dxgi_manager } else { None },
+                    );
                     unsafe {
                         let _ = mft.ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
                     }
@@ -812,7 +902,8 @@ mod impl_os {
                     let _ = unsafe { act.ShutdownObject() };
                     match probe_res {
                         Ok(()) => {
-                            details.push(format!("{name} [{clsid}] (init OK)"));
+                            let tag = if retried { "init OK, retry sin pre-unlock" } else { "init OK" };
+                            details.push(format!("{name} [{clsid}] ({tag})"));
                             return (true, details.join(", "));
                         }
                         Err(reason) => {
@@ -825,7 +916,8 @@ mod impl_os {
                     let key = mft_cache_key(is_encoder, codec, hw, &name, &clsid);
                     mark_mft_failed(key, &format!("probe ActivateObject 0x{hr:08X}"));
                     details.push(format!(
-                        "{name} [{clsid}] (async={is_async}, ActivateObject 0x{hr:08X}: {e})"
+                        "{name} [{clsid}] (async={is_async}, has_dm={}, ActivateObject 0x{hr:08X}: {e})",
+                        dxgi_manager.is_some()
                     ));
                 }
             }
@@ -1053,72 +1145,132 @@ mod impl_os {
         ctx.out
     }
 
-    /// Sondeo real de MFTs hardware y software vía `MFTEnumEx` y activación comprobada.
-    /// Cachea el resultado en memoria durante todo el proceso para no re-probar HEVC sin licencia
-    /// ni MFTs hardware fallidos en cada nueva sesión.
+    fn probe_local_codec_caps_mta() -> CodecCaps {
+        let _guard = MfGuard::init();
+        let adapter_name = detect_primary_adapter_name();
+        let probe_dxgi = create_probe_dxgi_manager();
+        let dm_ref = probe_dxgi.as_ref().map(|(_, dm)| dm);
+        let should_log = CODEC_PROBE_LOGGED.set(()).is_ok();
+
+        let probe_entry = |codec: VideoCodec, max_w: u32, max_h: u32, max_fps: u32| {
+            let g = codec_guid(codec);
+            let (hw_enc, hw_enc_msg) =
+                probe_mft_kind(codec, MFT_CATEGORY_VIDEO_ENCODER, g, true, true, dm_ref);
+            let (hw_dec, hw_dec_msg) =
+                probe_mft_kind(codec, MFT_CATEGORY_VIDEO_DECODER, g, false, true, dm_ref);
+            let (sw_enc, sw_enc_msg) = if codec == VideoCodec::Av1 {
+                (false, "AV1 solo hardware".to_string())
+            } else {
+                probe_mft_kind(codec, MFT_CATEGORY_VIDEO_ENCODER, g, true, false, None)
+            };
+            let (sw_dec, sw_dec_msg) =
+                probe_mft_kind(codec, MFT_CATEGORY_VIDEO_DECODER, g, false, false, None);
+            if should_log {
+                info!(
+                    adapter = %adapter_name,
+                    has_dxgi_manager = dm_ref.is_some(),
+                    codec = %codec.label(),
+                    hw_enc,
+                    hw_enc_detail = %hw_enc_msg,
+                    hw_dec,
+                    hw_dec_detail = %hw_dec_msg,
+                    sw_enc,
+                    sw_enc_detail = %sw_enc_msg,
+                    sw_dec,
+                    sw_dec_detail = %sw_dec_msg,
+                    "Capacidades Media Foundation detectadas en hilo COM MTA (cacheadas para la sesión)"
+                );
+            }
+            CodecCapEntry {
+                hw_enc,
+                hw_dec,
+                sw_enc,
+                sw_dec,
+                max_width: max_w,
+                max_height: max_h,
+                max_fps,
+            }
+        };
+
+        CodecCaps {
+            av1: probe_entry(VideoCodec::Av1, 3840, 2160, 60),
+            hevc: probe_entry(VideoCodec::Hevc, 3840, 2160, 60),
+            h264: probe_entry(VideoCodec::H264, 1920, 1080, 60),
+            adapter_name,
+            hdr_active: false,
+            manual_override: CodecPreference::Auto,
+            accel_pref: AccelPreference::Auto,
+        }
+    }
+
+    /// Sondeo real de MFTs hardware y software vía `MFTEnumEx` en un hilo limpio COM MTA
+    /// para evitar `RPC_E_CHANGED_MODE (0x80010106)` cuando se invoca desde el hilo STA de Slint.
     pub fn detect_local_codec_caps(
         manual_override: CodecPreference,
         accel_pref: AccelPreference,
     ) -> CodecCaps {
         let mut caps = CACHED_CODEC_CAPS
             .get_or_init(|| {
-                let _guard = MfGuard::init();
-                let adapter_name = detect_primary_adapter_name();
-                let should_log = CODEC_PROBE_LOGGED.set(()).is_ok();
-
-                let probe_entry = |codec: VideoCodec, max_w: u32, max_h: u32, max_fps: u32| {
-                    let g = codec_guid(codec);
-                    let (hw_enc, hw_enc_msg) =
-                        probe_mft_kind(codec, MFT_CATEGORY_VIDEO_ENCODER, g, true, true);
-                    let (hw_dec, hw_dec_msg) =
-                        probe_mft_kind(codec, MFT_CATEGORY_VIDEO_DECODER, g, false, true);
-                    let (sw_enc, sw_enc_msg) = if codec == VideoCodec::Av1 {
-                        (false, "AV1 solo hardware".to_string())
-                    } else {
-                        probe_mft_kind(codec, MFT_CATEGORY_VIDEO_ENCODER, g, true, false)
-                    };
-                    let (sw_dec, sw_dec_msg) =
-                        probe_mft_kind(codec, MFT_CATEGORY_VIDEO_DECODER, g, false, false);
-                    if should_log {
-                        info!(
-                            adapter = %adapter_name,
-                            codec = %codec.label(),
-                            hw_enc,
-                            hw_enc_detail = %hw_enc_msg,
-                            hw_dec,
-                            hw_dec_detail = %hw_dec_msg,
-                            sw_enc,
-                            sw_enc_detail = %sw_enc_msg,
-                            sw_dec,
-                            sw_dec_detail = %sw_dec_msg,
-                            "Capacidades Media Foundation detectadas (cacheadas para la sesión del proceso)"
-                        );
-                    }
-                    CodecCapEntry {
-                        hw_enc,
-                        hw_dec,
-                        sw_enc,
-                        sw_dec,
-                        max_width: max_w,
-                        max_height: max_h,
-                        max_fps,
-                    }
-                };
-
-                CodecCaps {
-                    av1: probe_entry(VideoCodec::Av1, 3840, 2160, 60),
-                    hevc: probe_entry(VideoCodec::Hevc, 3840, 2160, 60),
-                    h264: probe_entry(VideoCodec::H264, 1920, 1080, 60),
-                    adapter_name,
-                    hdr_active: false,
-                    manual_override: CodecPreference::Auto,
-                    accel_pref: AccelPreference::Auto,
-                }
+                let spawned = std::thread::Builder::new()
+                    .name("laneco-codec-probe".to_string())
+                    .spawn(probe_local_codec_caps_mta)
+                    .ok()
+                    .and_then(|h| h.join().ok());
+                spawned.unwrap_or_else(probe_local_codec_caps_mta)
             })
             .clone();
         caps.manual_override = manual_override;
         caps.accel_pref = accel_pref;
         caps
+    }
+
+    pub fn sample_remote_cursor(source: &RemoteSourceInfo) -> (u16, u16, bool, RemoteCursorShape) {
+        let mut ci = CURSORINFO {
+            cbSize: size_of::<CURSORINFO>() as u32,
+            ..Default::default()
+        };
+        if unsafe { GetCursorInfo(&mut ci) }.is_err() {
+            return (0, 0, false, RemoteCursorShape::Arrow);
+        }
+        let showing = (ci.flags.0 & CURSOR_SHOWING.0) != 0;
+        if !showing {
+            return (0, 0, false, RemoteCursorShape::Arrow);
+        }
+        let rect = match resolve_source_target_rect(source) {
+            Ok(r) => r,
+            Err(_) => return (0, 0, false, RemoteCursorShape::Arrow),
+        };
+        let w = (rect.right - rect.left).max(1) as f32;
+        let h = (rect.bottom - rect.top).max(1) as f32;
+        let inside = ci.ptScreenPos.x >= rect.left
+            && ci.ptScreenPos.x <= rect.right
+            && ci.ptScreenPos.y >= rect.top
+            && ci.ptScreenPos.y <= rect.bottom;
+        if !inside {
+            return (0, 0, false, RemoteCursorShape::Arrow);
+        }
+        let nx = (((ci.ptScreenPos.x - rect.left) as f32) / w).clamp(0.0, 1.0);
+        let ny = (((ci.ptScreenPos.y - rect.top) as f32) / h).clamp(0.0, 1.0);
+        let shape = if unsafe { LoadCursorW(None, IDC_IBEAM) }.ok() == Some(ci.hCursor) {
+            RemoteCursorShape::IBeam
+        } else if unsafe { LoadCursorW(None, IDC_HAND) }.ok() == Some(ci.hCursor) {
+            RemoteCursorShape::Hand
+        } else if unsafe { LoadCursorW(None, IDC_WAIT) }.ok() == Some(ci.hCursor)
+            || unsafe { LoadCursorW(None, IDC_APPSTARTING) }.ok() == Some(ci.hCursor)
+        {
+            RemoteCursorShape::Wait
+        } else if unsafe { LoadCursorW(None, IDC_SIZEALL) }.ok() == Some(ci.hCursor) {
+            RemoteCursorShape::SizeAll
+        } else {
+            let _ = unsafe { LoadCursorW(None, IDC_ARROW) };
+            RemoteCursorShape::Arrow
+        };
+        (
+            (nx * 65_535.0).round() as u16,
+            (ny * 65_535.0).round() as u16,
+            true,
+            shape,
+        )
     }
 
     const NV12_POOL_LEN: usize = 3;
@@ -1760,7 +1912,7 @@ mod impl_os {
                     ));
                 }
                 if unsafe { IsIconic(hwnd) }.as_bool() {
-                    return Err(anyhow!("La ventana compartida está minimizada."));
+                    return Err(anyhow!(ERR_WINDOW_MINIMIZED));
                 }
                 let mut rect = RECT::default();
                 unsafe { GetWindowRect(hwnd, &mut rect) }
@@ -2239,18 +2391,21 @@ mod impl_os {
             dxgi_manager: Option<&IMFDXGIDeviceManager>,
         ) -> Result<Self> {
             let act_async = unsafe { activate.GetUINT32(&MF_TRANSFORM_ASYNC) }.unwrap_or(0) != 0;
-            if act_async {
-                // Algunos MFT hardware (p. ej. Intel Quick Sync) exigen desbloquear el modo asíncrono antes de ActivateObject.
-                let _ = unsafe { activate.SetUINT32(&MF_TRANSFORM_ASYNC_UNLOCK, 1) };
-            }
             let act_d3d11 = unsafe { activate.GetUINT32(&MF_SA_D3D11_AWARE) }.unwrap_or(0) != 0;
-            let mft: IMFTransform = unsafe { activate.ActivateObject() }.map_err(|e| {
+            let (mft, retried) = activate_mft_with_retry(activate, act_async).map_err(|e| {
                 anyhow!(
                     "ActivateObject 0x{:08X} (async={act_async}, act_d3d11={act_d3d11}, has_dm={}): {e}",
                     e.code().0 as u32,
                     dxgi_manager.is_some()
                 )
             })?;
+            if retried {
+                debug!(
+                    codec = %codec.label(),
+                    hw = is_hw,
+                    "MFT codificador activado en reintento sin pre-unlock de MF_TRANSFORM_ASYNC_UNLOCK"
+                );
+            }
             let mft_attrs = unsafe { mft.GetAttributes() }.ok();
             let mft_async = mft_attrs
                 .as_ref()
@@ -2620,6 +2775,8 @@ mod impl_os {
 
     struct MfVideoDecoder {
         _guard: MfGuard,
+        _dxgi_device: Option<ID3D11Device>,
+        _dxgi_manager: Option<IMFDXGIDeviceManager>,
         mft: IMFTransform,
         event_gen: Option<IMFMediaEventGenerator>,
         in_id: u32,
@@ -2663,6 +2820,11 @@ mod impl_os {
                 attempts.push((false, act));
             }
 
+            let probe_dxgi = if prefer_hw {
+                create_probe_dxgi_manager()
+            } else {
+                None
+            };
             let mut last_err = anyhow!("No se encontró decodificador MF para {:?}", codec);
             for (is_hw, act) in attempts {
                 let name = mft_friendly_name(&act);
@@ -2671,17 +2833,27 @@ mod impl_os {
                 if is_mft_blacklisted(&key) {
                     continue;
                 }
-                match Self::try_activate(&act, codec, is_hw, w, h) {
+                let dm_ref = if is_hw {
+                    probe_dxgi.as_ref().map(|(_, dm)| dm)
+                } else {
+                    None
+                };
+                match Self::try_activate(&act, codec, is_hw, w, h, dm_ref) {
                     Ok(mut dec) => {
                         info!(
                             codec = %codec.label(),
                             mft = %name,
                             clsid = %clsid,
                             hw = is_hw,
+                            has_dxgi_manager = dm_ref.is_some(),
                             width = dec.width,
                             height = dec.height,
                             "Decodificador Media Foundation inicializado"
                         );
+                        if is_hw && let Some((ref dev, ref dm)) = probe_dxgi {
+                            dec._dxgi_device = Some(dev.clone());
+                            dec._dxgi_manager = Some(dm.clone());
+                        }
                         dec._guard = guard;
                         return Ok(dec);
                     }
@@ -2711,9 +2883,10 @@ mod impl_os {
             is_hw: bool,
             w: u32,
             h: u32,
+            dxgi_manager: Option<&IMFDXGIDeviceManager>,
         ) -> Result<Self> {
             let act_async = unsafe { act.GetUINT32(&MF_TRANSFORM_ASYNC) }.unwrap_or(0) != 0;
-            let mft: IMFTransform = unsafe { act.ActivateObject() }
+            let (mft, _retried) = activate_mft_with_retry(act, act_async)
                 .map_err(|e| anyhow!("ActivateObject decoder 0x{:08X}: {e}", e.code().0 as u32))?;
             let mft_attrs = unsafe { mft.GetAttributes() }.ok();
             let mft_async = mft_attrs
@@ -2727,6 +2900,13 @@ mod impl_os {
                     let _ = unsafe { attrs.SetUINT32(&MF_TRANSFORM_ASYNC_UNLOCK, 1) };
                 }
                 let _ = unsafe { attrs.SetUINT32(&MF_LOW_LATENCY, 1) };
+                let supports_d3d11 =
+                    unsafe { attrs.GetUINT32(&MF_SA_D3D11_AWARE) }.unwrap_or(0) != 0;
+                if supports_d3d11 && let Some(dm) = dxgi_manager {
+                    let _ = unsafe {
+                        mft.ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, dm.as_raw() as usize)
+                    };
+                }
             }
             let event_gen = if is_async {
                 mft.cast::<IMFMediaEventGenerator>().ok()
@@ -2756,6 +2936,8 @@ mod impl_os {
                     com_inited: false,
                     mf_inited: false,
                 },
+                _dxgi_device: None,
+                _dxgi_manager: None,
                 mft,
                 event_gen,
                 in_id,
@@ -3047,6 +3229,7 @@ mod impl_os {
             negotiated.bitrate_kbps = init_kbps;
 
             let mut gdi_reason = String::new();
+            let mut started_minimized = false;
             let dxgi = match DxgiCaptureSession::open(&source) {
                 Ok(s) => {
                     info!(
@@ -3061,6 +3244,10 @@ mod impl_os {
                     );
                     Some(s)
                 }
+                Err(e) if is_window_minimized_err(&e) => {
+                    started_minimized = true;
+                    None
+                }
                 Err(e) => {
                     gdi_reason = e.to_string();
                     warn!(
@@ -3071,7 +3258,7 @@ mod impl_os {
                     None
                 }
             };
-            let use_gdi_fallback = dxgi.is_none();
+            let use_gdi_fallback = dxgi.is_none() && !started_minimized;
             let already_sw_h264 = negotiated.codec == VideoCodec::H264 && !negotiated.encode_hw;
             let mut stall_tracker = EncoderStallTracker::new(Instant::now(), already_sw_h264);
             let mut active_codec = negotiated.codec;
@@ -3310,6 +3497,9 @@ mod impl_os {
                 if self.dxgi.is_none() {
                     match DxgiCaptureSession::open(&self.source) {
                         Ok(s) => self.dxgi = Some(s),
+                        Err(e) if is_window_minimized_err(&e) => {
+                            return Err(e);
+                        }
                         Err(e) => {
                             self.gdi_reason = e.to_string();
                             self.last_error = self.gdi_reason.clone();
@@ -3763,6 +3953,7 @@ mod impl_os {
                     }
                     self.last_error = msg;
                     self.decoder = None;
+                    self.last_dec_hw = false;
                     Err(e)
                 }
             }
@@ -3954,11 +4145,16 @@ mod impl_os {
             }
         }
     }
+    pub fn sample_remote_cursor(
+        _source: &RemoteSourceInfo,
+    ) -> (u16, u16, bool, RemoteCursorShape) {
+        (0, 0, false, RemoteCursorShape::Arrow)
+    }
 }
 
 pub use impl_os::{
     RemoteCapturePipeline, RemoteDecoderPipeline, detect_local_codec_caps, enumerate_monitors,
-    enumerate_windows,
+    enumerate_windows, sample_remote_cursor,
 };
 
 /// Determina si algún rectángulo sucio DXGI `(left, top, right, bottom)` interseca el recorte

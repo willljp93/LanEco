@@ -34,15 +34,16 @@ use core::remote::{
     AccelPreference, AdaptiveFeedback, AdaptiveVideoController, ClipboardSyncTracker, CodecCaps,
     CodecPreference, FirstFrameWatchdog, FramePushOutcome, NegotiatedCodec, REMOTE_FLAG_KEYFRAME,
     REMOTE_FLAG_RAW_FALLBACK, REMOTE_FLAG_SW_FALLBACK, RemoteControlPayload,
-    RemoteControlPermissions, RemoteControlState, RemoteDiagInput, RemoteDropStats,
-    RemoteElevationReason, RemoteFrameHeader, RemoteInputCoalescer, RemoteInputEvent,
-    RemoteQuality, RemoteRequestKind, RemoteSessionController, RemoteSessionState,
-    RemoteSourceInfo, RemoteSourceKind, RemoteStatsDetailInput, RemoteStopReason,
-    RemoteSystemCombo, StaleFrameSlot, VideoCodec, WatchdogAction, available_manual_codec_options,
-    codec_option_label, explain_codec_negotiation, format_codec_probe_summary,
-    format_duration_mmss, format_remote_diagnostics, format_remote_stats,
-    format_remote_stats_detailed, format_remote_telemetry_suffix, map_canonical_key_to_win32,
-    map_viewer_pointer_to_norm, negotiate_codec, parse_viewer_mouse_button,
+    RemoteControlPermissions, RemoteControlState, RemoteCursorShape, RemoteDiagInput,
+    RemoteDropStats, RemoteElevationReason, RemoteFrameHeader, RemoteInputCoalescer,
+    RemoteInputEvent, RemoteQuality, RemoteRequestKind, RemoteSessionController,
+    RemoteSessionState, RemoteSourceInfo, RemoteSourceKind, RemoteStatsDetailInput,
+    RemoteStopReason, RemoteSystemCombo, StaleFrameSlot, VideoCodec, WatchdogAction,
+    available_manual_codec_options, codec_option_label, explain_codec_negotiation,
+    format_codec_probe_summary, format_duration_mmss, format_remote_diagnostics,
+    format_remote_stats, format_remote_stats_detailed, format_remote_telemetry_suffix,
+    map_canonical_key_to_win32, map_viewer_pointer_to_norm, negotiate_codec, norm_u16_to_f32,
+    parse_viewer_mouse_button,
 };
 use core::storage::{
     DELIVERY_ACKED, DELIVERY_QUEUED, DELIVERY_SENT, HistoryStore, PollRecord, ReactionSummary,
@@ -55,7 +56,7 @@ use platform::audio::{
 };
 use platform::remote_capture::{
     RemoteCapturePipeline, RemoteDecoderPipeline, detect_local_codec_caps, enumerate_monitors,
-    enumerate_windows,
+    enumerate_windows, is_window_minimized_err, sample_remote_cursor,
 };
 use platform::remote_input::{InputInjectOutcome, RemoteInputInjector};
 use platform::tray::{TrayAction, TrayController, TrayPeerEntry};
@@ -65,14 +66,14 @@ use platform::windows::{
     copy_text_to_clipboard, enable_drag_drop_by_title, enumerate_monitor_work_areas,
     flash_taskbar_by_title, focus_window_by_title, get_cursor_screen_pos,
     get_raw_window_rect_by_title, get_window_placement_by_title, hide_layered_pill, idle_seconds,
-    is_firewall_rule_present, is_fullscreen_app_active, is_on_battery_saver, is_ptt_hotkey_pressed,
-    is_windows_24h_time, is_windows_dark_mode, is_windows_high_contrast, is_windows_reduced_motion,
-    is_windows_remote_session, is_windows_transparency_enabled, local_hour_24,
-    local_utc_offset_secs, open_external_url, open_local_file, open_native_emoji_picker,
-    parse_hotkey_spec, position_and_round_pill_window, read_clipboard_image_rgba,
-    read_clipboard_text, register_windows_toast_identity, request_firewall_rule_uac,
-    resolve_profile_paths, reveal_in_explorer, save_clipboard_image_to_temp,
-    set_explorer_context_menu, set_remote_control_brake_hotkey_active,
+    is_current_process_elevated, is_firewall_rule_present, is_fullscreen_app_active,
+    is_on_battery_saver, is_ptt_hotkey_pressed, is_windows_24h_time, is_windows_dark_mode,
+    is_windows_high_contrast, is_windows_reduced_motion, is_windows_remote_session,
+    is_windows_transparency_enabled, local_hour_24, local_utc_offset_secs, open_external_url,
+    open_local_file, open_native_emoji_picker, parse_hotkey_spec, position_and_round_pill_window,
+    read_clipboard_image_rgba, read_clipboard_text, register_windows_toast_identity,
+    relaunch_self_as_admin, request_firewall_rule_uac, resolve_profile_paths, reveal_in_explorer,
+    save_clipboard_image_to_temp, set_explorer_context_menu, set_remote_control_brake_hotkey_active,
     set_remote_stop_hotkey_active, set_window_appearance_by_title, set_window_icon_by_title,
     set_windows_startup, shake_window_by_title, show_fatal_error_dialog, show_layered_pill,
     show_toast_notification, start_system_event_listener, start_voice_recording,
@@ -432,6 +433,14 @@ fn clear_remote_ui_and_hide(ui: &MainWindow, remote: &Arc<Mutex<RemoteShared>>) 
     ui.set_remote_monitor_switch_consent_peer("".into());
     ui.set_remote_monitor_switch_consent_monitor("".into());
     ui.set_remote_control_banner("".into());
+    ui.set_remote_uac_blocked(false);
+    ui.set_remote_can_relaunch_admin(false);
+    ui.set_remote_cursor_x(0.0);
+    ui.set_remote_cursor_y(0.0);
+    ui.set_remote_cursor_visible(false);
+    ui.set_remote_cursor_shape(0);
+    ui.set_remote_frame_w(0.0);
+    ui.set_remote_frame_h(0.0);
     ui.set_remote_picker_visible(false);
     ui.set_remote_menu_open(false);
     if let Ok(rs) = remote.lock() {
@@ -445,6 +454,13 @@ fn clear_remote_ui_and_hide(ui: &MainWindow, remote: &Arc<Mutex<RemoteShared>>) 
         w.set_input_captured(false);
         w.set_multi_monitor(false);
         w.set_control_banner("".into());
+        w.set_uac_blocked(false);
+        w.set_cursor_x(0.0);
+        w.set_cursor_y(0.0);
+        w.set_cursor_visible(false);
+        w.set_cursor_shape(0);
+        w.set_frame_w(0.0);
+        w.set_frame_h(0.0);
         if w.get_is_fullscreen() {
             w.set_is_fullscreen(false);
             w.window().set_fullscreen(false);
@@ -648,6 +664,8 @@ fn revoke_remote_control_clean(
     ui.set_remote_clipboard_auto_sync(false);
     ui.set_remote_input_captured(false);
     ui.set_remote_control_banner("".into());
+    ui.set_remote_uac_blocked(false);
+    ui.set_remote_can_relaunch_admin(false);
     if let Some(w) = vw.and_then(|x| x.upgrade()) {
         w.set_control_active(false);
         w.set_control_pending(false);
@@ -655,6 +673,7 @@ fn revoke_remote_control_clean(
         w.set_clipboard_auto_sync(false);
         w.set_input_captured(false);
         w.set_control_banner("".into());
+        w.set_uac_blocked(false);
     }
     if let Some(p) = pw.and_then(|x| x.upgrade()) {
         p.set_control_active(false);
@@ -673,6 +692,12 @@ fn revoke_remote_control_clean(
         let hc = p2p.clone();
         let reason = reason_text.to_string();
         rt.spawn(async move {
+            let _ = hc
+                .send_command(NetCommand::FlushRemoteInput {
+                    target_peer: tp,
+                    session_id: sid,
+                })
+                .await;
             if let Err(err) = hc
                 .send_command(NetCommand::SetAuthorizedRemoteInput(None))
                 .await
@@ -759,6 +784,12 @@ fn send_remote_release_all(
     if let Some((sid, tp, seq, batch_events)) = info {
         let hc = p2p.clone();
         rt.spawn(async move {
+            let _ = hc
+                .send_command(NetCommand::FlushRemoteInput {
+                    target_peer: tp,
+                    session_id: sid,
+                })
+                .await;
             let _ = hc
                 .send_command(NetCommand::SendRemoteInput {
                     target_peer: tp,
@@ -1151,7 +1182,15 @@ fn handle_remote_send_combo(
     send_remote_input_events(remote, p2p, rt, combo.to_events());
 }
 
-fn set_remote_banner_both(ui: &MainWindow, remote: &Arc<Mutex<RemoteShared>>, banner: &str) {
+fn set_remote_uac_state_both(
+    ui: &MainWindow,
+    remote: &Arc<Mutex<RemoteShared>>,
+    active: bool,
+    allow_relaunch: bool,
+    banner: &str,
+) {
+    ui.set_remote_uac_blocked(active);
+    ui.set_remote_can_relaunch_admin(active && allow_relaunch);
     ui.set_remote_control_banner(banner.into());
     if let Some(w) = remote
         .lock()
@@ -1159,6 +1198,7 @@ fn set_remote_banner_both(ui: &MainWindow, remote: &Arc<Mutex<RemoteShared>>, ba
         .and_then(|rs| rs.viewer_weak.clone())
         .and_then(|x| x.upgrade())
     {
+        w.set_uac_blocked(active);
         w.set_control_banner(banner.into());
     }
 }
@@ -1683,6 +1723,7 @@ fn spawn_remote_capture_thread(cfg: RemoteCaptureLaunch) -> Option<std::thread::
             }
             let src_w = source.width;
             let src_h = source.height;
+            let cursor_source = source.clone();
             let mut active_negotiated = negotiated.clone();
             let init_q = RemoteQuality::from_index(quality_atom.load(Ordering::Relaxed) as i32);
             let mut pipeline = RemoteCapturePipeline::new(source, negotiated, init_q);
@@ -1758,8 +1799,34 @@ fn spawn_remote_capture_thread(cfg: RemoteCaptureLaunch) -> Option<std::thread::
             let mut black_streak: u32 = 0;
             let mut black_notified = false;
             let mut raw_notified = false;
+            let mut last_cursor: Option<(u16, u16, bool, RemoteCursorShape)> = None;
+            let mut last_cursor_sent = Instant::now() - Duration::from_secs(1);
+            let mut minimized_paused = false;
+            let mut minimized_notice_sent = false;
             while !stop_flag.load(Ordering::Relaxed) {
                 let tick_start = Instant::now();
+                if !minimized_paused && last_cursor_sent.elapsed() >= Duration::from_millis(16) {
+                    let cur = sample_remote_cursor(&cursor_source);
+                    if last_cursor != Some(cur) {
+                        let (x_norm, y_norm, visible, shape) = cur;
+                        if p2p
+                            .try_send_command(NetCommand::SendRemoteControl {
+                                target_peer,
+                                payload: RemoteControlPayload::CursorState {
+                                    session_id,
+                                    x_norm,
+                                    y_norm,
+                                    visible,
+                                    shape,
+                                },
+                            })
+                            .is_ok()
+                        {
+                            last_cursor = Some(cur);
+                            last_cursor_sent = Instant::now();
+                        }
+                    }
+                }
                 if force_h264_sw.swap(false, Ordering::AcqRel) {
                     pipeline.force_software_h264("El visor solicitó H.264 por software");
                     flush_notices(&mut pipeline, &mut active_negotiated);
@@ -1802,6 +1869,24 @@ fn spawn_remote_capture_thread(cfg: RemoteCaptureLaunch) -> Option<std::thread::
 
                 match pipeline.capture_and_encode(pts_100ns, force_kf) {
                     Ok(Some((enc, all_black))) => {
+                        if minimized_paused {
+                            minimized_paused = false;
+                            minimized_notice_sent = false;
+                            if (enc.flags & REMOTE_FLAG_KEYFRAME) == 0 {
+                                force_keyframe.store(true, Ordering::Release);
+                            }
+                            send_remote_notice(
+                                &rt_handle,
+                                &p2p,
+                                target_peer,
+                                session_id,
+                                String::new(),
+                            );
+                            info!(
+                                session_id,
+                                "Ventana compartida restaurada; captura remota reanudada"
+                            );
+                        }
                         flush_notices(&mut pipeline, &mut active_negotiated);
                         let active_codec = pipeline.active_codec();
                         let enc_hw = (enc.flags & REMOTE_FLAG_SW_FALLBACK) == 0
@@ -1923,6 +2008,59 @@ fn spawn_remote_capture_thread(cfg: RemoteCaptureLaunch) -> Option<std::thread::
                     Err(err) => {
                         if stop_flag.load(Ordering::Acquire) {
                             break;
+                        }
+                        if is_window_minimized_err(&err) {
+                            if !minimized_paused {
+                                minimized_paused = true;
+                                force_keyframe.store(true, Ordering::Release);
+                                if let Ok(mut rs) = remote_arc.lock() {
+                                    rs.input_injector.release_all_pressed();
+                                }
+                                let _ = p2p.try_send_command(NetCommand::FlushRemoteInput {
+                                    target_peer,
+                                    session_id,
+                                });
+                                let hidden = (0, 0, false, RemoteCursorShape::Arrow);
+                                if last_cursor != Some(hidden)
+                                    && p2p
+                                        .try_send_command(NetCommand::SendRemoteControl {
+                                            target_peer,
+                                            payload: RemoteControlPayload::CursorState {
+                                                session_id,
+                                                x_norm: 0,
+                                                y_norm: 0,
+                                                visible: false,
+                                                shape: RemoteCursorShape::Arrow,
+                                            },
+                                        })
+                                        .is_ok()
+                                {
+                                    last_cursor = Some(hidden);
+                                    last_cursor_sent = Instant::now();
+                                }
+                                if !minimized_notice_sent {
+                                    minimized_notice_sent = true;
+                                    send_remote_notice(
+                                        &rt_handle,
+                                        &p2p,
+                                        target_peer,
+                                        session_id,
+                                        "Ventana compartida minimizada; esperando restauración..."
+                                            .to_string(),
+                                    );
+                                }
+                                info!(
+                                    session_id,
+                                    "Ventana compartida minimizada; pausa no destructiva activa"
+                                );
+                            }
+                            let mut rem = Duration::from_millis(120);
+                            while !rem.is_zero() && !stop_flag.load(Ordering::Relaxed) {
+                                let slice = rem.min(Duration::from_millis(10));
+                                std::thread::sleep(slice);
+                                rem = rem.saturating_sub(slice);
+                            }
+                            continue;
                         }
                         stop_flag.store(true, Ordering::SeqCst);
                         let err_msg = format!("No se pudo capturar la pantalla: {err}");
@@ -3739,7 +3877,6 @@ fn to_settings_data(
         allow_mass_popups: cfg.notifications.allow_mass_message_popups,
         mute_all: cfg.notifications.mute_all,
         nudge_cooldown_secs: cfg.notifications.nudge_cooldown_secs.to_string().into(),
-        toast_app_name: cfg.notifications.toast_app_name.clone().into(),
         toast_show_preview: cfg.notifications.toast_show_preview,
         toast_show_channel: cfg.notifications.toast_show_channel,
         snd_public_enabled: cfg.notifications.sounds.public_message.enabled,
@@ -3764,6 +3901,11 @@ fn to_settings_data(
         snd_ui_enabled: cfg.notifications.sounds.ui_interactions.enabled,
         snd_ui_wav: path_to_string(&cfg.notifications.sounds.ui_interactions.custom_wav_path)
             .into(),
+        snd_remote_request_enabled: cfg.notifications.sounds.remote_request.enabled,
+        snd_remote_request_wav: path_to_string(
+            &cfg.notifications.sounds.remote_request.custom_wav_path,
+        )
+        .into(),
         save_history: cfg.privacy.save_history,
         ephemeral_mode: cfg.privacy.ephemeral_mode,
         send_typing: cfg.privacy.send_typing_indicator,
@@ -4542,7 +4684,7 @@ fn run() -> Result<()> {
     if let Some(ref nick) = args.nick {
         config.general.nickname = nick.clone();
     }
-    register_windows_toast_identity(&config.notifications.toast_app_name);
+    register_windows_toast_identity("LanEco");
     if let Err(err) = set_explorer_context_menu(
         config.general.explorer_context_menu,
         &paths.profile_name,
@@ -7736,27 +7878,21 @@ fn run() -> Result<()> {
     }
 
     {
-        let cfg_t = shared_config.clone();
-        let cfg_path = paths.config_path.clone();
         let ui_weak = main_window.as_weak();
         let ts = toast_seq.clone();
-        main_window.on_test_toast_clicked(move |raw_app_name| {
-            let name = if raw_app_name.trim().is_empty() {
-                "LanEco"
-            } else {
-                raw_app_name.trim()
-            };
-            if let Ok(mut c) = cfg_t.lock() {
-                c.notifications.toast_app_name = name.to_string();
-                let _ = c.save(&cfg_path);
-            }
-            register_windows_toast_identity(name);
+        main_window.on_test_toast_clicked(move |_raw_app_name| {
+            const FIXED_TOAST_APP_NAME: &str = "LanEco";
+            register_windows_toast_identity(FIXED_TOAST_APP_NAME);
             show_toast_notification(
-                &format!("{name} · Notificación de prueba"),
+                "LanEco · Notificación de prueba",
                 "Alerta de escritorio activa.",
             );
             if let Some(ui) = ui_weak.upgrade() {
-                show_ui_toast(&ui, &ts, &format!("Notificación enviada como «{name}»."));
+                show_ui_toast(
+                    &ui,
+                    &ts,
+                    &format!("Notificación enviada como «{FIXED_TOAST_APP_NAME}»."),
+                );
             }
         });
     }
@@ -8294,6 +8430,7 @@ fn run() -> Result<()> {
                     5 => s.snd_mass_wav = path_str,
                     6 => s.snd_call_wav = path_str,
                     7 => s.snd_ui_wav = path_str,
+                    8 => s.snd_remote_request_wav = path_str,
                     _ => {}
                 }
                 ui.set_settings(s);
@@ -8435,12 +8572,7 @@ fn run() -> Result<()> {
                 if let Ok(cd) = s.nudge_cooldown_secs.trim().parse::<u64>() {
                     cfg.notifications.nudge_cooldown_secs = cd;
                 }
-                let toast_name = s.toast_app_name.trim();
-                cfg.notifications.toast_app_name = if toast_name.is_empty() {
-                    "LanEco".to_string()
-                } else {
-                    toast_name.to_string()
-                };
+                cfg.notifications.toast_app_name = "LanEco".to_string();
                 cfg.notifications.toast_show_preview = s.toast_show_preview;
                 cfg.notifications.toast_show_channel = s.toast_show_channel;
 
@@ -8468,6 +8600,9 @@ fn run() -> Result<()> {
                 cfg.notifications.sounds.ui_interactions.enabled = s.snd_ui_enabled;
                 cfg.notifications.sounds.ui_interactions.custom_wav_path =
                     string_to_opt_path(&s.snd_ui_wav);
+                cfg.notifications.sounds.remote_request.enabled = s.snd_remote_request_enabled;
+                cfg.notifications.sounds.remote_request.custom_wav_path =
+                    string_to_opt_path(&s.snd_remote_request_wav);
                 tray_save.set_muted_checked(s.mute_all);
 
                 cfg.privacy.save_history = s.save_history;
@@ -8603,7 +8738,7 @@ fn run() -> Result<()> {
                     }
                 }
 
-                register_windows_toast_identity(&cfg.notifications.toast_app_name);
+                register_windows_toast_identity("LanEco");
                 if let Err(err) = set_windows_startup(
                     cfg.general.launch_on_windows_startup,
                     &prof_name,
@@ -13042,6 +13177,40 @@ fn run() -> Result<()> {
             let rem_r = remote_state.clone();
             let p2p_r = p2p_handle.clone();
             let rt_r = rt.handle().clone();
+            let prof_name = paths.profile_name.clone();
+            let is_portable = args.portable;
+            let ts_r = toast_seq.clone();
+            main_window.on_remote_relaunch_admin_clicked(move || {
+                let Some(ui) = ui_w.upgrade() else {
+                    return;
+                };
+                match relaunch_self_as_admin(&prof_name, is_portable) {
+                    Ok(()) => {
+                        stop_remote_session_clean(
+                            &ui,
+                            &rem_r,
+                            &p2p_r,
+                            &rt_r,
+                            RemoteStopReason::UserButton,
+                            true,
+                        );
+                        let _ = slint::quit_event_loop();
+                    }
+                    Err(err) => {
+                        warn!(error = %err, "Relanzamiento como administrador cancelado o fallido");
+                        let msg = format!("No se pudo relanzar como administrador: {err}");
+                        system_chat(&ui, "Asistencia remota", msg.clone());
+                        show_ui_toast(&ui, &ts_r, &msg);
+                    }
+                }
+            });
+        }
+
+        {
+            let ui_w = main_window.as_weak();
+            let rem_r = remote_state.clone();
+            let p2p_r = p2p_handle.clone();
+            let rt_r = rt.handle().clone();
             main_window.on_remote_request_control_clicked(move || {
                 if let Some(ui) = ui_w.upgrade() {
                     handle_remote_request_control(&ui, &rem_r, &p2p_r, &rt_r);
@@ -13681,7 +13850,22 @@ fn run() -> Result<()> {
                             String::new(),
                         ),
                     };
-                    set_remote_banner_both(&ui, &rem_t, &banner);
+                    if active {
+                        if let Ok(mut rs) = rem_t.lock() {
+                            rs.input_injector.release_all_pressed();
+                        }
+                        let _ = p2p_t.try_send_command(NetCommand::FlushRemoteInput {
+                            target_peer: tp,
+                            session_id: sid,
+                        });
+                    }
+                    set_remote_uac_state_both(
+                        &ui,
+                        &rem_t,
+                        active,
+                        !is_current_process_elevated(),
+                        &banner,
+                    );
                     let hc = p2p_t.clone();
                     rt_t.spawn(async move {
                         let _ = hc
@@ -14004,12 +14188,33 @@ fn run() -> Result<()> {
                                     } else {
                                         ""
                                     };
+                                    let fw = w as f32;
+                                    let fh = h as f32;
+                                    if (ui.get_remote_frame_w() - fw).abs() > 0.5
+                                        || (ui.get_remote_frame_h() - fh).abs() > 0.5
+                                    {
+                                        ui.set_remote_frame_w(fw);
+                                        ui.set_remote_frame_h(fh);
+                                    }
                                     if detached && let Some(win) = vw.and_then(|x| x.upgrade()) {
+                                        if (win.get_frame_w() - fw).abs() > 0.5
+                                            || (win.get_frame_h() - fh).abs() > 0.5
+                                        {
+                                            win.set_frame_w(fw);
+                                            win.set_frame_h(fh);
+                                        }
                                         win.set_frame_image(img);
                                         if win.get_status_text().as_str() != status {
                                             win.set_status_text(status.into());
                                         }
                                     } else {
+                                        if let Some(win) = vw.and_then(|x| x.upgrade())
+                                            && ((win.get_frame_w() - fw).abs() > 0.5
+                                                || (win.get_frame_h() - fh).abs() > 0.5)
+                                        {
+                                            win.set_frame_w(fw);
+                                            win.set_frame_h(fh);
+                                        }
                                         ui.set_remote_viewer_image(img);
                                         if ui.get_remote_viewer_status().as_str() != status {
                                             ui.set_remote_viewer_status(status.into());
@@ -14056,6 +14261,7 @@ fn run() -> Result<()> {
                         Err(err) => {
                             let (rx_f, rx_kf, dec_f, dec_e) = if let Ok(mut rs) = rem_dec.lock() {
                                 rs.decode_errors = rs.decode_errors.saturating_add(1);
+                                rs.last_dec_hw = dec_hw;
                                 rs.last_diag_error = err.to_string();
                                 (
                                     rs.rx_frames,
@@ -16261,6 +16467,16 @@ fn run() -> Result<()> {
                                         ui.set_remote_consent_text(prompt.into());
                                         ui.set_remote_consent_secs(45);
                                         ui.set_remote_consent_visible(true);
+                                        if let Ok(cfg) = cfg_ui.lock() {
+                                            let muted_by_dnd =
+                                                cfg.notifications.respect_windows_dnd && is_dnd;
+                                            if !muted_by_dnd {
+                                                play_sound_for_event(
+                                                    &cfg.notifications,
+                                                    SoundEvent::RemoteRequest,
+                                                );
+                                            }
+                                        }
                                     }
                                     Some(Err(reason)) => {
                                         let hc = p2p_ui.clone();
@@ -17037,9 +17253,20 @@ fn run() -> Result<()> {
                                         _,
                                     )) => {
                                         if prev_elev != Some(reason) {
-                                            set_remote_banner_both(
+                                            if let Ok(mut rs) = remote_ui.lock() {
+                                                rs.input_injector.release_all_pressed();
+                                            }
+                                            let _ = p2p_ui.try_send_command(
+                                                NetCommand::FlushRemoteInput {
+                                                    target_peer: from_peer,
+                                                    session_id,
+                                                },
+                                            );
+                                            set_remote_uac_state_both(
                                                 &ui,
                                                 &remote_ui,
+                                                true,
+                                                !is_current_process_elevated(),
                                                 reason.user_message(),
                                             );
                                             let hc = p2p_ui.clone();
@@ -17069,7 +17296,7 @@ fn run() -> Result<()> {
                                             count,
                                             "Lote de entrada remota inyectado"
                                         );
-                                        set_remote_banner_both(&ui, &remote_ui, "");
+                                        set_remote_uac_state_both(&ui, &remote_ui, false, false, "");
                                         let hc = p2p_ui.clone();
                                         rt_ui.spawn(async move {
                                             let _ = hc
@@ -17330,11 +17557,43 @@ fn run() -> Result<()> {
                                     })
                                     .unwrap_or(false);
                                 if matched {
-                                    set_remote_banner_both(
+                                    set_remote_uac_state_both(
                                         &ui,
                                         &remote_ui,
+                                        active,
+                                        false,
                                         if active { reason.user_message() } else { "" },
                                     );
+                                }
+                            }
+                            RemoteControlPayload::CursorState {
+                                session_id,
+                                x_norm,
+                                y_norm,
+                                visible,
+                                shape,
+                            } => {
+                                let vw_opt = remote_ui.lock().ok().and_then(|rs| {
+                                    if remote_matches_peer_and_session(&rs, from_peer, session_id) {
+                                        Some(rs.viewer_weak.clone())
+                                    } else {
+                                        None
+                                    }
+                                });
+                                if let Some(vw) = vw_opt {
+                                    let cx = norm_u16_to_f32(x_norm);
+                                    let cy = norm_u16_to_f32(y_norm);
+                                    let cs = shape.as_u8() as i32;
+                                    ui.set_remote_cursor_x(cx);
+                                    ui.set_remote_cursor_y(cy);
+                                    ui.set_remote_cursor_visible(visible);
+                                    ui.set_remote_cursor_shape(cs);
+                                    if let Some(w) = vw.and_then(|x| x.upgrade()) {
+                                        w.set_cursor_x(cx);
+                                        w.set_cursor_y(cy);
+                                        w.set_cursor_visible(visible);
+                                        w.set_cursor_shape(cs);
+                                    }
                                 }
                             }
                             RemoteControlPayload::MonitorLayout {
@@ -18338,5 +18597,72 @@ mod ui_regression_tests {
         assert_eq!(reg.remove_ui(ui_a), Some(hi_a));
         assert_eq!(reg.resolve(ui_a), None);
         assert_eq!(reg.resolve(ui_b), Some(hi_b));
+    }
+
+    #[test]
+    fn post_024_build225_invariants() {
+        let remote_rs = include_str!("core/remote.rs");
+        let net_rs = include_str!("core/net/mod.rs");
+        let capture_rs = include_str!("platform/remote_capture.rs");
+        let win_rs = include_str!("platform/windows.rs");
+        let audio_rs = include_str!("platform/audio.rs");
+        let config_rs = include_str!("core/config.rs");
+        let main_rs = include_str!("main.rs");
+        let app_slint = include_str!("../ui/app.slint");
+        let chat_slint = include_str!("../ui/ChatView.slint");
+        let theme_slint = include_str!("../ui/theme.slint");
+
+        // 1. Live vector cursor telemetry without crosshair fallback.
+        assert!(remote_rs.contains("CursorState {"));
+        assert!(remote_rs.contains("pub enum RemoteCursorShape"));
+        assert!(capture_rs.contains("pub fn sample_remote_cursor("));
+        assert!(main_rs.contains("RemoteControlPayload::CursorState"));
+        assert!(!app_slint.contains("crosshair"));
+        assert!(!chat_slint.contains("crosshair"));
+        assert!(app_slint.contains("root.cursor-visible && root.frame-w > 0 && root.frame-h > 0"));
+        assert!(chat_slint.contains(
+            "root.remote-cursor-visible && root.remote-frame-w > 0 && root.remote-frame-h > 0"
+        ));
+
+        // 2. Non-layered privacy pill excluded from capture after ShowWindow.
+        assert!(win_rs.contains("SetWindowRgn"));
+        assert!(win_rs.contains("exclude_hwnd_from_capture"));
+
+        // 3. Intel UHD 610 Quick Sync COM MTA probe and D3D11 manager retry.
+        assert!(capture_rs.contains("laneco-codec-probe"));
+        assert!(capture_rs.contains("create_probe_dxgi_manager"));
+        assert!(capture_rs.contains("activate_mft_with_retry"));
+        assert!(capture_rs.contains("self.last_dec_hw = false;"));
+
+        // 4. Non-destructive minimized pause and 250 ms input TTL / flush.
+        assert!(capture_rs.contains("ERR_WINDOW_MINIMIZED"));
+        assert!(capture_rs.contains("pub fn is_window_minimized_err("));
+        assert!(remote_rs.contains("MAX_INPUT_EVENT_AGE"));
+        assert!(remote_rs.contains("prune_stale"));
+        assert!(net_rs.contains("FlushRemoteInput"));
+        assert!(main_rs.contains("is_window_minimized_err(&err)"));
+
+        // 5. UAC standard-user mode with amber banner and elevate action.
+        assert!(win_rs.contains("pub fn is_current_process_elevated()"));
+        assert!(win_rs.contains("pub fn relaunch_self_as_admin("));
+        assert!(chat_slint.contains("Relanzar como administrador"));
+        assert!(app_slint.contains("remote-uac-blocked"));
+        assert!(main_rs.contains("on_remote_relaunch_admin_clicked"));
+
+        // 6. Attach menu equal-width columns.
+        assert!(chat_slint.contains("preferred-width: 0px;"));
+
+        // 7. Fixed Windows toast app name "LanEco".
+        assert!(!theme_slint.contains("toast-app-name"));
+        assert!(!app_slint.contains("Nombre en Windows"));
+        assert!(app_slint.contains("Identidad en Windows: LanEco"));
+        assert!(main_rs.contains("register_windows_toast_identity(\"LanEco\");"));
+
+        // 8. Dedicated remote-request chime obeying sound & DND settings.
+        assert!(config_rs.contains("pub remote_request: SoundRule"));
+        assert!(audio_rs.contains("SoundEvent::RemoteRequest"));
+        assert!(theme_slint.contains("snd-remote-request-enabled"));
+        assert!(app_slint.contains("Asistencia remota"));
+        assert!(main_rs.contains("SoundEvent::RemoteRequest"));
     }
 }

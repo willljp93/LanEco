@@ -218,6 +218,14 @@ export component MainWindow inherits Window {
     in-out property <bool> remote-clipboard-auto-sync: false;
     in-out property <bool> remote-input-captured: false;
     in property <string> remote-control-banner: "";
+    in property <bool> remote-uac-blocked: false;
+    in property <bool> remote-can-relaunch-admin: false;
+    in property <float> remote-cursor-x: 0.0;
+    in property <float> remote-cursor-y: 0.0;
+    in property <bool> remote-cursor-visible: false;
+    in property <int> remote-cursor-shape: 0;
+    in property <float> remote-frame-w: 0.0;
+    in property <float> remote-frame-h: 0.0;
     in property <bool> remote-multi-monitor: false;
     in-out property <bool> remote-monitor-switch-consent-visible: false;
     in property <string> remote-monitor-switch-consent-peer: "";
@@ -344,6 +352,7 @@ export component MainWindow inherits Window {
     callback remote-pointer-button(string, bool, float, float, float, float);
     callback remote-pointer-wheel(float, float);
     callback remote-key-event(string, bool);
+    callback remote-relaunch-admin-clicked();
 
     property <int> scroll-seq: 0;
     property <int> jump-seq: 0;
@@ -1174,6 +1183,14 @@ export component MainWindow inherits Window {
                 remote-clipboard-auto-sync <=> root.remote-clipboard-auto-sync;
                 remote-input-captured <=> root.remote-input-captured;
                 remote-control-banner: root.remote-control-banner;
+                remote-uac-blocked: root.remote-uac-blocked;
+                remote-can-relaunch-admin: root.remote-can-relaunch-admin;
+                remote-cursor-x: root.remote-cursor-x;
+                remote-cursor-y: root.remote-cursor-y;
+                remote-cursor-visible: root.remote-cursor-visible;
+                remote-cursor-shape: root.remote-cursor-shape;
+                remote-frame-w: root.remote-frame-w;
+                remote-frame-h: root.remote-frame-h;
                 remote-multi-monitor: root.remote-multi-monitor;
                 remote-menu-requested => {
                     if (root.right-is-overlay && root.right-overlay-open) {
@@ -1229,6 +1246,9 @@ export component MainWindow inherits Window {
                 }
                 remote-key-event(code, pressed) => {
                     root.remote-key-event(code, pressed);
+                }
+                remote-relaunch-admin-clicked => {
+                    root.remote-relaunch-admin-clicked();
                 }
             }
 
@@ -3925,25 +3945,18 @@ export component MainWindow inherits Window {
                                     HorizontalLayout {
                                         spacing: Theme.space-2;
                                         Text {
-                                            text: "Nombre en Windows";
-                                            color: Theme.text-primary;
-                                            font-size: Theme.type-body;
+                                            text: "Identidad en Windows: LanEco";
+                                            color: Theme.text-secondary;
+                                            font-size: Theme.type-caption;
                                             font-weight: 600;
-                                            width: settings-view.compact-rows ? 120px : settings-view.label-col-w;
-                                            wrap: word-wrap;
-                                            vertical-alignment: center;
-                                        }
-                                        LineEdit {
-                                            text <=> root.settings.toast-app-name;
-                                            placeholder-text: "LanEco";
                                             min-width: 0px;
                                             horizontal-stretch: 1;
-                                            edited => { root.settings-dirty = true; }
+                                            vertical-alignment: center;
                                         }
                                         Button {
                                             text: "Probar";
                                             primary: true;
-                                            clicked => { root.test-toast-clicked(root.settings.toast-app-name); }
+                                            clicked => { root.test-toast-clicked("LanEco"); }
                                         }
                                     }
                                     SettingCheckBox { text: "Mostrar vista previa del mensaje en la alerta"; checked <=> root.settings.toast-show-preview; toggled => { root.settings-dirty = true; } }
@@ -4038,6 +4051,12 @@ export component MainWindow inherits Window {
                                         SettingCheckBox { text: "Efectos de botones"; width: 175px; checked <=> root.settings.snd-ui-enabled; toggled => { root.settings-dirty = true; } }
                                         LineEdit { text <=> root.settings.snd-ui-wav; placeholder-text: "Clic incluido"; min-width: 0px; horizontal-stretch: 1; edited => { root.settings-dirty = true; } }
                                         Button { text: "Elegir..."; clicked => { root.browse-sound-wav(7); root.settings-dirty = true; } }
+                                    }
+                                    HorizontalLayout {
+                                        spacing: Theme.space-2;
+                                        SettingCheckBox { text: "Asistencia remota"; width: 175px; checked <=> root.settings.snd-remote-request-enabled; toggled => { root.settings-dirty = true; } }
+                                        LineEdit { text <=> root.settings.snd-remote-request-wav; placeholder-text: "Aviso incluido"; min-width: 0px; horizontal-stretch: 1; edited => { root.settings-dirty = true; } }
+                                        Button { text: "Elegir..."; clicked => { root.browse-sound-wav(8); root.settings-dirty = true; } }
                                     }
                                 }
                             }
@@ -6830,6 +6849,13 @@ export component RemoteViewerWindow inherits Window {
     in-out property <bool> clipboard-auto-sync: false;
     in-out property <bool> input-captured: false;
     in property <string> control-banner: "";
+    in property <bool> uac-blocked: false;
+    in property <float> cursor-x: 0.0;
+    in property <float> cursor-y: 0.0;
+    in property <bool> cursor-visible: false;
+    in property <int> cursor-shape: 0;
+    in property <float> frame-w: 0.0;
+    in property <float> frame-h: 0.0;
     in property <bool> multi-monitor: false;
 
     private property <bool> combos-open: false;
@@ -7084,6 +7110,8 @@ export component RemoteViewerWindow inherits Window {
             width: parent.width;
             height: 30px;
             background: Theme.is-dark ? #78350F99 : #FEF3C7;
+            border-width: root.uac-blocked ? 1px : 0px;
+            border-color: #D97706;
             HorizontalLayout {
                 padding-left: 12px;
                 padding-right: 12px;
@@ -7115,7 +7143,7 @@ export component RemoteViewerWindow inherits Window {
             background: Theme.divider;
         }
 
-        Rectangle {
+        rvw-canvas := Rectangle {
             x: 0px;
             y: root.top-chrome-h;
             width: parent.width;
@@ -7123,13 +7151,43 @@ export component RemoteViewerWindow inherits Window {
             background: Theme.is-dark ? #0B0D12 : #111827;
             clip: true;
 
-            Image {
+            rvw-img := Image {
                 width: root.fit-mode ? parent.width : Math.max(parent.width, 640px) * root.zoom-level;
                 height: root.fit-mode ? parent.height : Math.max(parent.height, 360px) * root.zoom-level;
                 x: (parent.width - self.width) / 2;
                 y: (parent.height - self.height) / 2;
                 source: root.frame-image;
                 image-fit: root.fit-mode ? contain : fill;
+            }
+
+            if root.cursor-visible && root.frame-w > 0 && root.frame-h > 0: Path {
+                property <float> fit-scale: root.fit-mode
+                    ? Math.min((rvw-canvas.width / 1px) / root.frame-w, (rvw-canvas.height / 1px) / root.frame-h)
+                    : 1.0;
+                property <length> img-w: root.fit-mode ? (root.frame-w * self.fit-scale) * 1px : rvw-img.width;
+                property <length> img-h: root.fit-mode ? (root.frame-h * self.fit-scale) * 1px : rvw-img.height;
+                property <length> img-x: (rvw-canvas.width - self.img-w) / 2;
+                property <length> img-y: (rvw-canvas.height - self.img-h) / 2;
+                x: self.img-x + self.img-w * root.cursor-x - (root.cursor-shape == 0 ? 2px : 9px);
+                y: self.img-y + self.img-h * root.cursor-y - (root.cursor-shape == 0 ? 1px : 10px);
+                width: 18px;
+                height: 22px;
+                viewbox-x: 0;
+                viewbox-y: 0;
+                viewbox-width: 18;
+                viewbox-height: 22;
+                commands: root.cursor-shape == 1
+                    ? "M6 2 L12 2 L12 4 L10 4 L10 18 L12 18 L12 20 L6 20 L6 18 L8 18 L8 4 L6 4 Z"
+                    : root.cursor-shape == 2
+                    ? "M7 2 L9 2 L9 9 L11 9 L11 10 L13 10 L13 11 L15 11 L15 16 L12 20 L6 20 L3 14 L5 12 L7 14 Z"
+                    : root.cursor-shape == 3
+                    ? "M5 2 L13 2 L13 4 L10 11 L13 18 L13 20 L5 20 L5 18 L8 11 L5 4 Z"
+                    : root.cursor-shape == 4
+                    ? "M9 1 L12 4 L10 4 L10 8 L14 8 L14 6 L17 9 L14 12 L14 10 L10 10 L10 14 L12 14 L9 17 L6 14 L8 14 L8 10 L4 10 L4 12 L1 9 L4 6 L4 8 L8 8 L8 4 L6 4 Z"
+                    : "M2 1 L2 17 L5.8 13.5 L8.6 19.6 L11.1 18.5 L8.3 12.4 L13.8 12.4 Z";
+                fill: root.cursor-shape == 3 ? #F59E0B : #FFFFFF;
+                stroke: #111827;
+                stroke-width: 1.4px;
             }
 
             rvw-input-scope := FocusScope {
@@ -7208,7 +7266,7 @@ export component RemoteViewerWindow inherits Window {
 
                 TouchArea {
                     enabled: root.control-active;
-                    mouse-cursor: root.control-active ? crosshair : default;
+                    mouse-cursor: default;
 
                     moved => {
                         if (root.control-active) {

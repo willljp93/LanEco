@@ -291,6 +291,7 @@ pub struct SoundsConfig {
     pub mass_message: SoundRule,
     pub incoming_call: SoundRule,
     pub ui_interactions: SoundRule,
+    pub remote_request: SoundRule,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

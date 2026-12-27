@@ -60,6 +60,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     println!("cargo:rerun-if-changed=assets/sounds/file.wav");
     println!("cargo:rerun-if-changed=assets/sounds/ringtone.wav");
     println!("cargo:rerun-if-changed=assets/sounds/ui_action.wav");
+    println!("cargo:rerun-if-changed=assets/sounds/remote_request.wav");
 
     let slint_config = slint_build::CompilerConfiguration::new().with_style("fluent".into());
     slint_build::compile_with_config("ui/app.slint", slint_config)?;
@@ -70,6 +71,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     ensure_wav_asset("assets/sounds/file.wav", "file.wav", 660.0, 140)?;
     ensure_ringtone_wav_asset("assets/sounds/ringtone.wav", "ringtone.wav")?;
     ensure_ui_action_wav_asset("assets/sounds/ui_action.wav", "ui_action.wav")?;
+    ensure_remote_request_wav_asset("assets/sounds/remote_request.wav", "remote_request.wav")?;
 
     if env::var("CARGO_CFG_TARGET_OS").unwrap_or_default() == "windows" {
         let mut res = winresource::WindowsResource::new();
@@ -252,6 +254,58 @@ fn ensure_ui_action_wav_asset(custom_rel: &str, out_name: &str) -> Result<(), Bo
         let env = (1.0 - prog).powf(2.2);
         let freq = 1040.0 - 260.0 * prog;
         let sample = ((2.0 * PI * freq * t).sin() * 0.14 * env * 32767.0) as i16;
+        wav.extend_from_slice(&sample.to_le_bytes());
+    }
+
+    fs::write(out_path, wav)?;
+    Ok(())
+}
+
+fn ensure_remote_request_wav_asset(custom_rel: &str, out_name: &str) -> Result<(), Box<dyn Error>> {
+    let out_dir = PathBuf::from(env::var("OUT_DIR")?);
+    let out_path = out_dir.join(out_name);
+    let custom = Path::new(custom_rel);
+    if custom.exists() {
+        fs::copy(custom, out_path)?;
+        return Ok(());
+    }
+
+    let sample_rate: u32 = 44_100;
+    let duration_ms: u32 = 520;
+    let total_samples = (sample_rate * duration_ms) / 1000;
+    let data_bytes = total_samples * 2;
+    let mut wav = Vec::with_capacity(44 + data_bytes as usize);
+
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + data_bytes).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&sample_rate.to_le_bytes());
+    wav.extend_from_slice(&(sample_rate * 2).to_le_bytes());
+    wav.extend_from_slice(&2u16.to_le_bytes());
+    wav.extend_from_slice(&16u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_bytes.to_le_bytes());
+
+    for i in 0..total_samples {
+        let t = (i as f32) / (sample_rate as f32);
+        // Dos notas suaves ascendentes (C5 -> E5) distintivas para solicitud de asistencia remota
+        let amp = if t < 0.22 {
+            let local = t / 0.22;
+            let env = (local * PI).sin().powf(0.5);
+            let tone = (2.0 * PI * 523.25 * t).sin() * 0.7 + (2.0 * PI * 1046.5 * t).sin() * 0.3;
+            tone * 0.22 * env
+        } else if (0.18..0.50).contains(&t) {
+            let local = (t - 0.18) / 0.32;
+            let env = (local * PI).sin().powf(0.6);
+            let tone = (2.0 * PI * 659.25 * t).sin() * 0.75 + (2.0 * PI * 987.77 * t).sin() * 0.25;
+            tone * 0.24 * env
+        } else {
+            0.0
+        };
+        let sample = (amp * 32767.0).clamp(-32767.0, 32767.0) as i16;
         wav.extend_from_slice(&sample.to_le_bytes());
     }
 
