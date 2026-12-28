@@ -33,11 +33,9 @@ pub struct StoredMessage {
 #[allow(dead_code)]
 pub struct PendingOutboxEntry {
     pub id: i64,
-    pub target_peer_id: String,
     pub wire_msg_id: u64,
     pub body: String,
     pub reply_to_msg_id: Option<u64>,
-    pub created_at_ms: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,14 +60,11 @@ pub struct PollRecord {
     pub poll_id: String,
     pub scope_type: String,
     pub scope_name: String,
-    pub creator_peer_id: String,
-    pub creator_nick: String,
     pub question: String,
     pub options: Vec<PollOptionRecord>,
     pub allow_multiple: bool,
     pub closed: bool,
     pub total_votes: usize,
-    pub created_at_ms: u64,
 }
 
 pub const MAX_REMOTE_AUDIT_ENTRIES: usize = 200;
@@ -954,22 +949,19 @@ impl HistoryStore {
             .lock()
             .map_err(|_| anyhow::anyhow!("Mutex de SQLite envenenado"))?;
         let mut stmt = guard.prepare(
-            "SELECT id, target_peer_id, wire_msg_id, body, reply_to_msg_id, created_at_ms
+            "SELECT id, wire_msg_id, body, reply_to_msg_id
              FROM pending_outbox
              WHERE target_peer_id = ?1
              ORDER BY id ASC",
         )?;
         let rows = stmt.query_map(params![target_peer_id], |row| {
-            let wire: i64 = row.get(2)?;
-            let reply: Option<i64> = row.get(4)?;
-            let created: i64 = row.get(5)?;
+            let wire: i64 = row.get(1)?;
+            let reply: Option<i64> = row.get(3)?;
             Ok(PendingOutboxEntry {
                 id: row.get(0)?,
-                target_peer_id: row.get(1)?,
                 wire_msg_id: wire.max(0) as u64,
-                body: row.get(3)?,
+                body: row.get(2)?,
                 reply_to_msg_id: reply.map(|v| v.max(0) as u64),
-                created_at_ms: created.max(0) as u64,
             })
         })?;
         let mut out = Vec::new();
@@ -1216,8 +1208,7 @@ impl HistoryStore {
             .lock()
             .map_err(|_| anyhow::anyhow!("Mutex de SQLite envenenado"))?;
         let row_opt = guard.query_row(
-            "SELECT poll_id, scope_type, scope_name, creator_peer_id, creator_nick,
-                    question, options_json, allow_multiple, closed, created_at_ms
+            "SELECT poll_id, scope_type, scope_name, question, options_json, allow_multiple, closed
              FROM polls WHERE poll_id = ?1",
             params![poll_id],
             |row| {
@@ -1227,26 +1218,13 @@ impl HistoryStore {
                     row.get::<_, String>(2)?,
                     row.get::<_, String>(3)?,
                     row.get::<_, String>(4)?,
-                    row.get::<_, String>(5)?,
-                    row.get::<_, String>(6)?,
-                    row.get::<_, i32>(7)? != 0,
-                    row.get::<_, i32>(8)? != 0,
-                    row.get::<_, i64>(9)?.max(0) as u64,
+                    row.get::<_, i32>(5)? != 0,
+                    row.get::<_, i32>(6)? != 0,
                 ))
             },
         );
-        let Ok((
-            pid,
-            scope_type,
-            scope_name,
-            creator_peer_id,
-            creator_nick,
-            question,
-            options_json,
-            allow_multiple,
-            closed,
-            created_at_ms,
-        )) = row_opt
+        let Ok((pid, scope_type, scope_name, question, options_json, allow_multiple, closed)) =
+            row_opt
         else {
             return Ok(None);
         };
@@ -1284,14 +1262,11 @@ impl HistoryStore {
             poll_id: pid,
             scope_type,
             scope_name,
-            creator_peer_id,
-            creator_nick,
             question,
             options,
             allow_multiple,
             closed,
             total_votes,
-            created_at_ms,
         }))
     }
 

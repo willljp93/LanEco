@@ -13927,11 +13927,9 @@ fn run() -> Result<()> {
                         }
                     }
                 }
-                if rem_t
-                    .lock()
-                    .ok()
-                    .is_some_and(|rs| rs.clipboard_auto_sync && rs.ctrl.active_permissions().allow_clipboard)
-                {
+                if rem_t.lock().ok().is_some_and(|rs| {
+                    rs.clipboard_auto_sync && rs.ctrl.active_permissions().allow_clipboard
+                }) {
                     send_remote_clipboard_if_changed(&ui, &rem_t, &p2p_t, &rt_t, false);
                 }
                 if let Some((sid, tp, new_reason, prev_reason)) = elev_event {
@@ -16602,7 +16600,6 @@ fn run() -> Result<()> {
                                         ui.set_remote_consent_initials(
                                             avatar_initials(&from_nick).into(),
                                         );
-                                        ui.set_remote_consent_peer(from_nick.into());
                                         ui.set_remote_consent_text(prompt.into());
                                         ui.set_remote_consent_secs(45);
                                         ui.set_remote_consent_visible(true);
@@ -17039,7 +17036,8 @@ fn run() -> Result<()> {
                             }
                             RemoteControlPayload::SourceChanged { session_id, source } => {
                                 let updated = remote_ui.lock().ok().and_then(|mut rs| {
-                                    if !remote_matches_peer_and_session(&rs, from_peer, session_id) {
+                                    if !remote_matches_peer_and_session(&rs, from_peer, session_id)
+                                    {
                                         return None;
                                     }
                                     rs.ctrl.switch_active_source(session_id, source.clone()).ok()?;
@@ -17743,7 +17741,8 @@ fn run() -> Result<()> {
                                 active_index,
                             } => {
                                 let vw_opt = remote_ui.lock().ok().and_then(|mut rs| {
-                                    if !remote_matches_peer_and_session(&rs, from_peer, session_id) {
+                                    if !remote_matches_peer_and_session(&rs, from_peer, session_id)
+                                    {
                                         return None;
                                     }
                                     rs.viewer_monitor_count = monitor_count as usize;
@@ -18219,13 +18218,10 @@ mod ui_regression_tests {
             poll_id: "p1".to_string(),
             scope_type: "channel".to_string(),
             scope_name: "#Main".to_string(),
-            creator_peer_id: "creator1".to_string(),
-            creator_nick: "Ana".to_string(),
             question: "¿Seguimos?".to_string(),
             allow_multiple: false,
             closed: false,
             total_votes: 4,
-            created_at_ms: 1_704_207_845_000,
             options: vec![
                 crate::core::storage::PollOptionRecord {
                     text: "Si".to_string(),

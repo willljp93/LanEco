@@ -2858,7 +2858,7 @@ pub fn decode_remote_input_body(body: &[u8]) -> Result<RemoteInputPacket, &'stat
 /// Decodifica una trama completa `[b"LNRI"][u32 BE len][postcard]`.
 // API simétrica del paquete LNRI validada en pruebas; el receptor QUIC en streaming lee
 // primero el prefijo y la longitud y decodifica el cuerpo con `decode_remote_input_body`.
-#[allow(dead_code)]
+#[cfg(test)]
 pub fn decode_remote_input_packet(raw: &[u8]) -> Result<RemoteInputPacket, &'static str> {
     if raw.len() < 8 {
         return Err("Trama de entrada demasiado corta.");

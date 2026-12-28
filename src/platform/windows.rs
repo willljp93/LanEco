@@ -4541,36 +4541,34 @@ pub use win32_impl::{
     windows_accent_color_rgb,
 };
 
-#[derive(Debug, Default, PartialEq, Eq)]
-#[cfg_attr(not(test), allow(dead_code))]
-pub(crate) struct PillLifecycleState {
-    visible: bool,
-    generation: u64,
-    control_active: bool,
-}
-
-#[cfg_attr(not(test), allow(dead_code))]
-impl PillLifecycleState {
-    pub(crate) fn begin_show(&mut self) -> u64 {
-        self.generation = self.generation.wrapping_add(1);
-        self.visible = true;
-        self.generation
-    }
-
-    pub(crate) fn begin_hide(&mut self) {
-        self.generation = self.generation.wrapping_add(1);
-        self.visible = false;
-        self.control_active = false;
-    }
-
-    pub(crate) fn should_apply(&self, req_gen: u64) -> bool {
-        self.visible && self.generation == req_gen
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[derive(Debug, Default, PartialEq, Eq)]
+    struct PillLifecycleState {
+        visible: bool,
+        generation: u64,
+        control_active: bool,
+    }
+
+    impl PillLifecycleState {
+        fn begin_show(&mut self) -> u64 {
+            self.generation = self.generation.wrapping_add(1);
+            self.visible = true;
+            self.generation
+        }
+
+        fn begin_hide(&mut self) {
+            self.generation = self.generation.wrapping_add(1);
+            self.visible = false;
+            self.control_active = false;
+        }
+
+        fn should_apply(&self, req_gen: u64) -> bool {
+            self.visible && self.generation == req_gen
+        }
+    }
 
     #[test]
     fn parses_dwm_abgr_and_colorization_rgb() {

@@ -54,16 +54,16 @@ jobs:
       - name: Run tests
         run: cargo test --workspace --locked
 
-      - name: Install cargo-about and cargo-audit
+      - name: Install cargo-about, cargo-audit, and cargo-auditable
         uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
         with:
-          tool: cargo-about,cargo-audit
-
-      - name: Security audit (dependencies)
-        run: cargo audit
+          tool: cargo-about,cargo-audit,cargo-auditable
 
       - name: Build release binary
-        run: cargo build --release --locked
+        run: cargo auditable build --release --locked
+
+      - name: Security audit (dependencies)
+        run: cargo audit bin target/release/laneco.exe
 
       - name: Install Inno Setup
         shell: pwsh

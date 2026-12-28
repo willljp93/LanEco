@@ -881,12 +881,6 @@ impl AppConfig {
         }
     }
 
-    /// Carga `config.toml` o crea uno nuevo con valores por defecto si no existe.
-    #[allow(dead_code)]
-    pub fn load_or_create(path: &Path, default_downloads_dir: &Path) -> Result<Self> {
-        Ok(Self::load_or_create_with_warning(path, default_downloads_dir)?.0)
-    }
-
     /// Guardado atómico en disco con copia `.bak` sin borrar el archivo destino antes de renombrar.
     pub fn save(&self, path: &Path) -> Result<()> {
         if let Some(parent) = path.parent() {

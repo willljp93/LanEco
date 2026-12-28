@@ -195,7 +195,6 @@ export component MainWindow inherits Window {
     in-out property <bool> remote-viewer-fit: true;
     in-out property <float> remote-viewer-zoom: 1.0;
     in-out property <bool> remote-consent-visible: false;
-    in property <string> remote-consent-peer: "";
     in property <string> remote-consent-initials: "?";
     in property <string> remote-consent-text: "";
     in property <int> remote-consent-secs: 0;
@@ -325,7 +324,6 @@ export component MainWindow inherits Window {
     callback slash-suggestion-selected(string);
     callback toggle-channel-mute-clicked(string);
     callback set-channel-topic-requested(string, string);
-    callback dismiss-config-warning();
     callback remote-request-view-clicked();
     callback remote-offer-share-clicked();
     callback remote-toggle-block-peer-clicked();
@@ -888,7 +886,6 @@ export component MainWindow inherits Window {
                             tooltip: "Cerrar aviso";
                             clicked => {
                                 root.config-warning-banner = "";
-                                root.dismiss-config-warning();
                             }
                         }
                     }
